@@ -20,6 +20,7 @@
 pub mod attack_angles;
 pub mod deployment;
 pub mod facing;
+pub mod fire_field;
 pub mod initiative;
 pub mod luck;
 pub mod melee;

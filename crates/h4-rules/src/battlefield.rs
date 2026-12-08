@@ -10,6 +10,16 @@ use serde::{Deserialize, Serialize};
 
 // Bits of the live cell's flag byte (+1). 0x08 is still unexplained; 0x10 is
 // named by value because only one of its readers (the obstacle placer) is known.
+// 0x01, 0x02 and 0x20 come from the objects in the cell (RVA 183720, see
+// `BattlefieldGrid::add_obstacle`).
+/// An object in the cell makes it rough ground: the second kind of its terrain,
+/// dearer to step on (`battle::terrain_costs`). Static scenery answers with the
+/// fourth extra byte of its resource (`attributes[3]`: non-blocking shrubs and
+/// mushrooms).
+pub const FLAG_ROUGH: u8 = 0x01;
+/// An object in the cell halves the movement of whoever steps in (`t_quicksand`
+/// answers yes; static scenery and creatures never do).
+pub const FLAG_HALF_MOVEMENT: u8 = 0x02;
 /// The cell itself cannot be entered (checked by RVA 183a10).
 pub const FLAG_BLOCKED: u8 = 0x04;
 /// Meaning unknown; set by preset codes 0 (on a bridge) and 255.
@@ -17,13 +27,22 @@ pub const FLAG_08: u8 = 0x08;
 /// Obstacles may be placed on the cell: the placer rejects cells without it
 /// (RVA 209900). Set by preset code 1 off a bridge and by code 0 on one.
 pub const FLAG_10: u8 = 0x10;
+/// An object that stood in the cell may stop a shot (the line of fire looks for
+/// obstacles only in cells with this bit, `battle::shooting`). Static scenery
+/// answers with the fifth extra byte of its resource (`attributes[4]`: trees,
+/// castle walls, gates and towers, not rocks). The exe sets it but never clears
+/// it, so it stays after the object is removed.
+pub const FLAG_OBSTRUCTS_SHOTS: u8 = 0x20;
+/// The two bits RVA 183720 recomputes from the objects every time.
+const OBJECT_BITS: u8 = FLAG_ROUGH | FLAG_HALF_MOVEMENT;
 /// The three bits preset codes 0/1/2 overwrite.
 const PRESET_BITS: u8 = FLAG_BLOCKED | FLAG_08 | FLAG_10;
 
-/// Answers to the two virtual queries RVA 183a10 asks of each object in a cell.
+/// Answers to the virtual queries the cell asks of each object in it: whether
+/// it blocks (RVA 183a10) and which cell flags it sets (RVA 183720).
 /// Static scenery fills them from its resource (`PlacedObstacle`); other
 /// object kinds and dynamic compound state still supply them explicitly.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct CellOccupant {
     /// Identity of one native object or segment, used to exclude "myself".
     pub id: u32,
@@ -31,6 +50,36 @@ pub struct CellOccupant {
     pub skip_blocking: bool,
     /// Result of virtual slot +0x10.
     pub blocks: bool,
+    /// Result of virtual slot +0x48: sets [`FLAG_ROUGH`].
+    pub rough: bool,
+    /// Result of virtual slot +0x58: sets [`FLAG_HALF_MOVEMENT`].
+    pub half_movement: bool,
+    /// Result of virtual slot +0x60: sets [`FLAG_OBSTRUCTS_SHOTS`].
+    pub obstructs_shots: bool,
+    /// The obstacle type (resolved, `OBSTACLE_TYPE_NAMES`) when the object is
+    /// static scenery (`t_stationary_combat_object`, model `+0x88`); `None` for
+    /// creatures and other objects. The line of fire asks the first scenery
+    /// object of a cell for it (RVA 1838d0).
+    pub obstacle_type: Option<u16>,
+}
+
+/// Recompute the object bits of one cell from its occupants (RVA 183720):
+/// clear [`FLAG_ROUGH`] and [`FLAG_HALF_MOVEMENT`], then set each bit any
+/// occupant asks for. [`FLAG_OBSTRUCTS_SHOTS`] is only ever set.
+fn update_object_flags(cell: &mut BattlefieldCell) {
+    let mut flags = cell.surface.flags & !OBJECT_BITS;
+    for occupant in &cell.occupants {
+        if occupant.half_movement {
+            flags |= FLAG_HALF_MOVEMENT;
+        }
+        if occupant.rough {
+            flags |= FLAG_ROUGH;
+        }
+        if occupant.obstructs_shots {
+            flags |= FLAG_OBSTRUCTS_SHOTS;
+        }
+    }
+    cell.surface.flags = flags;
 }
 
 /// The two bytes changed by preset application (RVA 162aa0).
@@ -161,12 +210,21 @@ impl PlacedObstacle {
         })
     }
 
-    /// Static answers of a segment (RVA 477620 / 477660).
+    /// Static answers of a segment (RVA 477620 / 477660 / 477780 / 477680 /
+    /// 477790). The segment keeps a copy of the model's root at +0x70, so its
+    /// +0x74 … +0x77 and +0x80 are the five extra bytes of the resource and
+    /// +0x88 is the resolved type (`decomp/shooting.md`).
     fn occupant(model: &CombatObject, id: u32) -> CellOccupant {
+        let attributes = model.header.attributes;
         CellOccupant {
             id,
             blocks: model.blocks(),
             skip_blocking: model.skips_blocking(),
+            rough: attributes[3] != 0,
+            // Static scenery answers no (RVA f140).
+            half_movement: false,
+            obstructs_shots: attributes[4] != 0,
+            obstacle_type: Some(model.header.resolved_type()),
         }
     }
 }
@@ -308,6 +366,8 @@ impl BattlefieldGrid {
 
     /// Add one resolved segment atomically: either every cell of its footprint
     /// is inside the field and gets the occupant, or nothing changes.
+    /// Each cell then recomputes its object flags, as the exe's cell does when
+    /// an object is added (RVA 1837a0 → 183720).
     /// IDs identify individual native objects/segments, not their enclosing
     /// compound model. Overlap is retained, so excluding one segment never
     /// hides a second blocker in the same cell.
@@ -335,17 +395,34 @@ impl BattlefieldGrid {
         for (x, y) in cells {
             // `self.cell(x, y)` succeeded above, so both indices are valid.
             let row = &mut self.rows[x as usize];
-            row.cells[y as usize - row.start]
-                .occupants
-                .push(obstacle.occupant);
+            let cell = &mut row.cells[y as usize - row.start];
+            cell.occupants.push(obstacle.occupant);
+            update_object_flags(cell);
         }
         Ok(())
     }
 
+    /// Whether every cell's object flags are what its occupants make them
+    /// (for loading snapshots): [`FLAG_ROUGH`] and [`FLAG_HALF_MOVEMENT`] exactly,
+    /// [`FLAG_OBSTRUCTS_SHOTS`] at least (it may stay from a removed object).
+    pub fn object_flags_match_occupants(&self) -> bool {
+        self.rows.iter().flat_map(|row| &row.cells).all(|cell| {
+            let mut expected = cell.clone();
+            update_object_flags(&mut expected);
+            expected.surface.flags == cell.surface.flags
+        })
+    }
+
+    /// Take an object off every cell. A cell that held it recomputes its object
+    /// flags (RVA 1839b0 → 183720); [`FLAG_OBSTRUCTS_SHOTS`] stays, as in the exe.
     pub fn remove_object(&mut self, id: u32) {
         for row in &mut self.rows {
             for cell in &mut row.cells {
+                let before = cell.occupants.len();
                 cell.occupants.retain(|occupant| occupant.id != id);
+                if cell.occupants.len() != before {
+                    update_object_flags(cell);
+                }
             }
         }
     }
@@ -364,6 +441,7 @@ mod tests {
                         id: 7,
                         skip_blocking,
                         blocks,
+                        ..Default::default()
                     };
                     assert_eq!(cell_is_blocked(flags, &[occupant], Some(7)), flags & 4 != 0);
                     assert_eq!(
@@ -377,13 +455,13 @@ mod tests {
         let occupants = [
             CellOccupant {
                 id: 7,
-                skip_blocking: false,
                 blocks: true,
+                ..Default::default()
             },
             CellOccupant {
                 id: 8,
-                skip_blocking: false,
                 blocks: true,
+                ..Default::default()
             },
         ];
         assert!(cell_is_blocked(0, &occupants, Some(7)));
@@ -396,5 +474,30 @@ mod tests {
         assert_eq!(!PRESET_BITS, 0xe3);
         assert_eq!(!FLAG_10, 0xef);
         assert_eq!(FLAG_BLOCKED | FLAG_08, 0x0c);
+        // RVA 183720: `and dl, 0xfc`, then `or 2`, `or 1`, `or 0x20`.
+        assert_eq!(!OBJECT_BITS, 0xfc);
+        assert_eq!(FLAG_OBSTRUCTS_SHOTS, 0x20);
+    }
+
+    #[test]
+    fn objects_set_cell_flags_and_the_shot_bit_stays_after_removal() {
+        let mut grid = BattlefieldGrid::standard(CellSurface { terrain: 1, flags: FLAG_10 });
+        let tree = |id, at| PlacedObstacle {
+            at,
+            footprint: CombatFootprint { size: 1 },
+            occupant: CellOccupant { id, rough: true, obstructs_shots: true, ..Default::default() },
+        };
+        grid.add_obstacle(tree(1, (50, 50))).unwrap();
+        grid.add_obstacle(tree(2, (50, 50))).unwrap();
+        let flags = |grid: &BattlefieldGrid| grid.cell(50, 50).unwrap().surface.flags;
+        assert_eq!(flags(&grid), FLAG_10 | FLAG_ROUGH | FLAG_OBSTRUCTS_SHOTS);
+        // One of two left: still rough.
+        grid.remove_object(1);
+        assert_eq!(flags(&grid), FLAG_10 | FLAG_ROUGH | FLAG_OBSTRUCTS_SHOTS);
+        // None left: rough is recomputed away, the shot bit stays.
+        grid.remove_object(2);
+        assert_eq!(flags(&grid), FLAG_10 | FLAG_OBSTRUCTS_SHOTS);
+        // Neighbours were never touched.
+        assert_eq!(grid.cell(50, 51).unwrap().surface.flags, FLAG_10);
     }
 }

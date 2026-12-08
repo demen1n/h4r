@@ -29,6 +29,7 @@ use h4_formats::sprite::{ActorSequence, Rect};
 use h4_formats::table::Table;
 use h4_rules::battle::deployment::Formation;
 use h4_rules::battle::initiative::InitiativeStats;
+use h4_rules::battle::fire_field::ShotRules;
 use h4_rules::battle::melee_command::{ranged_attack, MeleeContext, RangedContext, StackRules};
 use h4_rules::battle::retaliation::abilities::RANGED;
 use h4_rules::battle::move_command::{approach_and_attack, attack_positions_against, move_unit, AttackOrder, MoveRules};
@@ -244,18 +245,27 @@ fn click(battle: &mut BattleState, active: UnitId, cell: (i32, i32)) -> Result<S
     let text = if let Some(target) = target {
         if shots(battle, active) > 0 {
             // Abilities aren't read yet: a stack with shots is a shooter, so it can
-            // shoot back. No range penalties and no threat map here.
+            // shoot back. The range penalty and the line of fire come from the field;
+            // there is no threat map here yet, so a neighbour doesn't stop a shot.
             let rules = |id| StackRules {
                 abilities: if shots(battle, id) > 0 { vec![RANGED] } else { Vec::new() },
                 ..Default::default()
             };
+            let no_effects = |_| Vec::new();
+            let penalty = |from: UnitId, to: UnitId| {
+                let abilities = rules(from).abilities;
+                battle.shot_penalty(from, to, &ShotRules { shooter_abilities: &abilities, threats: 0, effects: &no_effects })
+            };
             let ctx = RangedContext {
                 attacker: rules(active),
                 target: rules(target),
-                penalty: 1,
-                return_penalty: 1,
+                penalty: penalty(active, target)?,
+                return_penalty: penalty(target, active)?,
                 ..Default::default()
             };
+            if ctx.penalty == 0 {
+                return Err("no line of fire to this target".into());
+            }
             ranged_attack(battle, active, target, &ctx)?
                 .shots
                 .iter()

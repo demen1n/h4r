@@ -79,7 +79,7 @@ fn creation_owns_sparse_armies_heroes_field_and_stats() {
             occupant: CellOccupant {
                 id: 1,
                 blocks: true,
-                skip_blocking: false,
+                ..Default::default()
             },
         })
         .unwrap();
@@ -524,7 +524,7 @@ fn a_dead_stack_leaves_a_body_that_blocks_nothing_and_ends_its_turn() {
         vec![CellOccupant {
             id: ids[0].0,
             blocks: false,
-            skip_blocking: false
+            ..Default::default()
         }]
     );
     let restored = BattleState::from_json(&state.to_json().unwrap()).unwrap();

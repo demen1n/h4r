@@ -214,6 +214,10 @@ pub fn put_on_grid(grid: &mut BattlefieldGrid, models: &[CombatHeaderEntry], pla
                         id: (index as u32) << 8 | segment,
                         skip_blocking: header.skips_blocking(),
                         blocks: true,
+                        rough: header.attributes[3] != 0,
+                        half_movement: false,
+                        obstructs_shots: header.attributes[4] != 0,
+                        obstacle_type: Some(header.resolved_type()),
                     },
                 };
                 grid.add_obstacle(obstacle).expect("placed models stay on the field");
