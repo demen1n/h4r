@@ -24,7 +24,7 @@ use crate::creatures::CreatureStats;
 use crate::random::{CombatDice, CombatRandom};
 
 /// Version of our JSON fixture, not the original game's saved-battle format.
-pub const SNAPSHOT_VERSION: u32 = 6;
+pub const SNAPSHOT_VERSION: u32 = 7;
 
 /// Stable within one battle. Also the occupant ID in the collision grid and the
 /// ID passed to combat dice. IDs are never vector indices or adventure army IDs.
@@ -321,7 +321,9 @@ fn unit_obstacle(
         occupant: CellOccupant {
             id: id.0,
             blocks,
-            skip_blocking: false,
+            // A creature sets no cell flags (its slots +0x48/+0x58/+0x60 answer
+            // no, RVA f140) and is not scenery.
+            ..Default::default()
         },
     })
 }
@@ -1267,6 +1269,9 @@ impl BattleState {
             })
         {
             return Err("battle field does not have the standard geometry".into());
+        }
+        if !data.field.object_flags_match_occupants() {
+            return Err("battle field cell flags disagree with the objects in the cells".into());
         }
         let mut ids = BTreeSet::new();
         let mut slots = [[None; SLOTS]; 2];

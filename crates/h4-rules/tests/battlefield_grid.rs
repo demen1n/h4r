@@ -19,7 +19,7 @@ fn obstacle(id: u32, at: (i32, i32), size: u8) -> PlacedObstacle {
         occupant: CellOccupant {
             id,
             blocks: true,
-            skip_blocking: false,
+            ..Default::default()
         },
     }
 }
@@ -100,7 +100,7 @@ fn blocking_matches_native_virtual_queries_and_compound_overrides() {
             occupants.push(CellOccupant {
                 id: 2,
                 blocks: true,
-                skip_blocking: false,
+                ..Default::default()
             });
         }
         let query = if v[3] == 0 { None } else { Some(v[3] as u32) };

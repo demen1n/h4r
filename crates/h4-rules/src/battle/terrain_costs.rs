@@ -34,11 +34,13 @@ pub const QUARTER_MOVEMENT: u32 = 0x200;
 /// rough 125, swamp 150, volcanic 125, snow 150, sand 150, dirt 100, subterranean 100.
 pub const TERRAIN_COSTS: [i32; 8] = [100, 125, 150, 125, 150, 150, 100, 100];
 
-/// Flag of the cell byte `+1`: the second (rough) kind of the cell's terrain.
-pub const CELL_ROUGH: u8 = 0x01;
+/// Flag of the cell byte `+1`: the second (rough) kind of the cell's terrain. Set by
+/// scenery in the cell (shrubs and the like, [`crate::battlefield::FLAG_ROUGH`]).
+pub const CELL_ROUGH: u8 = crate::battlefield::FLAG_ROUGH;
 /// Flag of the cell byte `+1`: the cell costs half of the movement (bit
-/// [`HALF_MOVEMENT`]); not for the creature standing on it. Who sets it isn't known yet.
-pub const CELL_HALF_MOVEMENT: u8 = 0x02;
+/// [`HALF_MOVEMENT`]); not for the creature standing on it. Set by an object in the
+/// cell that asks for it (quicksand, [`crate::battlefield::FLAG_HALF_MOVEMENT`]).
+pub const CELL_HALF_MOVEMENT: u8 = crate::battlefield::FLAG_HALF_MOVEMENT;
 /// Flag of the cell byte `+1`: the cell counts as plain grass, and the two special
 /// bits above don't apply. Who sets it isn't known yet.
 pub const CELL_AS_GRASS: u8 = 0x40;
