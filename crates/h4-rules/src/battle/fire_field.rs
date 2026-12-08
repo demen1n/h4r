@@ -10,8 +10,9 @@
 //! - the creature — the first living unit of the cell (`183870`).
 //!
 //! Not in the state yet, so taken from the caller or left out: the stacks' effects
-//! (spells, #8), the creature byte `+0x9bc` (always false here, #174), castle gates
-//! (there are no castles, #74) and the threat count of the shooter (#210).
+//! (spells, #8), the creature byte `+0x9bc` (always false here, #174) and castle gates
+//! (there are no castles, #74). The threat count of the shooter comes from
+//! [`BattleState::threats_against`] (`battle::threats`).
 
 use super::shooting::{shot_range_penalty, FireCell, FireField, FireStack, ShotInput};
 use super::state::{BattleState, UnitId, UnitKind, UnitPosition};
@@ -84,11 +85,9 @@ impl FireField for BattleFire<'_> {
 
 /// What the state does not know about a shot (see the module notes).
 pub struct ShotRules<'a> {
-    /// Abilities of the shooter (the game's creature ability numbers).
-    pub shooter_abilities: &'a [u8],
-    /// The battlefield's threat count for the shooter (`10d200`): an enemy next to
-    /// it stops it from shooting.
-    pub threats: i32,
+    /// Abilities of any unit (the game's creature ability numbers): the shooter's, and
+    /// those of the units that may threaten it (`long_weapon`, `hydra_strike`).
+    pub abilities: &'a dyn Fn(UnitId) -> Vec<u8>,
     /// Effects on any unit.
     pub effects: &'a dyn Fn(UnitId) -> Vec<u16>,
 }
@@ -99,6 +98,7 @@ impl BattleState {
     /// next to it, or the line of fire meets another stack first or is blocked;
     /// otherwise 1, 2, 4 or 8 by distance and by whether the shot passes an
     /// obstacle. This is the number [`crate::battle::melee_command`] divides by.
+    /// The threat count is the shooter's threat list ([`BattleState::threats_against`]).
     pub fn shot_penalty(&self, shooter: UnitId, target: UnitId, rules: &ShotRules) -> Result<i32, String> {
         let place = |id: UnitId| -> Result<(UnitPosition, i32), String> {
             let unit = self.unit(id).ok_or("unknown battle unit")?;
@@ -111,10 +111,12 @@ impl BattleState {
         let (from, shots) = place(shooter)?;
         let (to, _) = place(target)?;
         let field = BattleFire { state: self, effects: rules.effects };
+        let abilities = (rules.abilities)(shooter);
+        let threats = self.threats_against(shooter, rules.abilities, rules.effects)?.len();
         let input = ShotInput {
-            shooter_abilities: rules.shooter_abilities,
+            shooter_abilities: &abilities,
             shots,
-            threats: rules.threats,
+            threats: i32::try_from(threats).expect("a battle has few units"),
             shooter_position: position_in_sixteenths(from),
             shooter_size: i32::from(from.size),
             target_position: position_in_sixteenths(to),

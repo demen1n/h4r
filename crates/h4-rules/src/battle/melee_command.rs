@@ -432,8 +432,9 @@ pub struct RangedContext {
     /// Luck numbers of the two stacks, for the luck roll of whoever is hit (#66).
     pub attacker_luck: i32,
     pub target_luck: i32,
-    /// The target's count in the battlefield's threat map (`10d200`; it seems to count
-    /// enemies next to it). Anything but 0 keeps it from shooting back.
+    /// The target's count in the battlefield's threat map (`10d200`): how many creatures
+    /// threaten it ([`BattleState::threats_against`], `battle::threats`). Anything but 0
+    /// keeps it from shooting back.
     pub target_threats: i32,
 }
 
