@@ -66,7 +66,7 @@ fn put(state: &mut BattleState, id: UnitId, at: (i32, i32)) {
 }
 
 fn penalty(state: &BattleState, shooter: UnitId, target: UnitId) -> i32 {
-    let rules = ShotRules { shooter_abilities: &[RANGED], threats: 0, effects: &|_| Vec::new() };
+    let rules = ShotRules { abilities: &|_| vec![RANGED], effects: &|_| Vec::new() };
     state.shot_penalty(shooter, target, &rules).unwrap()
 }
 
@@ -126,15 +126,29 @@ fn another_enemy_on_the_line_takes_the_shot_and_a_friend_is_looked_through() {
 }
 
 #[test]
-fn no_shots_or_an_enemy_alongside_means_no_shot() {
-    let (mut state, ids) = battle(open_field(), 1, 1);
-    put(&mut state, ids[0], (50, 30));
-    put(&mut state, ids[1], (50, 60));
+fn no_ranged_ability_or_an_enemy_alongside_means_no_shot() {
+    let (mut state, ids) = battle(open_field(), 1, 2);
+    let (shooter, target, near) = (ids[0], ids[1], ids[2]);
+    put(&mut state, shooter, (50, 30));
+    put(&mut state, target, (50, 60));
+    put(&mut state, near, (60, 60));
     let none = |_| Vec::new();
-    let rules = |abilities, threats| ShotRules { shooter_abilities: abilities, threats, effects: &none };
-    assert_eq!(state.shot_penalty(ids[0], ids[1], &rules(&[], 0)).unwrap(), 0);
-    assert_eq!(state.shot_penalty(ids[0], ids[1], &rules(&[RANGED], 1)).unwrap(), 0);
-    assert_eq!(state.shot_penalty(ids[0], ids[1], &rules(&[RANGED], 0)).unwrap(), 1);
+    let ranged = |_| vec![RANGED];
+    let none_abilities = |_| Vec::new();
+    let with_ranged = ShotRules { abilities: &ranged, effects: &none };
+    let without = ShotRules { abilities: &none_abilities, effects: &none };
+    assert_eq!(state.shot_penalty(shooter, target, &without).unwrap(), 0);
+    assert_eq!(state.shot_penalty(shooter, target, &with_ranged).unwrap(), 1);
+    // An enemy right in front of the shooter (defenders face 4, toward it): no shot.
+    put(&mut state, near, (50, 32));
+    assert_eq!(state.threats_against(shooter, &ranged, &none).unwrap(), vec![near]);
+    assert_eq!(state.shot_penalty(shooter, target, &with_ranged).unwrap(), 0);
+    // Two cells further it no longer reaches (reach 2: at most 3 cells between edges)...
+    put(&mut state, near, (50, 35));
+    assert_eq!(state.threats_against(shooter, &ranged, &none).unwrap(), vec![]);
+    // ...unless it has a long weapon.
+    let long = move |id| if id == near { vec![0x25] } else { vec![RANGED] };
+    assert_eq!(state.threats_against(shooter, &long, &none).unwrap(), vec![near]);
 }
 
 /// On the installed game's scenery (skipped without the game): what stops a shot is

@@ -338,6 +338,19 @@ accessors. Fixture boundaries: the obstacle and stack of a cell (`1838d0`,
 `183870`) and whether the gate is open (`1c0570`). Output: the stack the shot
 hits and the verdict 0 / 1 / 2. See `decomp/shooting.md`.
 
+## Threat list of a shooter
+
+```sh
+.venv/bin/python tools/testbench/threats.py --exe bin/heroes4.exe \
+  --out crates/h4-rules/tests/threat_vectors.tsv
+```
+
+3,000 random fields for `1f64c0` whole: the per-creature test `1f6130`, "can act"
+(`155ea0`), the footprint center (`f100`), the x87 distance, the angles (`11ee50`,
+`11ed80`) and the `std::list` code run as the original code. Fixture boundaries are the
+creatures' virtual accessors (side, alive, shots, abilities, effects, size). Compared by
+`tests/threat_vectors.rs`; see `decomp/threats.md`.
+
 ## Shot penalty chain
 
 ```sh

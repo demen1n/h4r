@@ -131,7 +131,7 @@ pub fn attack_positions(map: &PathMap, attacker: AngleAttacker, target: AngleTar
 }
 
 /// `sqrt(dx² + dy²) + 0.5`, truncated (x87, then `__ftol`).
-fn rounded_length(d: (i32, i32)) -> i32 {
+pub(crate) fn rounded_length(d: (i32, i32)) -> i32 {
     let square = d.0.wrapping_mul(d.0).wrapping_add(d.1.wrapping_mul(d.1));
     (f64::from(square).sqrt() + 0.5) as i32
 }

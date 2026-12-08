@@ -243,29 +243,28 @@ fn click(battle: &mut BattleState, active: UnitId, cell: (i32, i32)) -> Result<S
     }
     let target = under.filter(|&t| battle.unit(t).is_some_and(|u| u.side != side));
     let text = if let Some(target) = target {
-        if shots(battle, active) > 0 {
-            // Abilities aren't read yet: a stack with shots is a shooter, so it can
-            // shoot back. The range penalty and the line of fire come from the field;
-            // there is no threat map here yet, so a neighbour doesn't stop a shot.
-            let rules = |id| StackRules {
-                abilities: if shots(battle, id) > 0 { vec![RANGED] } else { Vec::new() },
-                ..Default::default()
-            };
-            let no_effects = |_| Vec::new();
-            let penalty = |from: UnitId, to: UnitId| {
-                let abilities = rules(from).abilities;
-                battle.shot_penalty(from, to, &ShotRules { shooter_abilities: &abilities, threats: 0, effects: &no_effects })
-            };
+        // Abilities aren't read yet: a stack with shots is a shooter, so it can shoot
+        // back. The range penalty, the line of fire and the enemies too close to shoot
+        // (the threat list) come from the field.
+        let abilities = |id| if shots(battle, id) > 0 { vec![RANGED] } else { Vec::new() };
+        let no_effects = |_| Vec::new();
+        let shot_rules = ShotRules { abilities: &abilities, effects: &no_effects };
+        let penalty = battle.shot_penalty(active, target, &shot_rules)?;
+        // A shooter with an enemy too close fights hand to hand, as in the game.
+        if shots(battle, active) > 0 && penalty == 0 && battle.threats_against(active, &abilities, &no_effects)?.is_empty() {
+            return Err("no line of fire to this target".into());
+        }
+        if penalty > 0 {
+            let stack = |id| StackRules { abilities: abilities(id), ..Default::default() };
             let ctx = RangedContext {
-                attacker: rules(active),
-                target: rules(target),
-                penalty: penalty(active, target)?,
-                return_penalty: penalty(target, active)?,
+                attacker: stack(active),
+                target: stack(target),
+                penalty,
+                return_penalty: battle.shot_penalty(target, active, &shot_rules)?,
+                target_threats: i32::try_from(battle.threats_against(target, &abilities, &no_effects)?.len())
+                    .map_err(|e| e.to_string())?,
                 ..Default::default()
             };
-            if ctx.penalty == 0 {
-                return Err("no line of fire to this target".into());
-            }
             ranged_attack(battle, active, target, &ctx)?
                 .shots
                 .iter()
