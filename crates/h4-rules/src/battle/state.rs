@@ -453,6 +453,11 @@ impl BattleState {
     pub fn field(&self) -> &BattlefieldGrid {
         &self.data.field
     }
+    /// The field itself, for setup code of this crate (scenery before deployment).
+    /// The caller keeps the invariants that `validate` checks.
+    pub(crate) fn field_mut(&mut self) -> &mut BattlefieldGrid {
+        &mut self.data.field
+    }
     pub fn armies(&self) -> &[BattleArmy; 2] {
         &self.data.armies
     }

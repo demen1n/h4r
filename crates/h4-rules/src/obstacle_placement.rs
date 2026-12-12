@@ -19,7 +19,8 @@
 //! so the result depends only on the battle seed.
 //!
 //! The placer only reads the field; it returns the chosen models and positions.
-//! The caller turns them into blocking segments (`PlacedObstacle::from_segment`).
+//! The caller turns them into segments (`PlacedObstacle::from_segment`), or lets
+//! `BattleState::place_scenery` do all of it with the battle's own dice.
 
 use std::collections::VecDeque;
 
@@ -27,7 +28,7 @@ use h4_formats::combat_object::{obstacle_type_by_name, CombatHeaderEntry};
 use h4_formats::table::Table;
 
 use crate::battlefield::{BattlefieldGrid, FLAG_10};
-use crate::random::CombatRandom;
+use crate::random::CombatDice;
 
 /// Number of obstacle types in the exe enum (`OBSTACLE_TYPE_NAMES`).
 const TYPE_COUNT: usize = 38;
@@ -270,7 +271,7 @@ pub fn place_obstacles(
     models: &[CombatHeaderEntry],
     weights: &ObstacleWeights,
     context: &PlacerContext,
-    random: &mut CombatRandom,
+    random: &mut dyn CombatDice,
 ) -> Vec<ObstaclePlacement> {
     let mut placer = Placer::new(grid, models, weights, context, random);
     placer.clear_start_positions();
@@ -296,7 +297,7 @@ struct Placer<'a> {
     models: &'a [CombatHeaderEntry],
     weights: &'a ObstacleWeights,
     context: &'a PlacerContext,
-    random: &'a mut CombatRandom,
+    random: &'a mut dyn CombatDice,
     /// One row of states per grid row, same bounds.
     states: Vec<Vec<CellState>>,
     queue: VecDeque<(i32, i32)>,
@@ -309,7 +310,7 @@ impl<'a> Placer<'a> {
         models: &'a [CombatHeaderEntry],
         weights: &'a ObstacleWeights,
         context: &'a PlacerContext,
-        random: &'a mut CombatRandom,
+        random: &'a mut dyn CombatDice,
     ) -> Self {
         // Constructor RVA 208ec0: allowed, not queued, density 20, sums zero.
         let fresh = CellState {
@@ -688,6 +689,7 @@ impl<'a> Placer<'a> {
 mod tests {
     use super::*;
     use crate::battlefield::CellSurface;
+    use crate::random::CombatRandom;
     use h4_formats::combat_object::CombatObjectHeader;
 
     fn table(rows: &[&[&str]]) -> Table {
