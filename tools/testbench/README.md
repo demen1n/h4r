@@ -497,3 +497,14 @@ the damage roll) executed whole on 300 random 102×102 fields with castle wall l
 gates and other obstacles, 2976 lines between random points (1/16 of a cell), with the
 obstacle type read by the real `477790`. Boundaries: `t_battlefield_cell::get_obstacle`,
 `t_castle_gate::is_open` and whether the field has a gate object.
+
+```sh
+.venv/bin/python tools/testbench/creature_abilities.py --exe bin/heroes4.exe \
+  --out crates/h4-rules/tests/creature_abilities.tsv
+```
+
+`creature_abilities.py`: each creature's abilities, read (not executed) from the static
+initializer `2545f0`: 74 constructor calls (`254d00`/`254dd0`/`254fa0`/`255180`, one to four
+abilities) whose arguments are immediate pushes; the script rejects any other instruction,
+a wrong argument count, a repeated or out-of-range creature and ability numbers ≥ 0x56.
+`255d60` later copies these lists into the creature traits (bit set at `+0xcc`).

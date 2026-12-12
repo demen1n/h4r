@@ -19,6 +19,7 @@
 //! - [`obstacle_placement`]: random scenery on a combat field.
 //! - [`obstruction`]: clearing ways to parts of the field the scenery cut off.
 
+pub mod abilities;
 pub mod artifacts;
 pub mod battle;
 pub mod battlefield;

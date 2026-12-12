@@ -20,13 +20,16 @@
 //!
 //! What is the game's: the obstacles (the placer and the clearing of cut-off places, with
 //! the battle's own dice), deployment, initiative and turn order, movement points, the
-//! path search and the stop, terrain costs (shrubs are rough ground), zones of control, the attack position and approach, damage,
-//! retaliation, shots with the range and obstacle penalty, shooting back, facing.
-//! What is not: no backdrop (#202), no sieges or bridges, no creature abilities (the
-//! per-creature ability lists aren't read yet: every stack walks, shooters are the stacks
-//! with shots), no native terrain or hero skill in the terrain costs, morale from
-//! alignments and losses only, no heroes, no spells, no AI; the draw order of units and scenery is our own
-//! (by the near corner), not the game's.
+//! path search and the stop, terrain costs (shrubs are rough ground), zones of control,
+//! the attack position and approach, damage, retaliation, shots with the range and
+//! obstacle penalty, shooting back, facing, and each creature's abilities as the exe
+//! lists them (`h4_rules::abilities`), wherever the ported rules ask: flying, teleport,
+//! long weapon and hydra strike for moves, zones and threats; ranged for shooting; the
+//! retaliation and damage abilities; undead and mechanical for morale.
+//! What is not: no backdrop (#202), no sieges or bridges; abilities whose rules aren't
+//! ported do nothing (breath, area attacks, poison, regeneration, spellcasting…); no
+//! native terrain or hero skill in the terrain costs, no heroes, no spells, no AI; the
+//! draw order of units and scenery is our own (by the near corner), not the game's.
 
 use std::collections::HashMap;
 
@@ -40,7 +43,8 @@ use h4_rules::battle::deployment::Formation;
 use h4_rules::battle::initiative::InitiativeStats;
 use h4_rules::battle::fire_field::ShotRules;
 use h4_rules::battle::melee_command::{ranged_attack, MeleeContext, RangedContext, StackRules};
-use h4_rules::battle::retaliation::abilities::RANGED;
+use h4_rules::abilities;
+use h4_rules::damage::School;
 use h4_rules::battle::move_command::{approach_and_attack, attack_positions_against, move_unit, AttackOrder, MoveRules};
 use h4_rules::battle::move_points::MoveModifiers;
 use h4_rules::battle::morale::StrengthEffects;
@@ -261,16 +265,16 @@ fn next_turn(battle: &mut BattleState) -> Result<Option<UnitId>, String> {
     if let Some(unit) = battle.begin_next_turn()? {
         return Ok(Some(unit));
     }
-    // Morale as the game does it: the army's alignments and, from the second round,
-    // the loss penalty. Abilities aren't loaded here, so undead and mechanical
-    // creatures aren't recognized; no spells, no heroes' auras.
+    // Morale as the game does it: the army's alignments (undead and mechanical
+    // creatures by their abilities) and, from the second round, the loss penalty;
+    // no spells, no heroes' auras.
     battle.update_loss_penalties(|_| StrengthEffects::default());
-    let nothing = |_: UnitId, _: u8| false;
+    let ability = |id: UnitId, a: u8| has(battle, id, a);
     let sources = MoraleSources {
         member_bonus: 0,
         member_morale_effect: false,
         influence: 0,
-        has_ability: &nothing,
+        has_ability: &ability,
         has_effect: &|_| false,
     };
     let stats = battle
@@ -303,6 +307,41 @@ fn unit_at(battle: &BattleState, cell: (i32, i32)) -> Option<UnitId> {
     })
 }
 
+/// A unit's own abilities (the creature's list from the exe; spells would add or take
+/// some away, and there are none here).
+fn abilities_of(battle: &BattleState, id: UnitId) -> Vec<u8> {
+    match battle.unit(id).map(|u| &u.kind) {
+        Some(UnitKind::Creature { creature, .. }) => abilities::of_creature(*creature).to_vec(),
+        _ => Vec::new(),
+    }
+}
+
+fn has(battle: &BattleState, id: UnitId, ability: u8) -> bool {
+    abilities_of(battle, id).contains(&ability)
+}
+
+/// What the attack rules need to know about a stack: its abilities and its school
+/// (the creature's alignment, for wards). No effects: there are no spells here.
+fn stack_rules(battle: &BattleState, id: UnitId) -> StackRules {
+    let school = match battle.unit(id).map(|u| &u.kind) {
+        Some(UnitKind::Creature { stats, .. }) => match stats.alignment {
+            0 => School::Life,
+            1 => School::Order,
+            2 => School::Death,
+            3 => School::Chaos,
+            4 => School::Nature,
+            _ => School::Might,
+        },
+        _ => School::Might,
+    };
+    StackRules { abilities: abilities_of(battle, id), effects: Vec::new(), school }
+}
+
+/// A shooter: the `ranged` ability and shots left.
+fn shoots(battle: &BattleState, id: UnitId) -> bool {
+    has(battle, id, abilities::RANGED) && shots(battle, id) > 0
+}
+
 fn shots(battle: &BattleState, id: UnitId) -> i32 {
     match battle.unit(id).map(|u| &u.kind) {
         Some(UnitKind::Creature { shots, .. }) => *shots,
@@ -329,31 +368,54 @@ fn click(battle: &mut BattleState, active: UnitId, cell: (i32, i32)) -> Result<S
         }
     }
     let terrain = |at: (i32, i32)| bits.get(&at).copied().unwrap_or(0);
-    let rules = MoveRules { terrain: &terrain, costs: &costs, ..MoveRules::plain(movement) };
+    // Flying, teleporting and the long weapon are the creature's abilities (no spells
+    // to give or take them here).
+    let rules = MoveRules {
+        flies: has(battle, active, abilities::FLYING),
+        teleports: has(battle, active, abilities::TELEPORT),
+        long_weapon: has(battle, active, abilities::LONG_WEAPON),
+        terrain: &terrain,
+        costs: &costs,
+        ..MoveRules::plain(movement)
+    };
     let side = battle.unit(active).ok_or("no active unit")?.side;
-    let zones = || zones_for(battle, active, |_| ZoneTraits::default());
+    // Every unit's zone traits, collected first: the zone closure must not hold on to
+    // the battle, which the move changes.
+    let traits: std::collections::BTreeMap<UnitId, ZoneTraits> = battle
+        .units()
+        .iter()
+        .map(|u| {
+            let has = |a| has(battle, u.id, a);
+            let traits = ZoneTraits {
+                long_weapon: has(abilities::LONG_WEAPON),
+                hydra_strike: has(abilities::HYDRA_STRIKE),
+                flies: has(abilities::FLYING),
+                ignores_zones: has(abilities::IGNORE_ZONES_OF_CONTROL),
+            };
+            (u.id, traits)
+        })
+        .collect();
+    let zones = || zones_for(battle, active, |id| traits.get(&id).copied().unwrap_or_default());
     let under = unit_at(battle, cell);
     if under == Some(active) {
         return Err("this is where the unit stands (W waits, D defends)".into());
     }
     let target = under.filter(|&t| battle.unit(t).is_some_and(|u| u.side != side));
     let text = if let Some(target) = target {
-        // Abilities aren't read yet: a stack with shots is a shooter, so it can shoot
-        // back. The range penalty, the line of fire and the enemies too close to shoot
-        // (the threat list) come from the field.
-        let abilities = |id| if shots(battle, id) > 0 { vec![RANGED] } else { Vec::new() };
+        // The range penalty, the line of fire and the enemies too close to shoot (the
+        // threat list) come from the field; abilities from the creatures.
+        let abilities = |id| abilities_of(battle, id);
         let no_effects = |_| Vec::new();
         let shot_rules = ShotRules { abilities: &abilities, effects: &no_effects };
         let penalty = battle.shot_penalty(active, target, &shot_rules)?;
         // A shooter with an enemy too close fights hand to hand, as in the game.
-        if shots(battle, active) > 0 && penalty == 0 && battle.threats_against(active, &abilities, &no_effects)?.is_empty() {
+        if shoots(battle, active) && penalty == 0 && battle.threats_against(active, &abilities, &no_effects)?.is_empty() {
             return Err("no line of fire to this target".into());
         }
         if penalty > 0 {
-            let stack = |id| StackRules { abilities: abilities(id), ..Default::default() };
             let ctx = RangedContext {
-                attacker: stack(active),
-                target: stack(target),
+                attacker: stack_rules(battle, active),
+                target: stack_rules(battle, target),
                 penalty,
                 return_penalty: battle.shot_penalty(target, active, &shot_rules)?,
                 target_threats: i32::try_from(battle.threats_against(target, &abilities, &no_effects)?.len())
@@ -375,7 +437,12 @@ fn click(battle: &mut BattleState, active: UnitId, cell: (i32, i32)) -> Result<S
             // The cheapest place to strike from; the interface would follow the mouse.
             let stand_at = positions.iter().min_by_key(|p| p.cost).ok_or("no place to strike from")?.at;
             let zone = zones()?;
-            match approach_and_attack(battle, active, target, stand_at, &rules, zone, &MeleeContext::default())? {
+            let ctx = MeleeContext {
+                attacker: stack_rules(battle, active),
+                target: stack_rules(battle, target),
+                ..Default::default()
+            };
+            match approach_and_attack(battle, active, target, stand_at, &rules, zone, &ctx)? {
                 AttackOrder::Attacked { melee, .. } => melee
                     .strikes
                     .iter()
@@ -609,7 +676,7 @@ async fn main() {
                 battle.turns().round,
                 name(&battle, a),
                 battle.unit(a).map(|u| u.side).unwrap_or(Side::Attacker),
-                if shots(&battle, a) > 0 { " (shoots)" } else { "" }
+                if shoots(&battle, a) { " (shoots)" } else { "" }
             ),
             (None, None) => "No one can act.".into(),
         };
