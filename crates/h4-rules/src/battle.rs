@@ -32,6 +32,7 @@ pub mod path;
 pub mod path_prepare;
 pub mod path_template;
 pub mod retaliation;
+pub mod scenery;
 pub mod shooting;
 pub mod state;
 pub mod terrain_costs;

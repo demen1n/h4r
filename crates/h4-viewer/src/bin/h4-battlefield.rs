@@ -3,11 +3,10 @@ use h4_formats::archive::{data_dir, Resources};
 use h4_formats::battlefield::{BattlefieldPreset, BattlefieldRow};
 use std::collections::{HashMap, HashSet};
 
-use h4_formats::combat_object::{CombatHeaderEntry, CombatHeaderTable, CombatObject};
-use h4_formats::sprite::{ActorSequence, Rect};
+use h4_formats::combat_object::{CombatHeaderEntry, CombatHeaderTable};
 use h4_formats::table::Table;
 use h4_rules::battlefield::{
-    apply_preset_cell, cell_is_blocked, BattlefieldGrid, CellSurface, PlacedObstacle, FLAG_10,
+    apply_preset_cell, cell_is_blocked, BattlefieldGrid, CellSurface, FLAG_10,
 };
 use h4_rules::obstacle_placement::{
     place_obstacles, ObstaclePlacement, ObstacleWeights, PlacerContext,
@@ -15,6 +14,10 @@ use h4_rules::obstacle_placement::{
 use h4_rules::obstruction::open_cut_off_areas;
 use h4_rules::random::CombatRandom;
 use macroquad::prelude::*;
+
+#[path = "../scenery_view.rs"]
+mod scenery_view;
+use scenery_view::{draw_backdrop, draw_part, load_backdrop, load_scenery, Backdrop, Scenery, SceneryPart};
 
 /// Ground under the backdrop for automatic obstacles (T cycles): terrain id and name.
 /// The game takes it from the adventure map around the battle; not ported yet.
@@ -43,24 +46,6 @@ fn placer_inputs(res: &Resources) -> Result<(Vec<CombatHeaderEntry>, ObstacleWei
     Ok((headers.entries, ObstacleWeights::from_table(&table)))
 }
 
-/// Draw one frame of a scenery model with its image anchored at `anchor`
-/// (battlefield pixels).
-fn draw_scenery(item: &SceneryPart, anchor: Vec2, origin: Vec2, scale: f32, elapsed: f32) {
-    let index = (elapsed * item.fps) as usize % item.frames.len();
-    let pos =
-        origin + (anchor + item.offset + vec2(item.area.left as f32, item.area.top as f32)) * scale;
-    draw_texture_ex(
-        &item.frames[index],
-        pos.x,
-        pos.y,
-        WHITE,
-        DrawTextureParams {
-            dest_size: Some(vec2(item.area.width() as f32, item.area.height() as f32) * scale),
-            ..Default::default()
-        },
-    );
-}
-
 // Every (x, y) the viewer iterates comes from the preset's stored row bounds,
 // which lie inside the 102×102 field, so cell lookups cannot fail.
 const STORED_CELL: &str = "coordinates come from stored preset rows";
@@ -83,37 +68,6 @@ fn preset_status(value: u8, on_bridge: bool) -> (&'static str, Color) {
     }
 }
 
-struct Backdrop {
-    texture: Texture2D,
-    area: Rect,
-}
-struct SceneryPart {
-    /// Position relative to the model origin, in battlefield pixels.
-    anchor: Vec2,
-    /// Near corner of this square segment, relative to the model origin.
-    depth: f32,
-    frames: Vec<Texture2D>,
-    area: Rect,
-    offset: Vec2,
-    fps: f32,
-    /// Index of the segment in `CombatObject::segments`, as in the collision ids.
-    segment: usize,
-}
-struct Scenery {
-    parts: Vec<SceneryPart>,
-    details: String,
-    collision: Vec<PlacedObstacle>,
-}
-fn texture(width: i32, height: i32, rgba: &[u8]) -> Result<Texture2D, String> {
-    let w = u16::try_from(width).map_err(|_| "invalid image width")?;
-    let h = u16::try_from(height).map_err(|_| "invalid image height")?;
-    if w == 0 || h == 0 {
-        return Err("empty image".into());
-    }
-    let t = Texture2D::from_rgba8(w, h, rgba);
-    t.set_filter(FilterMode::Nearest);
-    Ok(t)
-}
 /// Name of the first list entry: an ordinary battle, which has no preset.
 const NO_PRESET: &str = "(no preset: ordinary battle)";
 
@@ -141,75 +95,16 @@ fn backdrop(res: &Resources, name: &str) -> Result<Vec<Backdrop>, String> {
     if name == NO_PRESET {
         return Ok(Vec::new());
     }
-    let model = res
-        .read(name)
-        .and_then(|b| BattlefieldPreset::read(&b))
-        .map_err(|e| e.to_string())?;
-    model
-        .layers
-        .iter()
-        .filter(|l| !l.is_empty())
-        .map(|l| {
-            Ok(Backdrop {
-                texture: texture(l.rect.width(), l.rect.height(), &l.to_rgba())?,
-                area: l.rect,
-            })
-        })
-        .collect()
-}
-fn scenery(res: &Resources, name: &str, shadow: bool) -> Result<Scenery, String> {
-    let model = res
-        .read(name)
-        .and_then(|b| CombatObject::read(&b))
-        .map_err(|e| e.to_string())?;
-    let segments = model.segments().map_err(|e| e.to_string())?;
-    let mut parts = Vec::new();
-    for (index, segment) in segments.iter().enumerate() {
-        // The native crop can retain empty segments. They still take part in
-        // collision, but have no pixels to upload.
-        let Some(area) = segment.image.bounds() else {
-            continue;
-        };
-        let image: &ActorSequence = &segment.image;
-        let frames = (0..image.frames.len().max(1))
-            .map(|i| texture(area.width(), area.height(), &image.compose(i, area, shadow)))
-            .collect::<Result<Vec<_>, _>>()?;
-        let (x, y) = segment.at;
-        parts.push(SceneryPart {
-            anchor: vec2(16. * (y - x) as f32, 8. * (x + y) as f32),
-            depth: 8. * (x + y + 2 * i32::from(segment.size)) as f32,
-            frames,
-            area,
-            offset: vec2(image.offset.0 as f32, image.offset.1 as f32),
-            fps: f32::from(model.header.frames_per_second.max(1)),
-            segment: index,
-        });
-    }
-    let collision = if !model.blocks() || model.skips_blocking() {
-        Vec::new()
-    } else {
-        segments
-            .iter()
-            .enumerate()
-            .map(|(i, segment)| {
-                PlacedObstacle::from_segment(&model, segment, (0, 0), i as u32 + 1)
-                    .expect("resource dimensions fit battlefield coordinates")
-            })
-            .collect()
-    };
-    Ok(Scenery {
-        parts,
-        collision,
-        details: format!(
-            "type {} / {}, properties {:?}",
-            model.header.type_id, model.header.type_name, model.header.properties
-        ),
-    })
+    load_backdrop(res, name)
 }
 /// Collision id of segment `segment` of automatic obstacle `k` (manual scenery uses
 /// small ids; these start at 1000).
+/// Room for the segments of one model: a non-blocking model is cut into single
+/// cells, so a big one has far more than a handful.
+const SEGMENTS_PER_MODEL: u32 = 4096;
+
 fn auto_id(k: usize, segment: usize) -> u32 {
-    1000 + 64 * k as u32 + segment as u32
+    1000 + SEGMENTS_PER_MODEL * k as u32 + segment as u32
 }
 fn names(res: &Resources, prefix: &str) -> Vec<String> {
     let mut names: Vec<_> = res
@@ -261,7 +156,7 @@ async fn main() {
     };
     let mut shadow = true;
     let mut background = backdrop(&res, &fields[field]);
-    let mut item = scenery(&res, &objects[object], shadow);
+    let mut item = load_scenery(&res, &objects[object], shadow);
     let mut anchor = vec2(590., 512.);
     let mut grid = std::env::var_os("H4_GRID").is_some();
     // This is a user-selected battle context, independent of resource names.
@@ -341,7 +236,7 @@ async fn main() {
         }
         if reload_item {
             collision_dirty = true;
-            item = scenery(&res, &objects[object], shadow);
+            item = load_scenery(&res, &objects[object], shadow);
             elapsed = 0.;
         }
         if !paused {
@@ -407,7 +302,7 @@ async fn main() {
                         let name = format!("combat_object.{}.h4d", models[p.model].name);
                         let sprite = sprites
                             .entry(p.model)
-                            .or_insert_with(|| scenery(&res, &name, shadow));
+                            .or_insert_with(|| load_scenery(&res, &name, shadow));
                         if let Ok(sprite) = sprite {
                             for (i, &segment) in sprite.collision.iter().enumerate() {
                                 let mut obstacle = segment;
@@ -422,7 +317,7 @@ async fn main() {
                     if !on_bridge {
                         let removable = |id: u32| {
                             id >= 1000
-                                && models[placed[((id - 1000) / 64) as usize].model]
+                                && models[placed[((id - 1000) / SEGMENTS_PER_MODEL) as usize].model]
                                     .header
                                     .resolved_type()
                                     < 0x22
@@ -444,20 +339,7 @@ async fn main() {
         }
         clear_background(Color::from_rgba(36, 39, 43, 255));
         if let Ok(layers) = &background {
-            for l in layers {
-                draw_texture_ex(
-                    &l.texture,
-                    origin.x + l.area.left as f32 * scale,
-                    origin.y + l.area.top as f32 * scale,
-                    WHITE,
-                    DrawTextureParams {
-                        dest_size: Some(
-                            vec2(l.area.width() as f32, l.area.height() as f32) * scale,
-                        ),
-                        ..Default::default()
-                    },
-                );
-            }
+            draw_backdrop(layers, origin, scale);
         }
         if grid {
             if let Some(map) = &map {
@@ -509,10 +391,7 @@ async fn main() {
                 if let Some(Ok(sprite)) = sprites.get(&p.model) {
                     // Project directly: a model origin may be outside stored
                     // rows even when its visible pieces intersect the field.
-                    let at = vec2(
-                        590. + 16. * (p.at.1 - p.at.0) as f32,
-                        512. + 8. * (p.at.0 + p.at.1 - 102) as f32,
-                    );
+                    let at = scenery_view::cell_corner(p.at.0, p.at.1);
                     draw_order.extend(
                         sprite
                             .parts
@@ -529,7 +408,7 @@ async fn main() {
         draw_order
             .sort_by(|(a, at_a), (b, at_b)| (at_a.y + a.depth).total_cmp(&(at_b.y + b.depth)));
         for (part, at) in draw_order {
-            draw_scenery(part, at + part.anchor, origin, scale, elapsed);
+            draw_part(part, at, origin, scale, elapsed);
         }
         // Keep the collision footprint visible even beneath an opaque sprite.
         if grid {

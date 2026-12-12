@@ -5,7 +5,12 @@
 //!
 //! - `H4_ARMIES="orc:30,troll:4 vs skeleton:40,ghost:8"` — the attacker's and the
 //!   defender's stacks (creature keyword : count, up to 7 each);
-//! - `H4_SEED` — the battle's random seed (default 1);
+//! - `H4_SEED` — the battle's random seed (default 1); it also decides the obstacles;
+//! - `H4_GROUND=grass` — the ground under the field: grass, rough, swamp, volcanic, snow,
+//!   sand, dirt, subterranean (the game takes it from the map around the battle; that
+//!   generator isn't ported, so the field has no backdrop picture; preset backdrops
+//!   are sieges and bridges, which the battle state can't deploy yet);
+//! - `H4_OBSTACLES=0` — no automatic obstacles;
 //! - `H4_ORDERS="50,40;w;d;52,61"` — orders for the active unit, one after another: a
 //!   cell (x,y) is a click, `w` waits, `d` defends; `H4_SCREENSHOT=out.png` saves a frame
 //!   after the last order and quits (for checks without a person).
@@ -13,12 +18,15 @@
 //! Keys: click — move to the cell, or attack the enemy stack in it (shooters shoot);
 //! W wait, D defend, G grid, Esc quit.
 //!
-//! What is the game's: deployment, initiative and turn order, movement points, the path
-//! search and the stop, zones of control, the attack position and approach, damage,
-//! retaliation, shots and shooting back, facing. What is not: no backdrop, terrain or obstacles (a plain
-//! field), no creature abilities (the per-creature ability lists aren't read yet: every
-//! stack walks, shooters are the stacks with shots), no shot penalties (range and
-//! obstacles are ported but not fed here), morale from alignments and losses only, no heroes, no spells, no AI.
+//! What is the game's: the obstacles (the placer and the clearing of cut-off places, with
+//! the battle's own dice), deployment, initiative and turn order, movement points, the
+//! path search and the stop, terrain costs (shrubs are rough ground), zones of control, the attack position and approach, damage,
+//! retaliation, shots with the range and obstacle penalty, shooting back, facing.
+//! What is not: no backdrop (#202), no sieges or bridges, no creature abilities (the
+//! per-creature ability lists aren't read yet: every stack walks, shooters are the stacks
+//! with shots), no native terrain or hero skill in the terrain costs, morale from
+//! alignments and losses only, no heroes, no spells, no AI; the draw order of units and scenery is our own
+//! (by the near corner), not the game's.
 
 use std::collections::HashMap;
 
@@ -26,6 +34,7 @@ use h4_formats::adv_actor::DIRECTIONS;
 use h4_formats::archive::{data_dir, Resources};
 use h4_formats::combat_actor::CombatActorModel;
 use h4_formats::sprite::{ActorSequence, Rect};
+use h4_formats::combat_object::{CombatHeaderEntry, CombatHeaderTable};
 use h4_formats::table::Table;
 use h4_rules::battle::deployment::Formation;
 use h4_rules::battle::initiative::InitiativeStats;
@@ -35,18 +44,39 @@ use h4_rules::battle::retaliation::abilities::RANGED;
 use h4_rules::battle::move_command::{approach_and_attack, attack_positions_against, move_unit, AttackOrder, MoveRules};
 use h4_rules::battle::move_points::MoveModifiers;
 use h4_rules::battle::morale::StrengthEffects;
+use h4_rules::battle::terrain_costs::{as_entry_costs, terrain_costs, TerrainCostInput};
 use h4_rules::battle::state::{BattleState, CombatEvent, MoraleSources, UnitId, UnitKind};
+use h4_rules::battle::scenery::Scenery as PlacedScenery;
 use h4_rules::battle::zone_of_control::{zones_for, ZoneTraits};
 use h4_rules::battle::Side;
-use h4_rules::battlefield::{BattlefieldGrid, CellSurface, CombatFootprint, FLAG_10};
+use h4_rules::battlefield::{BattlefieldGrid, CellSurface, CombatFootprint, FLAG_10, FLAG_ROUGH};
 use h4_rules::creatures::{self, CreatureStats};
+use h4_rules::obstacle_placement::{ObstacleWeights, PlacerContext};
 use h4_state::army::{Army, ArmyId, MapArmy, Stack, SLOTS};
 use h4_state::Pos;
 use macroquad::prelude::*;
 
+#[path = "../scenery_view.rs"]
+mod scenery_view;
+use scenery_view::{draw_part, load_scenery, scenery_segments, Scenery};
+
 const DEFAULT_ARMIES: &str = "orc:30,troll:4 vs skeleton:40,ghost:8";
 /// Room for the text above the field.
 const TOP: f32 = 150.;
+
+/// `H4_GROUND` names: the terrain id of a battlefield cell (0..8, as in
+/// `battle::terrain_costs`) and a color to paint the field without a backdrop.
+const GROUNDS: [(&str, u8, [u8; 3]); 9] = [
+    ("water", 0, [40, 70, 110]),
+    ("grass", 1, [52, 70, 44]),
+    ("rough", 2, [84, 72, 50]),
+    ("swamp", 3, [46, 58, 48]),
+    ("volcanic", 4, [56, 42, 40]),
+    ("snow", 5, [150, 156, 166]),
+    ("sand", 6, [150, 130, 90]),
+    ("dirt", 7, [90, 70, 48]),
+    ("subterranean", 8, [56, 50, 58]),
+];
 
 /// A point of the field in cells (x = row, y = column, continuous) on the 1180×1024
 /// battlefield picture: the cell center formula of `164b40`, `decomp/battlefield.md`.
@@ -152,17 +182,67 @@ fn map_army(id: u32, owner: u8, stacks: &[Stack]) -> MapArmy {
     }
 }
 
-/// The battle with its stacks deployed as in a normal battle, first round started.
-fn new_battle(res: &Resources, sprites: &mut Sprites, seed: u32) -> Result<(BattleState, Vec<CreatureStats>), String> {
+/// What the field looks like: the ground color and the scenery that was placed, with
+/// the pictures of its models.
+struct FieldView {
+    ground: Color,
+    scenery: PlacedScenery,
+    /// Pictures of the placed models, by model index.
+    pictures: HashMap<usize, Scenery>,
+}
+
+/// Cached obstacle headers and the weights table, for the obstacle placer.
+fn placer_inputs(res: &Resources) -> Result<(Vec<CombatHeaderEntry>, ObstacleWeights), String> {
+    let headers = res.read(CombatHeaderTable::RESOURCE).and_then(|b| CombatHeaderTable::read(&b)).map_err(|e| e.to_string())?;
+    let table = res
+        .read("table.combat_obstacles.h4d")
+        .and_then(|b| Table::read(&b, "combat_obstacles"))
+        .map_err(|e| e.to_string())?;
+    Ok((headers.entries, ObstacleWeights::from_table(&table)))
+}
+
+fn object_name(entry: &CombatHeaderEntry) -> String {
+    format!("combat_object.{}.h4d", entry.name)
+}
+
+/// The battle with its scenery placed and its stacks deployed as in a normal battle.
+fn new_battle(res: &Resources, sprites: &mut Sprites, seed: u32) -> Result<(BattleState, FieldView), String> {
     let data = res.read("table.creatures.h4d").map_err(|e| e.to_string())?;
     let table = Table::read(&data, "creatures").map_err(|e| e.to_string())?;
     let creatures = creatures::in_enum_order(&creatures::from_table(&table)?)?;
     let spec = std::env::var("H4_ARMIES").unwrap_or_else(|_| DEFAULT_ARMIES.into());
     let (a, d) = spec.split_once(" vs ").ok_or("H4_ARMIES: expected \"<army> vs <army>\"")?;
     let (a, d) = (parse_army(a, &creatures)?, parse_army(d, &creatures)?);
-    let mut field = BattlefieldGrid::standard(CellSurface { terrain: 1, flags: FLAG_10 });
+
+    // The field: the ground, the edges blocked.
+    let ground_name = std::env::var("H4_GROUND").unwrap_or_else(|_| "grass".into());
+    let &(_, terrain, [r, g, b]) = GROUNDS
+        .iter()
+        .find(|(name, ..)| name.eq_ignore_ascii_case(&ground_name))
+        .ok_or(format!("H4_GROUND: unknown ground {ground_name:?}"))?;
+    let surface = CellSurface { terrain, flags: FLAG_10 };
+    let mut field = BattlefieldGrid::standard(surface);
     field.block_edges();
     let mut battle = BattleState::from_armies(&map_army(1, 0, &a), &map_army(2, 1, &d), &creatures, field, seed)?;
+
+    // The scenery, before anybody stands on the field (the placer keeps the start
+    // places free). The rules ask for a model's segments; the pictures come after.
+    let mut view = FieldView {
+        ground: Color::from_rgba(r, g, b, 255),
+        scenery: PlacedScenery::default(),
+        pictures: HashMap::new(),
+    };
+    if std::env::var("H4_OBSTACLES").map_or(true, |v| v != "0") {
+        let (models, weights) = placer_inputs(res)?;
+        let segments = |model: usize| scenery_segments(res, &object_name(&models[model]));
+        view.scenery = battle.place_scenery(&models, &weights, &PlacerContext::default(), &segments)?;
+        for p in &view.scenery.placed {
+            if let std::collections::hash_map::Entry::Vacant(slot) = view.pictures.entry(p.model) {
+                slot.insert(load_scenery(res, &object_name(&models[p.model]), true)?);
+            }
+        }
+    }
+
     // Each stack's footprint is its combat model's diameter.
     let mut sizes = Vec::new();
     for unit in battle.units() {
@@ -173,7 +253,7 @@ fn new_battle(res: &Resources, sprites: &mut Sprites, seed: u32) -> Result<(Batt
         sizes.push((unit.id, model.footprint_size()));
     }
     battle.deploy_initial([Formation::Loose, Formation::Loose], &sizes)?;
-    Ok((battle, creatures))
+    Ok((battle, view))
 }
 
 /// Start the next turn, beginning a new round when the last one is over.
@@ -234,7 +314,22 @@ fn shots(battle: &BattleState, id: UnitId) -> i32 {
 /// otherwise walk. The turn ends when something happened.
 fn click(battle: &mut BattleState, active: UnitId, cell: (i32, i32)) -> Result<String, String> {
     let movement = battle.movement_points(active, &MoveModifiers::default())?;
-    let rules = MoveRules::plain(movement);
+    // Terrain: rough ground (shrubs) and deep ground cost more. The cost list is the
+    // creature's (no native terrain or hero skill here, #203); the terrain bits of every
+    // corner are read before the move, which borrows the battle.
+    let costs = as_entry_costs(&terrain_costs(&TerrainCostInput { movement, ..Default::default() }));
+    let size = battle.unit(active).and_then(|u| u.position).ok_or("not on the field")?.size;
+    let mut bits = HashMap::new();
+    for x in 0..battle.field().row_count() as i32 {
+        let Some((start, end)) = battle.field().row_bounds(x) else { continue };
+        for y in start..end {
+            if let Ok(b) = battle.terrain_bits((x, y), size, Some(active)) {
+                bits.insert((x, y), b);
+            }
+        }
+    }
+    let terrain = |at: (i32, i32)| bits.get(&at).copied().unwrap_or(0);
+    let rules = MoveRules { terrain: &terrain, costs: &costs, ..MoveRules::plain(movement) };
     let side = battle.unit(active).ok_or("no active unit")?.side;
     let zones = || zones_for(battle, active, |_| ZoneTraits::default());
     let under = unit_at(battle, cell);
@@ -291,7 +386,6 @@ fn click(battle: &mut BattleState, active: UnitId, cell: (i32, i32)) -> Result<S
             }
         }
     } else {
-        let size = battle.unit(active).and_then(|u| u.position).ok_or("not on the field")?.size;
         // The click is the center the unit should stand on: its corner is half a size back.
         let half = i32::from(size) / 2;
         let zone = zones()?;
@@ -322,10 +416,24 @@ async fn main() {
     };
     let mut sprites = Sprites { res: &res, models: HashMap::new(), animations: HashMap::new() };
     let seed = std::env::var("H4_SEED").ok().and_then(|v| v.parse().ok()).unwrap_or(1);
-    let (mut battle, _creatures) = match new_battle(&res, &mut sprites, seed) {
+    let (mut battle, view) = match new_battle(&res, &mut sprites, seed) {
         Ok(b) => b,
         Err(e) => return log::error!("{e}"),
     };
+    // How the scenery changed the ground, for checking the terrain costs.
+    let field = battle.field();
+    let rough = (0..field.row_count() as i32)
+        .flat_map(|x| {
+            let (start, end) = field.row_bounds(x).unwrap_or((0, 0));
+            (start..end).map(move |y| (x, y))
+        })
+        .filter(|&(x, y)| field.cell(x, y).is_some_and(|c| c.surface.flags & FLAG_ROUGH != 0))
+        .count();
+    println!(
+        "{} obstacles, {} segments cleared away, {rough} cells of rough ground",
+        view.scenery.placed.len(),
+        view.scenery.removed.len()
+    );
     // Where everybody stands, for writing H4_ORDERS.
     for unit in battle.units() {
         if let Some(p) = unit.position {
@@ -398,14 +506,17 @@ async fn main() {
         }
         seen_events = battle.events().len();
 
-        clear_background(Color::from_rgba(52, 70, 44, 255));
+        clear_background(view.ground);
         // The field: the diamond of cells, lighter where the active unit could walk.
         let field = battle.field();
         for x in 0..field.row_count() as i32 {
             let Some((start, end)) = field.row_bounds(x) else { continue };
             for y in start..end {
                 let blocked = field.is_blocked(x, y, None);
-                if !grid && !blocked {
+                // Without the grid, show only the blocked ground (the field's edges);
+                // cells under scenery are shown with the grid, the pictures cover them.
+                let under_scenery = field.cell(x, y).is_some_and(|c| !c.occupants.is_empty());
+                if !grid && (!blocked || under_scenery) {
                     continue;
                 }
                 let c = origin + to_screen(x as f32 + 0.5, y as f32 + 0.5) * scale;
@@ -422,25 +533,14 @@ async fn main() {
                 }
             }
         }
-        // Units, far to near (by the screen y of their centers).
-        let mut units: Vec<_> = battle.units().iter().filter(|u| u.alive() && u.position.is_some()).collect();
-        units.sort_by(|a, b| {
-            let depth = |u: &&h4_rules::battle::state::BattleUnit| {
-                let p = u.position.expect("filtered above");
-                p.at.0 + p.at.1 + i32::from(p.size)
-            };
-            depth(a).cmp(&depth(b))
-        });
-        for unit in units {
+        // Footprints on the ground, colored by side, under every picture.
+        let units: Vec<_> = battle.units().iter().filter(|u| u.alive() && u.position.is_some()).collect();
+        for unit in &units {
             let p = unit.position.expect("filtered above");
-            let half = f32::from(p.size) / 2.;
-            let feet = to_screen(p.at.0 as f32 + half, p.at.1 as f32 + half);
-            let center = origin + feet * scale;
-            let is_active = Some(unit.id) == active;
-            // The footprint, colored by side.
+            let alpha = if Some(unit.id) == active { 0.55 } else { 0.25 };
             let tint = match unit.side {
-                Side::Attacker => Color::new(0.9, 0.3, 0.2, if is_active { 0.55 } else { 0.25 }),
-                Side::Defender => Color::new(0.2, 0.4, 0.9, if is_active { 0.55 } else { 0.25 }),
+                Side::Attacker => Color::new(0.9, 0.3, 0.2, alpha),
+                Side::Defender => Color::new(0.2, 0.4, 0.9, alpha),
             };
             for (dx, dy) in (CombatFootprint { size: p.size }).cells() {
                 let c = origin + to_screen((p.at.0 + dx) as f32 + 0.5, (p.at.1 + dy) as f32 + 0.5) * scale;
@@ -448,20 +548,58 @@ async fn main() {
                 draw_triangle(corners[0], corners[1], corners[2], tint);
                 draw_triangle(corners[0], corners[2], corners[3], tint);
             }
-            if let UnitKind::Creature { stats, count, .. } = &unit.kind {
-                if let Some(anim) = sprites.animation(&stats.keyword, &["wait", "fidget", "melee"], usize::from(unit.facing)) {
-                    let frame = (clock * anim.fps) as usize % anim.frames.len();
-                    let top_left = feet + anim.offset + vec2(anim.area.left as f32, anim.area.top as f32);
-                    let at = origin + top_left * scale;
-                    draw_texture_ex(&anim.frames[frame], at.x, at.y, WHITE, DrawTextureParams {
-                        dest_size: Some(vec2(anim.area.width() as f32, anim.area.height() as f32) * scale),
-                        ..Default::default()
-                    });
+        }
+        // Units and scenery pieces far to near, by the screen y of their near corner
+        // (our own order, the game's depth sort isn't recovered).
+        enum Picture<'p> {
+            Unit(&'p h4_rules::battle::state::BattleUnit),
+            Part(&'p scenery_view::SceneryPart, Vec2),
+        }
+        let mut pictures: Vec<(f32, Picture)> = Vec::new();
+        for &unit in &units {
+            let p = unit.position.expect("filtered above");
+            let size = i32::from(p.size);
+            pictures.push((to_screen((p.at.0 + size) as f32, (p.at.1 + size) as f32).y, Picture::Unit(unit)));
+        }
+        for (k, placed) in view.scenery.placed.iter().enumerate() {
+            let Some(model) = view.pictures.get(&placed.model) else { continue };
+            let at = scenery_view::cell_corner(placed.at.0, placed.at.1);
+            for part in &model.parts {
+                // Segments cleared away for a passage are gone from the field.
+                let id = view.scenery.segments[k].get(part.segment);
+                if id.is_some_and(|&id| view.scenery.is_removed(id)) {
+                    continue;
                 }
-                let label = format!("{count}");
-                draw_rectangle(center.x - 14., center.y + 4., 28., 16., Color::new(0., 0., 0., 0.7));
-                draw_text(&label, center.x - 11., center.y + 17., 18., WHITE);
+                pictures.push((at.y + part.depth, Picture::Part(part, at)));
             }
+        }
+        pictures.sort_by(|a, b| a.0.total_cmp(&b.0));
+        for (_, picture) in &pictures {
+            match picture {
+                Picture::Part(part, at) => draw_part(part, *at, origin, scale, clock),
+                Picture::Unit(unit) => {
+                    let (UnitKind::Creature { stats, .. }, Some(p)) = (&unit.kind, unit.position) else { continue };
+                    let half = f32::from(p.size) / 2.;
+                    let feet = to_screen(p.at.0 as f32 + half, p.at.1 as f32 + half);
+                    if let Some(anim) = sprites.animation(&stats.keyword, &["wait", "fidget", "melee"], usize::from(unit.facing)) {
+                        let frame = (clock * anim.fps) as usize % anim.frames.len();
+                        let top_left = feet + anim.offset + vec2(anim.area.left as f32, anim.area.top as f32);
+                        let at = origin + top_left * scale;
+                        draw_texture_ex(&anim.frames[frame], at.x, at.y, WHITE, DrawTextureParams {
+                            dest_size: Some(vec2(anim.area.width() as f32, anim.area.height() as f32) * scale),
+                            ..Default::default()
+                        });
+                    }
+                }
+            }
+        }
+        // Stack sizes on top, so trees don't hide them.
+        for unit in &units {
+            let (UnitKind::Creature { count, .. }, Some(p)) = (&unit.kind, unit.position) else { continue };
+            let half = f32::from(p.size) / 2.;
+            let center = origin + to_screen(p.at.0 as f32 + half, p.at.1 as f32 + half) * scale;
+            draw_rectangle(center.x - 14., center.y + 4., 28., 16., Color::new(0., 0., 0., 0.7));
+            draw_text(count.to_string(), center.x - 11., center.y + 17., 18., WHITE);
         }
         // Text.
         let headline = match (over, active) {
