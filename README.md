@@ -21,6 +21,10 @@ The goal is to preserve the original rules and appearance. Convenience features 
 
 </details>
 
+![A battle in the h4r sandbox: a champion, griffins and crusaders against a bone dragon, skeletons and vampires](docs/screenshots/battle-sandbox.jpg)
+
+The [battle sandbox](#battle-sandbox): creatures and obstacles from the original game on a plain ground, as there is no backdrop yet.
+
 The screenshots show original game data rendered by h4r. The data is read from a local installation and is not part of this repository.
 
 ### Status
@@ -30,12 +34,13 @@ The screenshots show original game data rendered by h4r. The data is read from a
 | Archives, sprites, animations, terrain | ✅ Read and decoded |
 | Original maps (`.h4c`) | ✅ All 106 in the reference installation are read; scripts are not executed |
 | Adventure map rendering | 🟡 Terrain, roads, elevation, objects, and armies; not yet compared pixel-for-pixel with the original |
-| Movement and turns | 🟡 Movement costs, paths, new days, and neutral growth; no ships, skills, or weeks/months |
-| Combat | 🔴 Automatic placeholder with the original damage formula; no battlefield |
-| Towns, adventure objects, heroes | 🔴 Not yet: objects are shown but cannot be visited |
-| AI, saves, sound, campaigns | 🔴 Not yet |
+| Movement and turns | 🟡 Movement costs, paths, new days, neutral growth, and overnight healing of heroes; no ships, skills, or weeks/months |
+| Combat | 🟡 Playable in a separate sandbox, by hand or against a simple AI; on the map it is still an automatic placeholder. No spells or sieges |
+| Heroes | 🟡 Fight in the sandbox, gain experience and levels; no skill choice, artifacts, or spells |
+| Towns, adventure objects | 🔴 Not yet: objects are shown but cannot be visited |
+| Original AI, saves, sound, campaigns | 🔴 Not yet |
 
-Current focus: verifying recovered rules against the original executable and moving from the placeholder to a real battle.
+Current focus: bringing the real battle to the adventure map in place of the placeholder, and verifying recovered rules against the original executable.
 
 **Help is welcome.** Code review, reverse engineering, testing, documentation, and knowledge of Heroes IV all help move the project forward. See [Contributing](#contributing).
 
@@ -65,18 +70,21 @@ The project still needs experienced eyes. Independent review of the code and res
 - Displays real adventure maps with animated armies, roads, terrain transitions, and elevation.
 - Implements an initial game state, army movement, turn changes, new days, neutral stack growth, and random object placement.
 - Has a complete prototype flow from movement through an attack to updating the map and ending the turn.
+- Fights battles on a real battlefield in the [battle sandbox](#battle-sandbox): obstacles, deployment, initiative and morale, movement and zones of control, melee with retaliation, shooting, and heroes in the ranks.
+- Ends battles by the original rules: losses, dead and wounded heroes, experience and levels, necromancy, and the resurrection skill.
+- Has a simple computer opponent for battles. It is our own stand-in, not the original's AI.
 - Reads combat animation definitions and provides a viewer using their direction mappings and frame rates.
-- Includes 88 tests covering formats, malformed input, rules, and integration with locally installed game data.
+- Includes more than 280 tests covering formats, malformed input, rules, and integration with locally installed game data. Many rules are checked against answers recorded by running the original executable's own code.
 
-**Combat is currently an automatic placeholder.** It uses reconstructed damage calculations and random number generators, but has no battlefield or player-controlled tactics. Heroes do not fight in it yet. The combat animation viewer is a separate tool, not a playable battle system.
+**The real battle is not connected to the adventure map yet.** An attack on the map is still resolved automatically: the damage formula, the dice, and the aftermath are the original's, but there is no battlefield and heroes do not fight. The battle with a battlefield runs only in the sandbox. It has no spells, sieges, or battle backdrop, many creature abilities do nothing yet, and defending does not reduce damage yet.
 
-There is no AI, full town or adventure-object interaction, playable campaign progression, saving/loading, or sound playback in the prototype yet. Multiplayer and a map editor are outside the initial release scope.
+There is no original AI, full town or adventure-object interaction, playable campaign progression, saving/loading, or sound playback in the prototype yet. Multiplayer and a map editor are outside the initial release scope.
 
 Reconstructed behavior is documented with its evidence and remaining uncertainties. Passing tests and successfully reading files do not by themselves prove exact compatibility with the original game.
 
 ## Platforms and game data
 
-Development currently takes place on **macOS with Apple Silicon**. macOS, Linux, and Windows are the target platforms; builds and runtime behavior have not yet been validated across all three.
+Development currently takes place on **macOS with Apple Silicon**. macOS, Linux, and Windows are the target platforms; CI builds the project and runs its tests on all three, but the graphical programs have so far been run only on macOS.
 
 The reference installation is the **Russian Buka 3.0 release with The Gathering Storm and Winds of War**. Other editions, localizations, and mods have not been comprehensively tested.
 
@@ -163,7 +171,7 @@ Applications and resource-check examples use `log` + `env_logger`. Diagnostics g
 cargo run --release -p h4-viewer --bin h4-battlefield -- "/path/to/Heroes IV/data"
 ```
 
-Left/right selects a backdrop, up/down selects scenery, and clicking places its anchor (yellow cross). `G` toggles the grid and snapping, `Space` pauses animation, `S` toggles shadows, and `Esc` exits. `H4_GRID=1` enables the grid on startup. `B` toggles battle-on-bridge context (`H4_BRIDGE=1` enables it on startup): code 0 blocks outside the deck on a bridge, and inherits the underlying field on land. Context is selected independently of the resource name. Rendering preserves layer coordinates and the stored animation offset. `H4_SCREENSHOT=out.png` captures a frame and exits. Grid colors show the preset overlay: red blocks, green clears blocking, orange inherits the underlying field, gray is unrecognized. Pink outlines mark the selected obstacle’s resolved segment footprints, including rectangular compound models. Image-dependent segmentation and cropping at native scale are checked against the executable. `H4_SCENERY` selects an object by its full resource name. The first entry, "no preset", is an ordinary battle field. `O` places obstacles automatically with the original rules (`H4_OBSTACLES=1` on startup), `R` changes the battle seed (`H4_SEED`), `T` changes the ground under the backdrop. The pass that clears ways to closed-off areas runs too, and the removed segments disappear. Obstacles are drawn far to near; the game's depth sorting is not ported. The underlying ground is chosen by hand (the game derives it from the adventure map), and a playable battle is not implemented here.
+Left/right selects a backdrop, up/down selects scenery, and clicking places its anchor (yellow cross). `G` toggles the grid and snapping, `Space` pauses animation, `S` toggles shadows, and `Esc` exits. `H4_GRID=1` enables the grid on startup. `B` toggles battle-on-bridge context (`H4_BRIDGE=1` enables it on startup): code 0 blocks outside the deck on a bridge, and inherits the underlying field on land. Context is selected independently of the resource name. Rendering preserves layer coordinates and the stored animation offset. `H4_SCREENSHOT=out.png` captures a frame and exits. Grid colors show the preset overlay: red blocks, green clears blocking, orange inherits the underlying field, gray is unrecognized. Pink outlines mark the selected obstacle’s resolved segment footprints, including rectangular compound models. Image-dependent segmentation and cropping at native scale are checked against the executable. `H4_SCENERY` selects an object by its full resource name. The first entry, "no preset", is an ordinary battle field. `O` places obstacles automatically with the original rules (`H4_OBSTACLES=1` on startup), `R` changes the battle seed (`H4_SEED`), `T` changes the ground under the backdrop. The pass that clears ways to closed-off areas runs too, and the removed segments disappear. Obstacles are drawn far to near; the game's depth sorting is not ported. The underlying ground is chosen by hand (the game derives it from the adventure map), and there is no battle here: that is the sandbox below.
 
 ### Battle sandbox
 
@@ -220,7 +228,7 @@ cargo run -p h4-formats --example check_combat_actors -- "/path/to/Heroes IV/dat
 | `h4-state` | Game state as plain data, without graphics or rules |
 | `h4-rules` | Game rules and state transitions, without graphics |
 | `h4-game` | Adventure map prototype, rendering, and input |
-| `h4-viewer` | Animation viewer and PNG export tool |
+| `h4-viewer` | Animation and battlefield viewers, the battle sandbox, and PNG export |
 
 Rules are kept separate from rendering so they can be tested and compared with the original executable independently.
 
@@ -229,6 +237,7 @@ Further documentation is currently mostly in Russian:
 - [Development plan](PLAN.md) — milestones, scope, and next steps.
 - [Format registry](FORMATS.md) — what is understood, how it was checked, and known limitations.
 - [Research notes](decomp/) — descriptions of recovered formats and algorithms.
+- [Battle state](docs/battle_state.md) — how a battle is represented and driven.
 - [Development context](CLAUDE.md) — local setup and detailed implementation notes.
 
 ## Contributing
