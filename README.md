@@ -21,6 +21,10 @@ The goal is to preserve the original rules and appearance. Convenience features 
 
 </details>
 
+![A battle in the h4r sandbox: a champion, griffins and crusaders against a bone dragon, skeletons and vampires](docs/screenshots/battle-sandbox.jpg)
+
+The [battle sandbox](#battle-sandbox): creatures and obstacles from the original game on a plain ground, as there is no backdrop yet.
+
 The screenshots show original game data rendered by h4r. The data is read from a local installation and is not part of this repository.
 
 ### Status
