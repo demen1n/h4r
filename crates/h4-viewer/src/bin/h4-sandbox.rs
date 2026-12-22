@@ -45,20 +45,20 @@ use h4_formats::combat_actor::CombatActorModel;
 use h4_formats::sprite::{ActorSequence, Rect};
 use h4_formats::combat_object::{CombatHeaderEntry, CombatHeaderTable};
 use h4_formats::table::Table;
-use h4_rules::battle::deployment::Formation;
 use h4_rules::battle::action::{next_turn, options, perform, Action, ActionReport};
 use h4_rules::battle::melee_command::StrikeReport;
 use h4_rules::abilities;
 use h4_rules::battle::move_command::AttackOrder;
+use h4_rules::battle::start::{start, BattleFiles, SceneryFiles};
 use h4_rules::battle::state::{BattleState, BattleUnit, CombatEvent, UnitId, UnitKind};
 use h4_rules::battle::scenery::Scenery as PlacedScenery;
 use h4_rules::battle::Side;
 use h4_rules::combat_ai::decide_with;
-use h4_rules::battlefield::{BattlefieldGrid, CellSurface, CombatFootprint, FLAG_10, FLAG_ROUGH};
+use h4_rules::battlefield::{CombatFootprint, FLAG_ROUGH};
 use h4_rules::creatures::{self, CreatureStats};
 use h4_rules::hero_stats::{starting_skills, SKILLS};
-use h4_rules::heroes::{combat_model_name, BASE_CLASSES};
-use h4_rules::obstacle_placement::{ObstacleWeights, PlacerContext};
+use h4_rules::heroes::BASE_CLASSES;
+use h4_rules::obstacle_placement::ObstacleWeights;
 use h4_state::army::{Army, ArmyId, Hero, MapArmy, Slot, Stack, SLOTS};
 use h4_state::Pos;
 use macroquad::prelude::*;
@@ -247,7 +247,7 @@ fn object_name(entry: &CombatHeaderEntry) -> String {
 }
 
 /// The battle with its scenery placed and its stacks deployed as in a normal battle.
-fn new_battle(res: &Resources, sprites: &mut Sprites, seed: u32) -> Result<(BattleState, FieldView), String> {
+fn new_battle(res: &Resources, seed: u32) -> Result<(BattleState, FieldView), String> {
     let data = res.read("table.creatures.h4d").map_err(|e| e.to_string())?;
     let table = Table::read(&data, "creatures").map_err(|e| e.to_string())?;
     let creatures = creatures::in_enum_order(&creatures::from_table(&table)?)?;
@@ -255,55 +255,32 @@ fn new_battle(res: &Resources, sprites: &mut Sprites, seed: u32) -> Result<(Batt
     let (a, d) = spec.split_once(" vs ").ok_or("H4_ARMIES: expected \"<army> vs <army>\"")?;
     let (a, d) = (parse_army(a, &creatures)?, parse_army(d, &creatures)?);
 
-    // The field: the ground, the edges blocked.
     let ground_name = std::env::var("H4_GROUND").unwrap_or_else(|_| "grass".into());
     let &(_, terrain, [r, g, b]) = GROUNDS
         .iter()
         .find(|(name, ..)| name.eq_ignore_ascii_case(&ground_name))
         .ok_or(format!("H4_GROUND: unknown ground {ground_name:?}"))?;
-    let surface = CellSurface { terrain, flags: FLAG_10 };
-    let mut field = BattlefieldGrid::standard(surface);
-    field.block_edges();
-    let mut battle = BattleState::from_armies(&map_army(1, 0, &a), &map_army(2, 1, &d), &creatures, field, seed)?;
 
-    // The scenery, before anybody stands on the field (the placer keeps the start
-    // places free). The rules ask for a model's segments; the pictures come after.
-    let mut view = FieldView {
-        ground: Color::from_rgba(r, g, b, 255),
-        scenery: PlacedScenery::default(),
-        pictures: HashMap::new(),
+    let (models, weights) = placer_inputs(res)?;
+    let segments = |model: usize| scenery_segments(res, &object_name(&models[model]));
+    let footprint = |name: &str| {
+        let data = res.read(&format!("combat_actor.{name}.h4d")).map_err(|e| e.to_string())?;
+        CombatActorModel::read(&data).map(|m| m.footprint_size()).map_err(|e| format!("{name}: {e}"))
     };
-    if std::env::var("H4_OBSTACLES").map_or(true, |v| v != "0") {
-        let (models, weights) = placer_inputs(res)?;
-        let segments = |model: usize| scenery_segments(res, &object_name(&models[model]));
-        view.scenery = battle.place_scenery(&models, &weights, &PlacerContext::default(), &segments)?;
-        for p in &view.scenery.placed {
-            if let std::collections::hash_map::Entry::Vacant(slot) = view.pictures.entry(p.model) {
-                slot.insert(load_scenery(res, &object_name(&models[p.model]), true)?);
-            }
+    let with_scenery = std::env::var("H4_OBSTACLES").map_or(true, |v| v != "0");
+    let files = BattleFiles {
+        scenery: with_scenery.then_some(SceneryFiles { models: &models, weights: &weights, segments: &segments }),
+        footprint: &footprint,
+    };
+    let (battle, scenery) = start(&map_army(1, 0, &a), &map_army(2, 1, &d), &creatures, terrain, seed, &files)?;
+
+    let mut pictures = HashMap::new();
+    for p in &scenery.placed {
+        if let std::collections::hash_map::Entry::Vacant(slot) = pictures.entry(p.model) {
+            slot.insert(load_scenery(res, &object_name(&models[p.model]), true)?);
         }
     }
-
-    // Each stack's footprint is its combat model's diameter.
-    let mut sizes = Vec::new();
-    for unit in battle.units() {
-        let name = model_name(unit)?;
-        let model = sprites.model(&name).ok_or(format!("no combat model for {name}"))?;
-        sizes.push((unit.id, model.footprint_size()));
-    }
-    battle.deploy_initial([Formation::Loose, Formation::Loose], &sizes)?;
-    Ok((battle, view))
-}
-
-/// The name of a unit's `combat_actor` resource.
-fn model_name(unit: &BattleUnit) -> Result<String, String> {
-    match &unit.kind {
-        UnitKind::Creature { stats, .. } => Ok(stats.keyword.clone()),
-        UnitKind::Hero { hero, stats } => {
-            let shoots = stats.abilities.contains(&abilities::RANGED);
-            combat_model_name(hero.class, hero.male, shoots).ok_or("unknown hero class".into())
-        }
-    }
+    Ok((battle, FieldView { ground: Color::from_rgba(r, g, b, 255), scenery, pictures }))
 }
 
 /// The living unit whose footprint covers a cell.
@@ -412,7 +389,7 @@ async fn main() {
         Err(e) => return log::error!("{e}"),
     };
     let seed = std::env::var("H4_SEED").ok().and_then(|v| v.parse().ok()).unwrap_or(1);
-    let (mut battle, view) = match new_battle(&res, &mut sprites, seed) {
+    let (mut battle, view) = match new_battle(&res, seed) {
         Ok(b) => b,
         Err(e) => return log::error!("{e}"),
     };
@@ -585,7 +562,7 @@ async fn main() {
             match picture {
                 Picture::Part(part, at) => draw_part(part, *at, origin, scale, clock),
                 Picture::Unit(unit) => {
-                    let (Ok(model), Some(p)) = (model_name(unit), unit.position) else { continue };
+                    let (Ok(model), Some(p)) = (unit.model_name(), unit.position) else { continue };
                     let half = f32::from(p.size) / 2.;
                     let feet = to_screen(p.at.0 as f32 + half, p.at.1 as f32 + half);
                     if let Some(anim) = sprites.animation(&model, &["wait", "fidget", "melee"], usize::from(unit.facing)) {

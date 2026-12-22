@@ -3,7 +3,8 @@
 //! The state is the truth. Walking, battles and turns are done by `h4_rules` on the state
 //! at once, and the figures ([`Mover`]) only catch up on screen: when a click comes, the
 //! walk is decided and the army is already at its end in the state; its figure then walks
-//! the steps, and a battle at the end of the walk is fought when the figure has arrived.
+//! the steps, and a battle at the end of the walk starts when the figure has arrived. There
+//! is no battle screen yet: the computer plays both sides, one turn a frame.
 //!
 //! What a player can do: pick one of their armies, walk it, attack by walking onto an
 //! enemy, end the turn. Players who aren't human have no AI yet and pass their turn at
@@ -12,9 +13,10 @@
 use std::collections::BTreeMap;
 
 use h4_formats::archive::Resources;
-use h4_rules::battle::{self, Aftermath, Side};
+use h4_rules::battle::Aftermath;
 use h4_rules::creatures::{CreatureStats, KEYWORDS};
 use h4_rules::heroes::BASE_CLASSES;
+use h4_rules::map_battle::MapBattle;
 use h4_rules::movement::{self, MoveEvent, Obstacle};
 use h4_rules::random::GlobalRandom;
 use h4_rules::turns;
@@ -23,6 +25,7 @@ use h4_state::GameState;
 
 use crate::actor_view::Actors;
 use crate::armies::ArmyLooks;
+use crate::battle_files::BattleData;
 use crate::mover::Mover;
 use crate::world::Pos;
 
@@ -44,6 +47,13 @@ pub enum Hover {
     Blocked,
 }
 
+/// A battle under way, and who the enemy was before it, for the messages.
+struct Fight {
+    battle: MapBattle,
+    attacker: ArmyId,
+    enemy: String,
+}
+
 pub struct Play {
     pub state: GameState,
     creatures: Vec<CreatureStats>,
@@ -59,6 +69,9 @@ pub struct Play {
     selected: Option<ArmyId>,
     /// A battle that waits for the attacker's figure to arrive: (attacker, defender).
     pending_attack: Option<(ArmyId, ArmyId)>,
+    /// The battle being fought. The armies on the map change only when it is over.
+    battle: Option<Fight>,
+    battle_data: BattleData,
     /// The last thing that happened, for the status line.
     pub message: String,
 }
@@ -70,6 +83,7 @@ impl Play {
         mut state: GameState,
         creatures: Vec<CreatureStats>,
         rng: GlobalRandom,
+        battle_data: BattleData,
         level: u8,
         actors: &Actors,
         looks: &ArmyLooks,
@@ -83,6 +97,8 @@ impl Play {
             figures: BTreeMap::new(),
             selected: None,
             pending_attack: None,
+            battle: None,
+            battle_data,
             message: String::new(),
         };
         play.rebuild_figures(actors, looks);
@@ -106,27 +122,33 @@ impl Play {
     }
 
     fn rebuild_figures(&mut self, actors: &Actors, looks: &ArmyLooks) {
-        let mut figures = BTreeMap::new();
-        for a in self.state.armies.iter().filter(|a| a.at.level == self.level) {
-            let name = looks.actor(&a.army);
-            let Some(actor) = name.as_deref().and_then(|n| actors.get(n)) else {
-                log::warn!("army at ({}, {}): no model for {}", a.at.col, a.at.row, describe(&a.army));
-                continue;
-            };
-            // the player's heroes look to the right like in the original, monsters at the viewer
-            let facing = if a.owner.is_some() { "e" } else { "sw" };
-            figures.insert(a.id, Mover::new(actor, view_pos(a.at), facing));
+        self.figures.clear();
+        let shown = self.state.armies.iter().filter(|a| a.at.level == self.level);
+        for id in shown.map(|a| a.id).collect::<Vec<_>>() {
+            self.rebuild_figure(id, actors, looks);
         }
-        self.figures = figures;
+    }
+
+    /// Make the army's figure anew: its model shows who leads it now.
+    fn rebuild_figure(&mut self, id: ArmyId, actors: &Actors, looks: &ArmyLooks) {
+        let Some(a) = self.state.army(id) else { return };
+        let name = looks.actor(&a.army);
+        let Some(actor) = name.as_deref().and_then(|n| actors.get(n)) else {
+            log::warn!("army at ({}, {}): no model for {}", a.at.col, a.at.row, describe(&a.army));
+            return;
+        };
+        // the player's heroes look to the right like in the original, monsters at the viewer
+        let facing = if a.owner.is_some() { "e" } else { "sw" };
+        self.figures.insert(id, Mover::new(actor, view_pos(a.at), facing));
     }
 
     fn is_human_turn(&self) -> bool {
         self.state.players.get(self.state.current_player).is_some_and(|p| p.human)
     }
 
-    /// Something is still being shown (a walk, a battle to come): new orders wait.
+    /// Something is still being shown (a walk, a battle): new orders wait.
     pub fn busy(&self) -> bool {
-        self.pending_attack.is_some() || self.figures.values().any(Mover::is_moving)
+        self.pending_attack.is_some() || self.battle.is_some() || self.figures.values().any(Mover::is_moving)
     }
 
     pub fn figures(&self) -> impl Iterator<Item = &Mover> {
@@ -188,36 +210,70 @@ impl Play {
         }
     }
 
-    /// Animate the figures, and fight a battle once its attacker has arrived.
-    pub fn update(&mut self, res: &Resources, dt: f32) {
+    /// Animate the figures, start a battle once its attacker has arrived, and play it.
+    pub fn update(&mut self, res: &Resources, actors: &Actors, looks: &ArmyLooks, dt: f32) {
         for f in self.figures.values_mut() {
             f.update(res, dt);
         }
-        if let Some((attacker, defender)) = self.pending_attack {
+        if self.battle.is_some() {
+            self.play_battle_turn(actors, looks);
+        } else if let Some((attacker, defender)) = self.pending_attack {
             if !self.figures.get(&attacker).is_some_and(Mover::is_moving) {
                 self.pending_attack = None;
-                self.fight(attacker, defender);
+                self.start_battle(res, attacker, defender);
             }
         }
     }
 
-    fn fight(&mut self, attacker: ArmyId, defender: ArmyId) {
+    fn start_battle(&mut self, res: &Resources, attacker: ArmyId, defender: ArmyId) {
         let enemy = self.state.army(defender).map(|a| describe(&a.army)).unwrap_or_default();
-        let report = match battle::attack(&mut self.state, attacker, defender, &self.creatures, &mut self.rng) {
-            Ok(report) => report,
+        let (state, creatures, rng) = (&self.state, &self.creatures, &mut self.rng);
+        let battle = self
+            .battle_data
+            .with_files(res, |files| MapBattle::begin(state, attacker, defender, creatures, files, rng));
+        match battle {
+            Ok(battle) => {
+                self.message = format!("fighting {enemy}...");
+                self.battle = Some(Fight { battle, attacker, enemy });
+            }
+            Err(e) => self.message = format!("battle error: {e}"),
+        }
+    }
+
+    /// One unit's turn in the battle: the computer thinks for a few hundredths of a second,
+    /// so a turn a frame keeps the window alive. After the last one the result is written
+    /// to the map.
+    fn play_battle_turn(&mut self, actors: &Actors, looks: &ArmyLooks) {
+        let Some(fight) = &mut self.battle else { return };
+        let aftermath = match fight.battle.play_turn() {
+            Ok(()) if !fight.battle.is_over() => return,
+            Ok(()) => fight.battle.finish(&mut self.state, &self.creatures),
+            Err(e) => Err(e),
+        };
+        let rounds = fight.battle.battle.turns().round;
+        let Some(fight) = self.battle.take() else { return };
+        let after = match aftermath {
+            Ok(after) => after,
+            // the armies stay on the map as they were before the battle
             Err(e) => {
                 self.message = format!("battle error: {e}");
                 return;
             }
         };
-        let after = &report.aftermath;
         for id in &after.removed {
             self.figures.remove(id);
         }
+        // the winner's leader may have died
+        if let Some(id) = after.winner {
+            self.rebuild_figure(id, actors, looks);
+        }
+        let enemy = &fight.enemy;
         let [lost, killed] = after.losses.map(|side| side.iter().sum::<i32>());
-        self.message = match report.outcome.winner {
-            Side::Attacker => format!("won against {enemy}: killed {killed}, lost {lost}{}", rewards(after)),
-            Side::Defender => format!("lost against {enemy}: killed {killed}, lost {lost}"),
+        let numbers = format!("in {rounds} rounds: killed {killed}, lost {lost}");
+        self.message = match after.winner {
+            Some(id) if id == fight.attacker => format!("won against {enemy} {numbers}{}", rewards(&after)),
+            Some(_) => format!("lost against {enemy} {numbers}"),
+            None => format!("nobody is left after fighting {enemy} {numbers}"),
         };
         if self.selected.is_some_and(|id| after.removed.contains(&id)) {
             self.selected = None;

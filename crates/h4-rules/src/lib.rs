@@ -6,8 +6,9 @@
 //!
 //! - [`random`]: the game's two random number generators, bit-exact.
 //! - [`damage`]: damage of one stack hitting another.
-//! - [`battle`]: the map's stand-in fight; [`battle::state`] is the owned battle model
+//! - [`battle`]: the rules of a battle; [`battle::state`] is the owned battle model
 //!   with field occupancy, explicit deployment/turn order, JSON snapshots and an event log.
+//! - [`map_battle`]: two armies of the map fighting, from the attack to the result.
 //! - [`artifacts`]: artifact numbering, models and random picks.
 //! - [`creatures`]: creature statistics from `table.creatures`.
 //! - [`heroes`]: hero classes and hero models on the map.
@@ -30,6 +31,7 @@ pub mod damage;
 pub mod effects;
 pub mod hero_stats;
 pub mod heroes;
+pub mod map_battle;
 pub mod movement;
 pub mod new_game;
 pub mod obstacle_placement;

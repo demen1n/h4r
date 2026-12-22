@@ -3,8 +3,7 @@
 //!
 //! The order is the game's (`172e30`, `3fe720`, `3fe830`; `decomp/battle_outcome.md`).
 //! The numbers come from [`super::rewards`]. How the battle was fought doesn't matter
-//! here: both [`super::BattleState`] and the stand-in [`super::fight`] end as a
-//! [`BattleResult`].
+//! here: it ends as a [`BattleResult`].
 
 use h4_state::army::{ArmyId, Hero, MapArmy, Slot, Stack, SLOTS};
 use h4_state::GameState;

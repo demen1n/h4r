@@ -86,17 +86,7 @@ pub fn texture(width: i32, height: i32, rgba: &[u8]) -> Result<Texture2D, String
 /// The segments of a `combat_object` resource, without loading any pictures.
 pub fn scenery_segments(res: &Resources, name: &str) -> Result<Vec<PlacedObstacle>, String> {
     let model = res.read(name).and_then(|b| CombatObject::read(&b)).map_err(|e| e.to_string())?;
-    collision(&model)
-}
-
-fn collision(model: &CombatObject) -> Result<Vec<PlacedObstacle>, String> {
-    model
-        .segments()
-        .map_err(|e| e.to_string())?
-        .iter()
-        .enumerate()
-        .map(|(i, segment)| PlacedObstacle::from_segment(model, segment, (0, 0), i as u32 + 1).map_err(str::to_owned))
-        .collect()
+    PlacedObstacle::all_segments(&model)
 }
 
 /// A `combat_object` resource with its pictures (`shadow` — with the shadow layers).
@@ -127,7 +117,7 @@ pub fn load_scenery(res: &Resources, name: &str, shadow: bool) -> Result<Scenery
     }
     Ok(Scenery {
         parts,
-        collision: collision(&model)?,
+        collision: PlacedObstacle::all_segments(&model)?,
         details: format!(
             "type {} / {}, properties {:?}",
             model.header.type_id, model.header.type_name, model.header.properties

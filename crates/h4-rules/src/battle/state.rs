@@ -4,7 +4,7 @@
 //! the field and effective combat stats; `deploy_initial` supplies recovered
 //! deployment (#57), `begin_initiative_round` schedules turns/wait/defense (#60),
 //! `add_damage`/`apply_damage` turn damage into losses (#68).
-//! The old `battle::fight` remains the map's stand-in until #75. A hero fights as a stack of one: the exe
+//! A hero fights as a stack of one: the exe
 //! has a single class for both, and so do we ([`Body`]); only the source of the numbers
 //! differs ([`UnitKind`]).
 
@@ -25,6 +25,7 @@ use super::Side;
 use crate::battlefield::{BattlefieldGrid, CellOccupant, CombatFootprint, PlacedObstacle};
 use crate::creatures::CreatureStats;
 use crate::hero_stats::{hero_stats, ArtifactBonuses, HeroStats};
+use crate::heroes::combat_model_name;
 use crate::random::{CombatDice, CombatRandom};
 
 /// Version of our JSON fixture, not the original game's saved-battle format.
@@ -154,6 +155,17 @@ impl BattleUnit {
         match &self.kind {
             UnitKind::Creature { creature, .. } => crate::abilities::of_creature(*creature),
             UnitKind::Hero { stats, .. } => &stats.abilities,
+        }
+    }
+
+    /// The name of its `combat_actor` resource.
+    pub fn model_name(&self) -> Result<String, String> {
+        match &self.kind {
+            UnitKind::Creature { stats, .. } => Ok(stats.keyword.clone()),
+            UnitKind::Hero { hero, stats } => {
+                let shoots = stats.abilities.contains(&crate::abilities::RANGED);
+                combat_model_name(hero.class, hero.male, shoots).ok_or_else(|| "unknown hero class".into())
+            }
         }
     }
 
@@ -481,7 +493,7 @@ impl BattleState {
             }
             armies.push(army);
         }
-        // Like the stand-in, our IDs/modulus are an explicit local convention,
+        // Our IDs/modulus are an explicit local convention,
         // not yet a recovered native battlefield allocation rule.
         let modulus = units
             .iter()
