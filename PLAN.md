@@ -31,7 +31,7 @@ The foundation is in place: we read most of the graphics and data, the exe is an
 | `heroes4.exe` in Ghidra | ~55k functions, 5293 names transferred from the English version |
 | Mechanics | combat damage formula, both random number generators bit for bit, ability and terrain type enums |
 | Map start (`h4-rules`) | random objects, heroes and stack sizes by the exe's rules, pass order as in the game (`decomp/placement.md`) |
-| State model and map rules | `h4-state` (`GameState`), army movement, end of turn and new day, neutral monster growth by the exe; an attack is a battle on a battlefield, played by the computer for both sides |
+| State model and map rules | `h4-state` (`GameState`), army movement, end of turn and new day, neutral monster growth by the exe; an attack is a battle on a battlefield, the player fights by hand and the computer moves the others |
 | `h4-game` prototype | vertical slice on real `.h4c` files: plays on `GameState` through `h4-rules` (movement, attack, battle, outcome, end of turn, hot-seat); terrain as a block mosaic like the game and from stored transitions, roads, lighting and terrain elevation from heights as in the exe, objects, armies, heroes with their own models |
 
 Side results for playing under Wine: a fast `Mp3dec.asi` (the h4-mp3dec-fast repository), quieter spell sounds, windowed mode.
