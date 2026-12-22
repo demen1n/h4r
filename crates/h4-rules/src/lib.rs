@@ -15,6 +15,7 @@
 //! - [`new_game`]: the [`h4_state::GameState`] of a map on day 1.
 //! - [`movement`]: armies walking on the map: step costs, movement points, paths.
 //! - [`turns`]: ending a turn and what a new day brings.
+//! - [`combat_ai`]: a simple computer player for battles (ours, not the game's).
 //! - [`battlefield`]: combat field cells, presets and obstacle footprints.
 //! - [`obstacle_placement`]: random scenery on a combat field.
 //! - [`obstruction`]: clearing ways to parts of the field the scenery cut off.
@@ -23,6 +24,7 @@ pub mod abilities;
 pub mod artifacts;
 pub mod battle;
 pub mod battlefield;
+pub mod combat_ai;
 pub mod creatures;
 pub mod damage;
 pub mod effects;

@@ -18,6 +18,7 @@
 //!
 //! What the battle does to the map ([`outcome`]) is the game's again.
 
+pub mod action;
 pub mod attack_angles;
 pub mod deployment;
 pub mod facing;

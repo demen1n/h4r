@@ -1,5 +1,5 @@
 //! "Pick two armies and fight": a battle sandbox on the combat rules of `h4-rules`
-//! (`BattleState`), both sides played by hand. Not the game's battle screen.
+//! (`BattleState`), played by hand on both sides or against the computer. Not the game's battle screen.
 //!
 //! usage: h4-sandbox [data dir]
 //!
@@ -13,6 +13,8 @@
 //!   sand, dirt, subterranean (the game takes it from the map around the battle; that
 //!   generator isn't ported, so the field has no backdrop picture; preset backdrops
 //!   are sieges and bridges, which the battle state can't deploy yet);
+//! - `H4_AI=defender` (or `attacker`, `both`) — the sides the computer plays; a simple AI
+//!   of ours (`h4_rules::combat_ai`), not the game's. `H4_AI_LOG=1` prints its choices;
 //! - `H4_OBSTACLES=0` — no automatic obstacles;
 //! - `H4_ORDERS="50,40;w;d;52,61"` — orders for the active unit, one after another: a
 //!   cell (x,y) is a click, `w` waits, `d` defends; `H4_SCREENSHOT=out.png` saves a frame
@@ -32,7 +34,7 @@
 //! What is not: no backdrop (#202), no sieges or bridges; abilities whose rules aren't
 //! ported do nothing (breath, area attacks, poison, regeneration, spellcasting…); no
 //! native terrain or hero skill in the terrain costs, heroes have no artifacts and give
-//! their army nothing (tactics, offense, defense, leadership), no spells, no AI; the
+//! their army nothing (tactics, offense, defense, leadership), no spells; the
 //! draw order of units and scenery is our own (by the near corner), not the game's.
 
 use std::collections::HashMap;
@@ -44,19 +46,14 @@ use h4_formats::sprite::{ActorSequence, Rect};
 use h4_formats::combat_object::{CombatHeaderEntry, CombatHeaderTable};
 use h4_formats::table::Table;
 use h4_rules::battle::deployment::Formation;
-use h4_rules::battle::initiative::InitiativeStats;
-use h4_rules::battle::fire_field::ShotRules;
-use h4_rules::battle::melee_command::{ranged_attack, MeleeContext, RangedContext, StackRules};
+use h4_rules::battle::action::{next_turn, options, perform, Action, ActionReport};
+use h4_rules::battle::melee_command::StrikeReport;
 use h4_rules::abilities;
-use h4_rules::damage::School;
-use h4_rules::battle::move_command::{approach_and_attack, attack_positions_against, move_unit, AttackOrder, MoveRules};
-use h4_rules::battle::move_points::MoveModifiers;
-use h4_rules::battle::morale::StrengthEffects;
-use h4_rules::battle::terrain_costs::{as_entry_costs, terrain_costs, TerrainCostInput};
-use h4_rules::battle::state::{BattleState, BattleUnit, CombatEvent, MoraleSources, UnitId, UnitKind};
+use h4_rules::battle::move_command::AttackOrder;
+use h4_rules::battle::state::{BattleState, BattleUnit, CombatEvent, UnitId, UnitKind};
 use h4_rules::battle::scenery::Scenery as PlacedScenery;
-use h4_rules::battle::zone_of_control::{zones_for, ZoneTraits};
 use h4_rules::battle::Side;
+use h4_rules::combat_ai::decide_with;
 use h4_rules::battlefield::{BattlefieldGrid, CellSurface, CombatFootprint, FLAG_10, FLAG_ROUGH};
 use h4_rules::creatures::{self, CreatureStats};
 use h4_rules::hero_stats::{starting_skills, SKILLS};
@@ -71,6 +68,8 @@ mod scenery_view;
 use scenery_view::{draw_part, load_scenery, scenery_segments, Scenery};
 
 const DEFAULT_ARMIES: &str = "orc:30,troll:4 vs skeleton:40,ghost:8";
+/// Seconds between the computer's actions.
+const AI_PAUSE: f32 = 0.7;
 /// Room for the text above the field.
 const TOP: f32 = 150.;
 
@@ -296,34 +295,6 @@ fn new_battle(res: &Resources, sprites: &mut Sprites, seed: u32) -> Result<(Batt
     Ok((battle, view))
 }
 
-/// Start the next turn, beginning a new round when the last one is over.
-fn next_turn(battle: &mut BattleState) -> Result<Option<UnitId>, String> {
-    if let Some(unit) = battle.begin_next_turn()? {
-        return Ok(Some(unit));
-    }
-    // Morale as the game does it: the army's alignments (undead and mechanical
-    // creatures by their abilities) and, from the second round, the loss penalty;
-    // no spells, no heroes' auras.
-    battle.update_loss_penalties(|_| StrengthEffects::default());
-    let ability = |id: UnitId, a: u8| has(battle, id, a);
-    let sources = MoraleSources {
-        member_bonus: 0,
-        member_morale_effect: false,
-        influence: 0,
-        has_ability: &ability,
-        has_effect: &|_| false,
-    };
-    let stats = battle
-        .units()
-        .iter()
-        .map(|u| {
-            Ok((u.id, InitiativeStats { speed: u.speed(), morale: battle.morale(u.id, &sources)? }))
-        })
-        .collect::<Result<Vec<_>, String>>()?;
-    battle.begin_initiative_round(&stats)?;
-    battle.begin_next_turn()
-}
-
 /// The name of a unit's `combat_actor` resource.
 fn model_name(unit: &BattleUnit) -> Result<String, String> {
     match &unit.kind {
@@ -343,151 +314,74 @@ fn unit_at(battle: &BattleState, cell: (i32, i32)) -> Option<UnitId> {
     })
 }
 
-/// A unit's own abilities (the creature's list from the exe; spells would add or take
-/// some away, and there are none here).
-fn abilities_of(battle: &BattleState, id: UnitId) -> Vec<u8> {
-    battle.unit(id).map_or(Vec::new(), |u| u.abilities().to_vec())
-}
-
-fn has(battle: &BattleState, id: UnitId, ability: u8) -> bool {
-    abilities_of(battle, id).contains(&ability)
-}
-
-/// What the attack rules need to know about a stack: its abilities and its school
-/// (the creature's alignment, for wards). No effects: there are no spells here.
-fn stack_rules(battle: &BattleState, id: UnitId) -> StackRules {
-    let school = match battle.unit(id).map(|u| u.alignment()) {
-        Some(0) => School::Life,
-        Some(1) => School::Order,
-        Some(2) => School::Death,
-        Some(3) => School::Chaos,
-        Some(4) => School::Nature,
-        _ => School::Might,
-    };
-    StackRules { abilities: abilities_of(battle, id), effects: Vec::new(), school }
-}
-
-/// A shooter: the `ranged` ability and shots left.
-fn shoots(battle: &BattleState, id: UnitId) -> bool {
-    has(battle, id, abilities::RANGED) && shots(battle, id) > 0
-}
-
-fn shots(battle: &BattleState, id: UnitId) -> i32 {
-    battle.unit(id).map_or(0, |u| u.body.shots)
-}
-
 /// Carry out a click of the active unit on `cell`: shoot or attack an enemy there,
 /// otherwise walk. The turn ends when something happened.
-fn click(battle: &mut BattleState, active: UnitId, cell: (i32, i32)) -> Result<String, String> {
-    let movement = battle.movement_points(active, &MoveModifiers::default())?;
-    // Terrain: rough ground (shrubs) and deep ground cost more. The cost list is the
-    // creature's (no native terrain or hero skill here, #203); the terrain bits of every
-    // corner are read before the move, which borrows the battle.
-    let costs = as_entry_costs(&terrain_costs(&TerrainCostInput { movement, ..Default::default() }));
-    let size = battle.unit(active).and_then(|u| u.position).ok_or("not on the field")?.size;
-    let mut bits = HashMap::new();
-    for x in 0..battle.field().row_count() as i32 {
-        let Some((start, end)) = battle.field().row_bounds(x) else { continue };
-        for y in start..end {
-            if let Ok(b) = battle.terrain_bits((x, y), size, Some(active)) {
-                bits.insert((x, y), b);
-            }
-        }
-    }
-    let terrain = |at: (i32, i32)| bits.get(&at).copied().unwrap_or(0);
-    // Flying, teleporting and the long weapon are the creature's abilities (no spells
-    // to give or take them here).
-    let rules = MoveRules {
-        flies: has(battle, active, abilities::FLYING),
-        teleports: has(battle, active, abilities::TELEPORT),
-        long_weapon: has(battle, active, abilities::LONG_WEAPON),
-        terrain: &terrain,
-        costs: &costs,
-        ..MoveRules::plain(movement)
-    };
-    let side = battle.unit(active).ok_or("no active unit")?.side;
-    // Every unit's zone traits, collected first: the zone closure must not hold on to
-    // the battle, which the move changes.
-    let traits: std::collections::BTreeMap<UnitId, ZoneTraits> = battle
-        .units()
-        .iter()
-        .map(|u| {
-            let has = |a| has(battle, u.id, a);
-            let traits = ZoneTraits {
-                long_weapon: has(abilities::LONG_WEAPON),
-                hydra_strike: has(abilities::HYDRA_STRIKE),
-                flies: has(abilities::FLYING),
-                ignores_zones: has(abilities::IGNORE_ZONES_OF_CONTROL),
-            };
-            (u.id, traits)
-        })
-        .collect();
-    let zones = || zones_for(battle, active, |id| traits.get(&id).copied().unwrap_or_default());
+fn click(battle: &mut BattleState, cell: (i32, i32)) -> Result<String, String> {
+    let options = options(battle)?;
+    let active = battle.unit(options.unit).ok_or("no active unit")?;
     let under = unit_at(battle, cell);
-    if under == Some(active) {
+    if under == Some(active.id) {
         return Err("this is where the unit stands (W waits, D defends)".into());
     }
-    let target = under.filter(|&t| battle.unit(t).is_some_and(|u| u.side != side));
-    let text = if let Some(target) = target {
-        // The range penalty, the line of fire and the enemies too close to shoot (the
-        // threat list) come from the field; abilities from the creatures.
-        let abilities = |id| abilities_of(battle, id);
-        let no_effects = |_| Vec::new();
-        let shot_rules = ShotRules { abilities: &abilities, effects: &no_effects };
-        let penalty = battle.shot_penalty(active, target, &shot_rules)?;
-        // A shooter with an enemy too close fights hand to hand, as in the game.
-        if shoots(battle, active) && penalty == 0 && battle.threats_against(active, &abilities, &no_effects)?.is_empty() {
-            return Err("no line of fire to this target".into());
-        }
-        if penalty > 0 {
-            let ctx = RangedContext {
-                attacker: stack_rules(battle, active),
-                target: stack_rules(battle, target),
-                penalty,
-                return_penalty: battle.shot_penalty(target, active, &shot_rules)?,
-                target_threats: i32::try_from(battle.threats_against(target, &abilities, &no_effects)?.len())
-                    .map_err(|e| e.to_string())?,
-                ..Default::default()
-            };
-            ranged_attack(battle, active, target, &ctx)?
-                .shots
-                .iter()
-                .map(|s| {
-                    let s = &s.strike;
-                    format!("{:?} shot{} {} dmg, {} killed", s.by, if s.retaliation { " (answer)" } else { "" }, s.damage, s.losses.killed)
-                })
-                .collect::<Vec<_>>()
-                .join("; ")
-        } else {
-            let zone = zones()?;
-            let positions = attack_positions_against(battle, active, target, &rules, &zone)?;
+    let target = under.filter(|&t| battle.unit(t).is_some_and(|u| u.side != active.side));
+    let action = match target {
+        Some(target) if options.shots.iter().any(|s| s.target == target) => Action::Shoot { target },
+        Some(target) => {
             // The cheapest place to strike from; the interface would follow the mouse.
-            let stand_at = positions.iter().min_by_key(|p| p.cost).ok_or("no place to strike from")?.at;
-            let zone = zones()?;
-            let ctx = MeleeContext {
-                attacker: stack_rules(battle, active),
-                target: stack_rules(battle, target),
-                ..Default::default()
-            };
-            match approach_and_attack(battle, active, target, stand_at, &rules, zone, &ctx)? {
-                AttackOrder::Attacked { melee, .. } => melee
-                    .strikes
-                    .iter()
-                    .map(|s| format!("{:?}{} {} dmg, {} killed", s.by, if s.retaliation { " (answer)" } else { "" }, s.damage, s.losses.killed))
-                    .collect::<Vec<_>>()
-                    .join("; "),
-                AttackOrder::Approached(report) => format!("approached to {:?}", report.to),
-            }
+            let places = options.strikes.iter().filter(|s| s.target == target);
+            let place = places.min_by_key(|s| s.cost).ok_or("no place to strike from")?;
+            Action::Strike { target, stand_at: place.stand_at }
         }
-    } else {
-        // The click is the center the unit should stand on: its corner is half a size back.
-        let half = i32::from(size) / 2;
-        let zone = zones()?;
-        let report = move_unit(battle, active, (cell.0 - half, cell.1 - half), &rules, zone)?;
-        format!("moved to {:?}, cost {}", report.to, report.cost)
+        None => {
+            // The click is the center the unit should stand on: its corner is half a size back.
+            let half = i32::from(active.position.ok_or("not on the field")?.size) / 2;
+            Action::MoveTo { at: (cell.0 - half, cell.1 - half) }
+        }
     };
-    battle.finish_turn()?;
-    Ok(text)
+    perform(battle, &options, action).map(|report| describe(&report))
+}
+
+/// Let the AI act for the active unit.
+fn ai_turn(battle: &mut BattleState) -> Result<String, String> {
+    let options = options(battle)?;
+    let decision = decide_with(battle, &options)?;
+    // What it chose from, to see why: `H4_AI_LOG=1`.
+    if std::env::var("H4_AI_LOG").is_ok() {
+        for c in &decision.considered {
+            println!("    {:?} {:.1} {:?}", c.rank, c.score, c.action);
+        }
+    }
+    perform(battle, &options, decision.action).map(|report| describe(&report))
+}
+
+/// An action's result in words.
+fn describe(report: &ActionReport) -> String {
+    let strike = |s: &StrikeReport, verb: &str| {
+        format!("{:?}{verb}{} {} dmg, {} killed", s.by, if s.retaliation { " (answer)" } else { "" }, s.damage, s.losses.killed)
+    };
+    match report {
+        ActionReport::Waited => "waits".into(),
+        ActionReport::Defended => "defends".into(),
+        ActionReport::Moved(report) => format!("moved to {:?}, cost {}", report.to, report.cost),
+        ActionReport::Struck(AttackOrder::Approached(report)) => format!("approached to {:?}", report.to),
+        ActionReport::Struck(AttackOrder::Attacked { melee, .. }) => {
+            melee.strikes.iter().map(|s| strike(s, "")).collect::<Vec<_>>().join("; ")
+        }
+        ActionReport::Shot(report) => {
+            report.shots.iter().map(|s| strike(&s.strike, " shot")).collect::<Vec<_>>().join("; ")
+        }
+    }
+}
+
+/// `H4_AI`: which sides the computer plays.
+fn ai_sides() -> Result<Vec<Side>, String> {
+    match std::env::var("H4_AI").as_deref() {
+        Err(_) | Ok("none") => Ok(vec![]),
+        Ok("attacker") => Ok(vec![Side::Attacker]),
+        Ok("defender") => Ok(vec![Side::Defender]),
+        Ok("both") => Ok(vec![Side::Attacker, Side::Defender]),
+        Ok(other) => Err(format!("H4_AI: {other:?} is not attacker, defender, both or none")),
+    }
 }
 
 fn name(battle: &BattleState, id: UnitId) -> String {
@@ -513,6 +407,10 @@ async fn main() {
         Err(e) => return log::error!("{e}"),
     };
     let mut sprites = Sprites { res: &res, models: HashMap::new(), animations: HashMap::new() };
+    let ai_sides = match ai_sides() {
+        Ok(sides) => sides,
+        Err(e) => return log::error!("{e}"),
+    };
     let seed = std::env::var("H4_SEED").ok().and_then(|v| v.parse().ok()).unwrap_or(1);
     let (mut battle, view) = match new_battle(&res, &mut sprites, seed) {
         Ok(b) => b,
@@ -548,6 +446,7 @@ async fn main() {
     let mut seen_events = 0;
     let mut clock = 0.;
     let mut frames_after_orders = 0;
+    let mut ai_clock = 0.;
     loop {
         if is_key_pressed(KeyCode::Escape) {
             break;
@@ -567,7 +466,16 @@ async fn main() {
         }
         let active = battle.turns().active;
         // One order per frame: from H4_ORDERS, the keyboard or the mouse.
-        let order = if let Some(order) = orders.pop() {
+        let ai_acts = over.is_none()
+            && active.and_then(|a| battle.unit(a)).is_some_and(|u| ai_sides.contains(&u.side));
+        let order = if ai_acts {
+            // A pause to see what it did; none when making a screenshot.
+            ai_clock += get_frame_time();
+            (screenshot.is_some() || ai_clock > AI_PAUSE).then(|| {
+                ai_clock = 0.;
+                "ai".to_string()
+            })
+        } else if let Some(order) = orders.pop() {
             Some(order)
         } else if is_key_pressed(KeyCode::W) {
             Some("w".into())
@@ -583,10 +491,11 @@ async fn main() {
         if let (Some(order), Some(active), None) = (order, active, &over) {
             let who = name(&battle, active);
             let result = match order.as_str() {
+                "ai" => ai_turn(&mut battle),
                 "w" => battle.wait().map(|_| "waits".to_string()),
                 "d" => battle.defend().map(|_| "defends".to_string()),
                 cell => match cell.split_once(',').map(|(x, y)| (x.parse::<i32>(), y.parse::<i32>())) {
-                    Some((Ok(x), Ok(y))) => click(&mut battle, active, (x, y)),
+                    Some((Ok(x), Ok(y))) => click(&mut battle, (x, y)),
                     _ => Err(format!("unknown order {cell:?}")),
                 },
             };
@@ -715,7 +624,7 @@ async fn main() {
                 battle.turns().round,
                 name(&battle, a),
                 battle.unit(a).map(|u| u.side).unwrap_or(Side::Attacker),
-                if shoots(&battle, a) { " (shoots)" } else { "" }
+                if battle.unit(a).is_some_and(|u| u.body.shots > 0 && u.abilities().contains(&abilities::RANGED)) { " (shoots)" } else { "" }
             ),
             (None, None) => "No one can act.".into(),
         };
@@ -723,7 +632,7 @@ async fn main() {
         for (i, line) in log_lines.iter().rev().take(5).enumerate() {
             draw_text(line, 10., 48. + 20. * i as f32, 18., LIGHTGRAY);
         }
-        if orders.is_empty() {
+        if orders.is_empty() && !ai_acts {
             frames_after_orders += 1;
             if frames_after_orders == 5 {
                 if let Some(path) = &screenshot {
