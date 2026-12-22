@@ -427,3 +427,45 @@ mod heroes {
         assert!(!state.unit(hero).unwrap().alive());
     }
 }
+
+/// The stack `t` defends and then `a` acts, with the dice as in any other call.
+fn defended(defends: bool) -> (BattleState, UnitId, UnitId) {
+    use h4_rules::battle::initiative::InitiativeStats;
+    let (mut state, a, t) = battle(100, 100);
+    // the defender is faster, so it has its turn first
+    let speeds = [(a, 1), (t, 9)].map(|(id, speed)| (id, InitiativeStats { speed, morale: 0 }));
+    state.begin_initiative_round(&speeds).unwrap();
+    assert_eq!(state.begin_next_turn().unwrap(), Some(t));
+    if defends {
+        state.defend().unwrap();
+    } else {
+        state.finish_turn().unwrap();
+    }
+    assert_eq!(state.begin_next_turn().unwrap(), Some(a));
+    (state, a, t)
+}
+
+#[test]
+fn defending_reduces_damage_from_strikes_and_shots() {
+    let strike = |defends, effects: Vec<u16>| {
+        let (mut state, a, t) = defended(defends);
+        let target = StackRules { effects, ..Default::default() };
+        let ctx = MeleeContext { moved: 10, target, ..Default::default() };
+        let report = melee_attack(&mut state, a, t, &ctx).unwrap();
+        (report.strikes[0].damage, report.strikes[1].damage)
+    };
+    let (plain, answer) = strike(false, vec![]);
+    let (stance, stance_answer) = strike(true, vec![]);
+    let (better, _) = strike(true, vec![0x1f]);
+    // the same dice against a defense 1.25 and 1.875 times as high
+    assert_eq!(stance, (f64::from(plain) / 1.25) as i32);
+    assert_eq!(better, (f64::from(plain) / 1.875) as i32);
+    // the answer is struck at the attacker, who doesn't defend
+    assert_eq!(answer, stance_answer);
+
+    let shot = |defends| {
+        let (mut state, a, t) = defended(defends);
+        shoot(&mut state, a, t, &ShotContext { penalty: 1, ..Default::default() }).unwrap().strike.damage
+    };
+    assert_eq!(shot(true), (f64::from(shot(false)) / 1.25) as i32);
+}
