@@ -191,6 +191,18 @@ impl PlacedObstacle {
         })
     }
 
+    /// All segments of a model, relative to its origin, with IDs 1, 2, … in segment order
+    /// (a battle that places the model gives its own). Non-blocking segments are here too:
+    /// they can make the ground rough or stop shots.
+    pub fn all_segments(model: &CombatObject) -> Result<Vec<Self>, String> {
+        let segments = model.segments().map_err(|e| e.to_string())?;
+        segments
+            .iter()
+            .zip(1..)
+            .map(|(segment, id)| Self::from_segment(model, segment, (0, 0), id).map_err(str::to_owned))
+            .collect()
+    }
+
     /// Shortcut for a model that RVA 238690 keeps as one square segment.
     /// Anything else needs `CombatObject::segments`: the image decides which
     /// pieces exist, so the bounding rectangle would invent blocked cells.

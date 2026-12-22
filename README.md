@@ -35,12 +35,12 @@ The screenshots show original game data rendered by h4r. The data is read from a
 | Original maps (`.h4c`) | ✅ All 106 in the reference installation are read; scripts are not executed |
 | Adventure map rendering | 🟡 Terrain, roads, elevation, objects, and armies; not yet compared pixel-for-pixel with the original |
 | Movement and turns | 🟡 Movement costs, paths, new days, neutral growth, and overnight healing of heroes; no ships, skills, or weeks/months |
-| Combat | 🟡 Playable in a separate sandbox, by hand or against a simple AI; on the map it is still an automatic placeholder. No spells or sieges |
-| Heroes | 🟡 Fight in the sandbox, gain experience and levels; no skill choice, artifacts, or spells |
+| Combat | 🟡 Playable in a separate sandbox, by hand or against a simple AI; on the map the computer plays it for both sides. No spells or sieges |
+| Heroes | 🟡 Fight in battles, gain experience and levels; no skill choice, artifacts, or spells |
 | Towns, adventure objects | 🔴 Not yet: objects are shown but cannot be visited |
 | Original AI, saves, sound, campaigns | 🔴 Not yet |
 
-Current focus: bringing the real battle to the adventure map in place of the placeholder, and verifying recovered rules against the original executable.
+Current focus: letting the player fight the battles of the adventure map by hand, and verifying recovered rules against the original executable.
 
 **Help is welcome.** Code review, reverse engineering, testing, documentation, and knowledge of Heroes IV all help move the project forward. See [Contributing](#contributing).
 
@@ -76,7 +76,7 @@ The project still needs experienced eyes. Independent review of the code and res
 - Reads combat animation definitions and provides a viewer using their direction mappings and frame rates.
 - Includes more than 280 tests covering formats, malformed input, rules, and integration with locally installed game data. Many rules are checked against answers recorded by running the original executable's own code.
 
-**The real battle is not connected to the adventure map yet.** An attack on the map is still resolved automatically: the damage formula, the dice, and the aftermath are the original's, but there is no battlefield and heroes do not fight. The battle with a battlefield runs only in the sandbox. It has no spells, sieges, or battle backdrop, and many creature abilities do nothing yet.
+**Battles on the adventure map are automatic for now.** An attack is fought on a battlefield by the same rules as in the sandbox, heroes included, but the computer plays both sides and only the result is shown. Battles can be played by hand only in the sandbox. There are no spells, sieges, or battle backdrop, and many creature abilities do nothing yet.
 
 There is no original AI, full town or adventure-object interaction, playable campaign progression, saving/loading, or sound playback in the prototype yet. Multiplayer and a map editor are outside the initial release scope.
 

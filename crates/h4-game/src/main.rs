@@ -10,6 +10,7 @@
 
 mod actor_view;
 mod armies;
+mod battle_files;
 mod mosaic;
 mod mover;
 mod object_view;
@@ -35,6 +36,7 @@ use macroquad::prelude::*;
 
 use actor_view::Actors;
 use armies::ArmyLooks;
+use battle_files::BattleData;
 use mover::Mover;
 use object_view::{ObjectKind, Placed, Strip};
 use play::{view_pos, Hover, Play};
@@ -147,8 +149,8 @@ fn game_tables(res: &Resources) -> Result<(Vec<CreatureStats>, Vec<ArtifactInfo>
     Ok((creatures, artifacts))
 }
 
-/// A hero of the current player for trying things out, with some troops: in the stand-in
-/// battle a hero alone loses at once (heroes don't fight yet).
+/// A hero of the current player for trying things out, with some troops: a hero of the
+/// first level doesn't win much alone.
 fn test_army() -> Army {
     let mut army = Army::of(&[
         Stack { creature: creature("pikeman"), count: 30 },
@@ -361,9 +363,13 @@ async fn main() {
         }
     }
 
+    let battle_data = BattleData::load(&res).unwrap_or_else(|e| {
+        log::error!("battle data: {e}");
+        std::process::exit(1);
+    });
     let actors = Actors::new(&res);
     let looks = ArmyLooks::new(&res);
-    let mut play = Play::new(state, stats, rng, level, &actors, &looks);
+    let mut play = Play::new(state, stats, rng, battle_data, level, &actors, &looks);
 
     // H4_FOOTPRINTS=1: outline object cells (red: impassable) to check them against the art
     let show_footprints = std::env::var("H4_FOOTPRINTS").is_ok();
@@ -495,7 +501,7 @@ async fn main() {
                 camera.center_on(shown_at(f, &iso, &relief));
             }
         }
-        play.update(&res, dt);
+        play.update(&res, &actors, &looks, dt);
         // what happened also goes to the terminal, for runs without a person
         if play.message != last_message {
             log::info!("{}", play.message);
