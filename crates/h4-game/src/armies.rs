@@ -27,10 +27,10 @@ impl ArmyLooks {
         ArmyLooks { creatures }
     }
 
-    /// The `adv_actor` of the army's leader: its first hero, or else its first creature
+    /// The `adv_actor` of the army's leader: its first living hero, or else its first creature
     /// stack. `None` for an empty army or a creature without a model.
     pub fn actor(&self, army: &Army) -> Option<String> {
-        if let Some(h) = army.heroes().next() {
+        if let Some(h) = army.heroes().find(|h| !h.dead) {
             // the class and gender are already decided (random ones by `placement`)
             return heroes::adv_model_name(h.class as i8, h.male as i8);
         }

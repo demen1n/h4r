@@ -18,7 +18,7 @@ use map::{AdventureMap, MapObject};
 
 /// Version of the state layout. Saved games will store it, so an old save can be told
 /// apart from a new one; raise it whenever a field changes meaning or is added.
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 
 /// Player color as in the game and its maps: 0..=5. Objects with no owner have `None`
 /// in our state (the maps store 6 for "nobody").
@@ -55,6 +55,9 @@ pub struct GameState {
     pub version: u32,
     /// Day of the game, starting at 1. A week is 7 days, a month 4 weeks.
     pub day: u32,
+    /// Chosen when the game starts: 0 novice, 1 intermediate, 2 advanced, 3 expert,
+    /// 4 champion.
+    pub difficulty: usize,
     /// Index into `players` of whose turn it is.
     pub current_player: usize,
     pub players: Vec<Player>,
@@ -74,6 +77,7 @@ impl GameState {
         GameState {
             version: VERSION,
             day: 1,
+            difficulty: 1,
             current_player: 0,
             players,
             map,

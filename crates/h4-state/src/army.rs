@@ -34,6 +34,13 @@ pub struct Hero {
     pub male: bool,
     pub level: u32,
     pub experience: u32,
+    /// Levels gained whose skill has not been chosen yet.
+    pub skill_choices: u32,
+    /// Damage taken and not healed yet; a living hero is well again the next day.
+    pub wounds: i32,
+    /// Killed in a battle its army won. A dead hero stays in the army but does nothing
+    /// until a town brings it back.
+    pub dead: bool,
     /// Skills the hero has: number in the game's skill enum
     /// (`h4_rules::hero_stats::SKILLS`) → mastery, 0 basic .. 4 grandmaster.
     pub skills: BTreeMap<u8, u8>,
@@ -61,6 +68,9 @@ impl Hero {
             male,
             level: 1,
             experience: 0,
+            skill_choices: 0,
+            wounds: 0,
+            dead: false,
             skills: BTreeMap::new(),
             bonuses: HeroBonuses::default(),
         }

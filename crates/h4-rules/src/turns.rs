@@ -73,6 +73,14 @@ fn new_day(state: &mut GameState, creatures: &[CreatureStats], events: &mut Vec<
                 }
             }
         }
+        for slot in army.army.slots.iter_mut().flatten() {
+            // a living hero is healed overnight (rva `32d9b0`); a dead one needs a town
+            if let Slot::Hero(hero) = slot {
+                if !hero.dead {
+                    hero.wounds = 0;
+                }
+            }
+        }
         movement::refresh_movement(army, creatures);
     }
 }

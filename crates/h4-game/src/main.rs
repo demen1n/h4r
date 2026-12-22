@@ -42,6 +42,9 @@ use relief::Relief;
 use terrain_view::{Iso, TerrainView};
 use world::{Pos, Terrain, World};
 
+/// Until there is a menu to choose it: "intermediate" (see `GameState::difficulty`).
+const DIFFICULTY: usize = 1;
+
 /// What part of the map is on screen: `pos` is the map pixel at the window's top-left.
 pub struct Camera {
     pub pos: Vec2,
@@ -314,10 +317,11 @@ async fn main() {
     let chosen_level: u8 = std::env::var("H4_LEVEL").ok().and_then(|l| l.parse().ok()).unwrap_or(0);
     let (mut state, mut level, mut iso, mut relief, terrain, mut objects) = match &real_map {
         Some(map) => {
-            // what the random objects become, as the game decides at the start (normal difficulty)
-            let setup = Setup::from_header(&map.header, 1);
+            // what the random objects become, as the game decides at the start
+            let setup = Setup::from_header(&map.header, DIFFICULTY);
             let placements = place_random_objects(map, &stats, &arts, &setup, &mut rng);
-            let state = new_game::from_map(map, &placements, footprints(&res));
+            let mut state = new_game::from_map(map, &placements, footprints(&res));
+            state.difficulty = DIFFICULTY;
             let level = chosen_level.min(map.header.levels.saturating_sub(1));
             let relief = Relief::from_map(map, level as usize);
             // room above the map for the highest raised ground

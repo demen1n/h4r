@@ -518,3 +518,15 @@ initializer `2545f0`: 74 constructor calls (`254d00`/`254dd0`/`254fa0`/`255180`,
 abilities) whose arguments are immediate pushes; the script rejects any other instruction,
 a wrong argument count, a repeated or out-of-range creature and ability numbers ≥ 0x56.
 `255d60` later copies these lists into the creature traits (bit set at `+0xcc`).
+
+```sh
+.venv/bin/python tools/testbench/battle_rewards.py --exe bin/heroes4.exe \
+  --out crates/h4-rules/tests/battle_rewards_vectors.tsv
+```
+
+`battle_rewards.py`: what a won battle brings, 1275 cases: experience thresholds of levels
+1–75 (`32b470`), 400 splits of experience among an army's heroes (`240e40`), 600 uses of
+necromancy (`3fbae0`) and 200 of the resurrection skill (`3fb9e0`). Boundaries: artifact
+bonuses to skills are 0, the town and grail bonuses, creature experience, the choice of the
+best hero and the final "add creatures to an army" are the fixture's; no player is given, so
+the player's level limit isn't covered.

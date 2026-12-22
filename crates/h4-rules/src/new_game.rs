@@ -13,6 +13,7 @@ use h4_state::army::{Army, Hero, HeroBonuses, Slot, Stack, SLOTS};
 use h4_state::map::{AdventureMap, MapObject, Tile};
 use h4_state::{Color, GameState, Player, Pos};
 
+use crate::battle::rewards::experience_for_level;
 use crate::placement::Placement;
 
 /// Which cells of an object model can't be walked through, as `ObjectModel` stores them
@@ -165,16 +166,17 @@ fn army_of(stored: &map_army::Army, placement: Option<&Placement>) -> Army {
                 // A hero whose class we can't tell yet (a portrait without a class) still
                 // goes in, as a knight, so the army isn't lost.
                 let (class, male) = chosen.or(stored).unwrap_or((0, true));
+                // The game works out a level left at 0 from the skills, and gives a hero
+                // the skills of the levels it was made with (`331560`); both need the
+                // level-up rules (#225).
+                let level = u32::try_from(h.level).unwrap_or(0).max(1);
                 Some(Slot::Hero(Hero {
                     portrait: h.portrait,
                     name: h.name.clone(),
                     class,
                     male,
-                    // The game works out a level left at 0 from the skills, and gives a
-                    // hero the skills of the levels it was made with (`331560`); both
-                    // need the level-up rules (#105).
-                    level: u32::try_from(h.level).unwrap_or(0).max(1),
-                    experience: 0,
+                    level,
+                    experience: experience_for_level(level),
                     skills: hero_skills(h.skills.as_ref(), class),
                     bonuses: HeroBonuses {
                         attack: i32::from(h.attack_bonus),
@@ -182,6 +184,7 @@ fn army_of(stored: &map_army::Army, placement: Option<&Placement>) -> Army {
                         speed: i32::from(h.speed_bonus),
                         spell_points: i32::from(h.spell_points_bonus),
                     },
+                    ..Hero::new(class, male)
                 }))
             }
         };
