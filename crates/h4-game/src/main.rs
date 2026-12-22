@@ -7,10 +7,12 @@
 //! mouse: left click — walk there / attack; right drag — scroll; wheel — zoom
 //! keys: arrows/WASD — scroll, -/= — zoom, Space — centre on the army, Tab — next army, U — surface/underground,
 //! Enter — end turn
+//! in a battle: left click — move there / attack; W — wait, D — defend, A — let the computer
+//! play (and back), G — grid. `H4_AUTO_BATTLE=1`: the computer plays all battles unseen.
 
 mod actor_view;
 mod armies;
-mod battle_files;
+mod battle_screen;
 mod mosaic;
 mod mover;
 mod object_view;
@@ -22,6 +24,7 @@ mod world;
 use std::collections::HashMap;
 use std::rc::Rc;
 
+use h4_battle_view::files::BattleData;
 use h4_formats::archive::{data_dir, Resources};
 use h4_formats::table::Table;
 use h4_formats::adv_object::ObjectModel;
@@ -36,10 +39,10 @@ use macroquad::prelude::*;
 
 use actor_view::Actors;
 use armies::ArmyLooks;
-use battle_files::BattleData;
+use battle_screen::BattleOrder;
 use mover::Mover;
 use object_view::{ObjectKind, Placed, Strip};
-use play::{view_pos, Hover, Play};
+use play::{view_pos, BattleSettings, Hover, Play};
 use relief::Relief;
 use terrain_view::{Iso, TerrainView};
 use world::{Pos, Terrain, World};
@@ -79,22 +82,29 @@ fn draw_diamond(camera: &Camera, iso: &Iso, relief: &Relief, p: Pos, color: Colo
 /// An order from `H4_ORDERS`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Order {
-    Walk(Pos),
+    /// Two numbers: a click on the tile (column, row) of the map, or during a battle on
+    /// the cell (x, y) of the field.
+    At(i32, i32),
     EndTurn,
     NextArmy,
     NextLevel,
+    /// Only during a battle.
+    Battle(BattleOrder),
 }
 
 impl Order {
-    /// `col,row`, `end`, `tab` or `level`; anything else is skipped.
+    /// `col,row`, `end`, `tab` or `level`; in a battle `x,y`, `w`, `d` or `auto`; anything else is skipped.
     fn parse(s: &str) -> Option<Order> {
         match s.trim() {
             "end" => Some(Order::EndTurn),
             "tab" => Some(Order::NextArmy),
             "level" => Some(Order::NextLevel),
+            "w" => Some(Order::Battle(BattleOrder::Wait)),
+            "d" => Some(Order::Battle(BattleOrder::Defend)),
+            "auto" => Some(Order::Battle(BattleOrder::ToggleAuto)),
             s => {
-                let (col, row) = s.split_once(',')?;
-                Some(Order::Walk(Pos { col: col.trim().parse().ok()?, row: row.trim().parse().ok()? }))
+                let (a, b) = s.split_once(',')?;
+                Some(Order::At(a.trim().parse().ok()?, b.trim().parse().ok()?))
             }
         }
     }
@@ -279,6 +289,14 @@ fn draw_mover(res: &Resources, camera: &Camera, iso: &Iso, relief: &Relief, m: &
     draw_texture_ex(frame, at.x, at.y, WHITE, DrawTextureParams { dest_size: Some(size), ..Default::default() });
 }
 
+/// What happened also goes to the terminal, for runs without a person.
+fn log_new_message(play: &Play, last: &mut String) {
+    if play.message != *last {
+        log::info!("{}", play.message);
+        last.clone_from(&play.message);
+    }
+}
+
 fn window_conf() -> Conf {
     Conf {
         window_title: "Heroes IV — adventure map prototype".into(),
@@ -369,7 +387,13 @@ async fn main() {
     });
     let actors = Actors::new(&res);
     let looks = ArmyLooks::new(&res);
+    // H4_SCREENSHOT=file.png: save one frame after things have loaded, then quit (for testing)
+    let screenshot = std::env::var("H4_SCREENSHOT").ok();
+    // H4_AUTO_BATTLE=1: no battle screen, only the results
+    let auto = std::env::var("H4_AUTO_BATTLE").is_ok_and(|v| v != "0");
+    let unattended = screenshot.is_some() || std::env::var("H4_ORDERS").is_ok();
     let mut play = Play::new(state, stats, rng, battle_data, level, &actors, &looks);
+    play.battle_settings = BattleSettings { auto, unattended };
 
     // H4_FOOTPRINTS=1: outline object cells (red: impassable) to check them against the art
     let show_footprints = std::env::var("H4_FOOTPRINTS").is_ok();
@@ -391,11 +415,12 @@ async fn main() {
         camera.center_on(map_center);
     }
     let mut drag_from: Option<Vec2> = None;
-    // H4_SCREENSHOT=file.png: save one frame after things have loaded, then quit (for testing)
-    let screenshot = std::env::var("H4_SCREENSHOT").ok();
     let mut frames = 0;
+    // frames the battle has stood still after the last scripted order
+    let mut idle_battle_frames = 0;
     // H4_ORDERS="col,row;end;tab;level": orders given one by one, each once the last one has been
-    // shown (a click on a tile, end turn, next army, switch level). With H4_SCREENSHOT the picture is
+    // shown (a click on a tile, end turn, next army, switch level). A battle takes its own
+    // orders: "x,y" (a cell), "w", "d", "auto". With H4_SCREENSHOT the picture is
     // taken after the last one, to check walks and battles without a person.
     let mut orders: Vec<Order> = std::env::var("H4_ORDERS").map_or(Vec::new(), |s| s.split(';').filter_map(Order::parse).collect());
     orders.reverse(); // taken from the back
@@ -405,6 +430,34 @@ async fn main() {
         let dt = get_frame_time();
         time += dt;
         let mouse = Vec2::from(mouse_position());
+
+        // a battle takes the whole window and all orders until it is over
+        if play.in_battle() {
+            if play.battle_waits_for_order() {
+                match orders.pop() {
+                    Some(Order::At(x, y)) => play.battle_order(BattleOrder::Cell((x, y))),
+                    Some(Order::Battle(order)) => play.battle_order(order),
+                    Some(order) => log::warn!("order {order:?} skipped: there is a battle"),
+                    None => {}
+                }
+            }
+            play.read_battle_input();
+            play.update(&res, &actors, &looks, dt);
+            log_new_message(&play, &mut last_message);
+            play.draw_battle(&res);
+            frames += 1;
+            let idle = orders.is_empty() && play.battle_waits_for_order();
+            idle_battle_frames = if idle { idle_battle_frames + 1 } else { 0 };
+            if let Some(path) = &screenshot {
+                // the script is over, but the battle isn't: this is what was to be seen
+                if idle_battle_frames == 5 {
+                    get_screen_data().export_png(path);
+                    break;
+                }
+            }
+            next_frame().await;
+            continue;
+        }
 
         // scrolling and zoom
         let mut scroll = Vec2::ZERO;
@@ -475,8 +528,11 @@ async fn main() {
         if is_mouse_button_pressed(MouseButton::Left) {
             play.walk_to(hover);
         }
-        if let Some(Order::Walk(to)) = order {
-            play.walk_to(to);
+        if let Some(Order::At(col, row)) = order {
+            play.walk_to(Pos { col, row });
+        }
+        if let Some(Order::Battle(_)) = order {
+            log::warn!("order {order:?} skipped: there is no battle");
         }
         if order == Some(Order::EndTurn) {
             play.end_turn();
@@ -502,11 +558,7 @@ async fn main() {
             }
         }
         play.update(&res, &actors, &looks, dt);
-        // what happened also goes to the terminal, for runs without a person
-        if play.message != last_message {
-            log::info!("{}", play.message);
-            last_message = play.message.clone();
-        }
+        log_new_message(&play, &mut last_message);
 
         // drawing: ground, object shadows, then everything upright from back to front
         clear_background(BLACK);

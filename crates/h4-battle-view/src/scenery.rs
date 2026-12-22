@@ -1,12 +1,7 @@
-//! Battlefield pictures shared by `h4-battlefield` and `h4-sandbox`: preset backdrops
-//! and scenery models cut into square segments. Both binaries include this file with
-//! `#[path]`, so it has no crate of its own.
+//! Battlefield pictures: preset backdrops and scenery models cut into square segments.
 //!
 //! Coordinates are battlefield pixels: the 1180×1024 picture where the top corner of
 //! cell (x, y) is at `(590 + 16(y − x), 512 + 8(x + y − 102))` (`decomp/battlefield.md`).
-
-// Each binary uses only part of this file, and would warn about the rest.
-#![allow(dead_code)]
 
 use h4_formats::archive::Resources;
 use h4_formats::battlefield::BattlefieldPreset;
@@ -81,12 +76,6 @@ pub fn texture(width: i32, height: i32, rgba: &[u8]) -> Result<Texture2D, String
     let t = Texture2D::from_rgba8(w, h, rgba);
     t.set_filter(FilterMode::Nearest);
     Ok(t)
-}
-
-/// The segments of a `combat_object` resource, without loading any pictures.
-pub fn scenery_segments(res: &Resources, name: &str) -> Result<Vec<PlacedObstacle>, String> {
-    let model = res.read(name).and_then(|b| CombatObject::read(&b)).map_err(|e| e.to_string())?;
-    PlacedObstacle::all_segments(&model)
 }
 
 /// A `combat_object` resource with its pictures (`shadow` — with the shadow layers).

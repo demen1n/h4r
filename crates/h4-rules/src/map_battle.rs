@@ -3,8 +3,9 @@
 //! [`MapBattle::begin`] takes the armies from the game onto a battlefield,
 //! [`MapBattle::finish`] writes the result back. What happens in between is up to the
 //! caller: [`MapBattle::play_turn`] lets the computer ([`crate::combat_ai`], ours, not the
-//! game's) act for whoever's turn it is, on both sides. A battle screen will give the
-//! player's orders to [`MapBattle::battle`] instead.
+//! game's) act for whoever's turn it is, on both sides. A battle screen lets it act only
+//! for the computer's side: it asks [`MapBattle::begin_turn`] whose turn it is and gives
+//! the player's orders to [`MapBattle::battle`] itself ([`crate::battle::action`]).
 //!
 //! The turns are played one at a time so that a program can keep drawing in between.
 
@@ -12,9 +13,10 @@ use h4_state::army::{ArmyId, MapArmy};
 use h4_state::map::terrain;
 use h4_state::GameState;
 
-use crate::battle::action::{next_turn, options, perform};
+use crate::battle::action::{next_turn, options, perform, ActionReport};
 use crate::battle::scenery::Scenery;
 use crate::battle::start::{start, BattleFiles};
+use crate::battle::state::UnitId;
 use crate::battle::{settle, Aftermath, BattleState};
 use crate::combat_ai::decide_with;
 use crate::creatures::CreatureStats;
@@ -58,24 +60,33 @@ impl MapBattle {
         self.battle.result().is_some()
     }
 
-    /// Play one unit's turn by the computer. Does nothing when the battle is over.
+    /// Whose turn it is, starting the next turn (and round) if nobody's is under way.
+    /// `None` when the battle is over.
     ///
     /// An error means the battle can't go on; the armies on the map are still as they
     /// were before it.
-    pub fn play_turn(&mut self) -> Result<(), String> {
+    pub fn begin_turn(&mut self) -> Result<Option<UnitId>, String> {
         if self.is_over() {
-            return Ok(());
+            return Ok(None);
         }
         if self.battle.turns().active.is_none() {
             next_turn(&mut self.battle)?.ok_or("nobody can act")?;
+        }
+        Ok(self.battle.turns().active)
+    }
+
+    /// Play one unit's turn by the computer and tell what it did. Does nothing when the
+    /// battle is over. Errors are as in [`MapBattle::begin_turn`].
+    pub fn play_turn(&mut self) -> Result<Option<ActionReport>, String> {
+        if self.begin_turn()?.is_none() {
+            return Ok(None);
         }
         if self.battle.turns().round > MAX_ROUNDS {
             return Err(format!("no winner after {MAX_ROUNDS} rounds"));
         }
         let options = options(&self.battle)?;
         let decision = decide_with(&self.battle, &options)?;
-        perform(&mut self.battle, &options, decision.action)?;
-        Ok(())
+        perform(&mut self.battle, &options, decision.action).map(Some)
     }
 
     /// Write the result of the finished battle into the game ([`settle`]).

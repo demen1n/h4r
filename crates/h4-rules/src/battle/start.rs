@@ -25,6 +25,7 @@ pub struct BattleFiles<'a> {
 }
 
 /// The game's scenery models and how often each is chosen.
+#[derive(Clone)]
 pub struct SceneryFiles<'a> {
     pub models: &'a [CombatHeaderEntry],
     pub weights: &'a ObstacleWeights,

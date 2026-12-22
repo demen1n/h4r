@@ -58,7 +58,7 @@ See [README.md](README.md#build-and-run) and
 
 - Keep file readers in `h4-formats`, owned game state in `h4-state`, and rules
   without graphics in `h4-rules`. Graphical applications live in `h4-game` and
-  `h4-viewer`.
+  `h4-viewer`; what both need to show a battle is in `h4-battle-view`.
 - Prefer readable code and comments that explain why. File-dependent library
   operations return `Result`; malformed input must not panic. Avoid `unwrap`
   in library code; use `expect` with an invariant explanation where failure is

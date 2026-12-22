@@ -1,0 +1,13 @@
+//! Battles on screen, shared by `h4-game` and the viewers in `h4-viewer`.
+//!
+//! The rules (`h4_rules::battle`) know nothing about windows, and each program decides
+//! itself when somebody acts. What the programs have in common is here:
+//! - [`files`] — what a battle needs from the game's archives;
+//! - [`scenery`] — pictures of backdrops and obstacles;
+//! - [`view`] — the field with its scenery and units;
+//! - [`orders`] — what a click on the field means, and an action's result in words.
+
+pub mod files;
+pub mod orders;
+pub mod scenery;
+pub mod view;

@@ -25,12 +25,17 @@ impl BattleData {
         })
     }
 
+    /// The `combat_object` resource of a scenery model, by its index in a battle's
+    /// [`Scenery`](h4_rules::battle::scenery::Scenery).
+    pub fn scenery_name(&self, model: usize) -> String {
+        format!("combat_object.{}.h4d", self.models[model].name)
+    }
+
     /// Lend everything to `f`, which starts a battle with it. (The rules borrow the
     /// functions that read models, so those have to live here while `f` runs.)
     pub fn with_files<T>(&self, res: &Resources, f: impl FnOnce(&BattleFiles) -> T) -> T {
         let segments = |model: usize| {
-            let name = format!("combat_object.{}.h4d", self.models[model].name);
-            let object = res.read(&name).and_then(|b| CombatObject::read(&b)).map_err(|e| e.to_string())?;
+            let object = res.read(&self.scenery_name(model)).and_then(|b| CombatObject::read(&b)).map_err(|e| e.to_string())?;
             PlacedObstacle::all_segments(&object)
         };
         let footprint = |name: &str| {

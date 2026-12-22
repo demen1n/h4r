@@ -37,35 +37,25 @@
 //! their army nothing (tactics, offense, defense, leadership), no spells; the
 //! draw order of units and scenery is our own (by the near corner), not the game's.
 
-use std::collections::HashMap;
-
-use h4_formats::adv_actor::DIRECTIONS;
+use h4_battle_view::files::BattleData;
+use h4_battle_view::orders::{action_at, describe, name};
+use h4_battle_view::view::{BattleView, Layout, Marks};
 use h4_formats::archive::{data_dir, Resources};
-use h4_formats::combat_actor::CombatActorModel;
-use h4_formats::sprite::{ActorSequence, Rect};
-use h4_formats::combat_object::{CombatHeaderEntry, CombatHeaderTable};
 use h4_formats::table::Table;
-use h4_rules::battle::action::{next_turn, options, perform, Action, ActionReport};
-use h4_rules::battle::melee_command::StrikeReport;
 use h4_rules::abilities;
-use h4_rules::battle::move_command::AttackOrder;
-use h4_rules::battle::start::{start, BattleFiles, SceneryFiles};
-use h4_rules::battle::state::{BattleState, BattleUnit, CombatEvent, UnitId, UnitKind};
-use h4_rules::battle::scenery::Scenery as PlacedScenery;
+use h4_rules::battle::action::{next_turn, options, perform};
+use h4_rules::battle::scenery::Scenery;
+use h4_rules::battle::start::{start, BattleFiles};
+use h4_rules::battle::state::{BattleState, CombatEvent};
 use h4_rules::battle::Side;
+use h4_rules::battlefield::FLAG_ROUGH;
 use h4_rules::combat_ai::decide_with;
-use h4_rules::battlefield::{CombatFootprint, FLAG_ROUGH};
 use h4_rules::creatures::{self, CreatureStats};
 use h4_rules::hero_stats::{starting_skills, SKILLS};
 use h4_rules::heroes::BASE_CLASSES;
-use h4_rules::obstacle_placement::ObstacleWeights;
 use h4_state::army::{Army, ArmyId, Hero, MapArmy, Slot, Stack, SLOTS};
 use h4_state::Pos;
 use macroquad::prelude::*;
-
-#[path = "../scenery_view.rs"]
-mod scenery_view;
-use scenery_view::{draw_part, load_scenery, scenery_segments, Scenery};
 
 const DEFAULT_ARMIES: &str = "orc:30,troll:4 vs skeleton:40,ghost:8";
 /// Seconds between the computer's actions.
@@ -73,91 +63,9 @@ const AI_PAUSE: f32 = 0.7;
 /// Room for the text above the field.
 const TOP: f32 = 150.;
 
-/// `H4_GROUND` names: the terrain id of a battlefield cell (0..8, as in
-/// `battle::terrain_costs`) and a color to paint the field without a backdrop.
-const GROUNDS: [(&str, u8, [u8; 3]); 9] = [
-    ("water", 0, [40, 70, 110]),
-    ("grass", 1, [52, 70, 44]),
-    ("rough", 2, [84, 72, 50]),
-    ("swamp", 3, [46, 58, 48]),
-    ("volcanic", 4, [56, 42, 40]),
-    ("snow", 5, [150, 156, 166]),
-    ("sand", 6, [150, 130, 90]),
-    ("dirt", 7, [90, 70, 48]),
-    ("subterranean", 8, [56, 50, 58]),
-];
-
-/// A point of the field in cells (x = row, y = column, continuous) on the 1180×1024
-/// battlefield picture: the cell center formula of `164b40`, `decomp/battlefield.md`.
-fn to_screen(x: f32, y: f32) -> Vec2 {
-    vec2(590. + 16. * (y - x), 512. + 8. * (x + y - 102.))
-}
-
-/// The cell under a battlefield pixel (the inverse of [`to_screen`]).
-fn to_cell(p: Vec2) -> (i32, i32) {
-    let u = (p.x - 590.) / 16.; // y - x
-    let v = (p.y - 512.) / 8. + 102.; // x + y
-    (((v - u) / 2.).floor() as i32, ((v + u) / 2.).floor() as i32)
-}
-
-/// One loaded animation: frames with their placement relative to the feet.
-struct Animation {
-    frames: Vec<Texture2D>,
-    area: Rect,
-    offset: Vec2,
-    fps: f32,
-}
-
-/// Combat models and animations, loaded on first use.
-struct Sprites<'a> {
-    res: &'a Resources,
-    models: HashMap<String, Option<CombatActorModel>>,
-    animations: HashMap<(String, String, usize), Option<Animation>>,
-}
-
-impl<'a> Sprites<'a> {
-    fn model(&mut self, keyword: &str) -> Option<&CombatActorModel> {
-        let res = self.res;
-        self.models
-            .entry(keyword.to_lowercase())
-            .or_insert_with(|| {
-                let data = res.read(&format!("combat_actor.{keyword}.h4d")).ok()?;
-                CombatActorModel::read(&data).ok()
-            })
-            .as_ref()
-    }
-
-    /// The first of `actions` the model has, looking toward `facing`.
-    fn animation(&mut self, keyword: &str, actions: &[&str], facing: usize) -> Option<&Animation> {
-        let key = (keyword.to_lowercase(), actions.join("/"), facing);
-        if !self.animations.contains_key(&key) {
-            let loaded = self.load(keyword, actions, facing);
-            self.animations.insert(key.clone(), loaded);
-        }
-        self.animations.get(&key).and_then(Option::as_ref)
-    }
-
-    fn load(&mut self, keyword: &str, actions: &[&str], facing: usize) -> Option<Animation> {
-        let res = self.res;
-        let model = self.model(keyword)?;
-        let (name, fps) = actions.iter().find_map(|action| {
-            let name = model.sequence(action, DIRECTIONS[facing % 8])?;
-            let fps = model.action(action).map(|a| f32::from(a.frames_per_second.max(1)))?;
-            Some((name, fps))
-        })?;
-        let sequence = res.read(&name).and_then(|d| ActorSequence::read(&d)).ok()?;
-        let area = sequence.bounds()?;
-        let (w, h) = (u16::try_from(area.width()).ok()?, u16::try_from(area.height()).ok()?);
-        let frames = (0..sequence.frames.len().max(1))
-            .map(|i| {
-                let t = Texture2D::from_rgba8(w, h, &sequence.compose(i, area, true));
-                t.set_filter(FilterMode::Nearest);
-                t
-            })
-            .collect();
-        Some(Animation { frames, area, offset: vec2(sequence.offset.0 as f32, sequence.offset.1 as f32), fps })
-    }
-}
+/// `H4_GROUND` names, in the order of the terrain ids of battlefield cells (0..=8, as in
+/// `battle::terrain_costs`).
+const GROUNDS: [&str; 9] = ["water", "grass", "rough", "swamp", "volcanic", "snow", "sand", "dirt", "subterranean"];
 
 /// `archer.female:5+archery=4`, the part after `hero.`.
 fn parse_hero(text: &str) -> Result<Hero, String> {
@@ -223,31 +131,8 @@ fn map_army(id: u32, owner: u8, stacks: &[Slot]) -> MapArmy {
     }
 }
 
-/// What the field looks like: the ground color and the scenery that was placed, with
-/// the pictures of its models.
-struct FieldView {
-    ground: Color,
-    scenery: PlacedScenery,
-    /// Pictures of the placed models, by model index.
-    pictures: HashMap<usize, Scenery>,
-}
-
-/// Cached obstacle headers and the weights table, for the obstacle placer.
-fn placer_inputs(res: &Resources) -> Result<(Vec<CombatHeaderEntry>, ObstacleWeights), String> {
-    let headers = res.read(CombatHeaderTable::RESOURCE).and_then(|b| CombatHeaderTable::read(&b)).map_err(|e| e.to_string())?;
-    let table = res
-        .read("table.combat_obstacles.h4d")
-        .and_then(|b| Table::read(&b, "combat_obstacles"))
-        .map_err(|e| e.to_string())?;
-    Ok((headers.entries, ObstacleWeights::from_table(&table)))
-}
-
-fn object_name(entry: &CombatHeaderEntry) -> String {
-    format!("combat_object.{}.h4d", entry.name)
-}
-
 /// The battle with its scenery placed and its stacks deployed as in a normal battle.
-fn new_battle(res: &Resources, seed: u32) -> Result<(BattleState, FieldView), String> {
+fn new_battle(res: &Resources, files: &BattleData, seed: u32) -> Result<(BattleState, Scenery), String> {
     let data = res.read("table.creatures.h4d").map_err(|e| e.to_string())?;
     let table = Table::read(&data, "creatures").map_err(|e| e.to_string())?;
     let creatures = creatures::in_enum_order(&creatures::from_table(&table)?)?;
@@ -256,65 +141,22 @@ fn new_battle(res: &Resources, seed: u32) -> Result<(BattleState, FieldView), St
     let (a, d) = (parse_army(a, &creatures)?, parse_army(d, &creatures)?);
 
     let ground_name = std::env::var("H4_GROUND").unwrap_or_else(|_| "grass".into());
-    let &(_, terrain, [r, g, b]) = GROUNDS
+    let terrain = GROUNDS
         .iter()
-        .find(|(name, ..)| name.eq_ignore_ascii_case(&ground_name))
+        .position(|name| name.eq_ignore_ascii_case(&ground_name))
         .ok_or(format!("H4_GROUND: unknown ground {ground_name:?}"))?;
 
-    let (models, weights) = placer_inputs(res)?;
-    let segments = |model: usize| scenery_segments(res, &object_name(&models[model]));
-    let footprint = |name: &str| {
-        let data = res.read(&format!("combat_actor.{name}.h4d")).map_err(|e| e.to_string())?;
-        CombatActorModel::read(&data).map(|m| m.footprint_size()).map_err(|e| format!("{name}: {e}"))
-    };
     let with_scenery = std::env::var("H4_OBSTACLES").map_or(true, |v| v != "0");
-    let files = BattleFiles {
-        scenery: with_scenery.then_some(SceneryFiles { models: &models, weights: &weights, segments: &segments }),
-        footprint: &footprint,
-    };
-    let (battle, scenery) = start(&map_army(1, 0, &a), &map_army(2, 1, &d), &creatures, terrain, seed, &files)?;
-
-    let mut pictures = HashMap::new();
-    for p in &scenery.placed {
-        if let std::collections::hash_map::Entry::Vacant(slot) = pictures.entry(p.model) {
-            slot.insert(load_scenery(res, &object_name(&models[p.model]), true)?);
-        }
-    }
-    Ok((battle, FieldView { ground: Color::from_rgba(r, g, b, 255), scenery, pictures }))
-}
-
-/// The living unit whose footprint covers a cell.
-fn unit_at(battle: &BattleState, cell: (i32, i32)) -> Option<UnitId> {
-    battle.units().iter().find_map(|u| {
-        let p = u.position?;
-        (u.alive() && CombatFootprint { size: p.size }.contains(cell.0 - p.at.0, cell.1 - p.at.1)).then_some(u.id)
+    files.with_files(res, |files| {
+        let files = BattleFiles { scenery: files.scenery.clone().filter(|_| with_scenery), footprint: files.footprint };
+        start(&map_army(1, 0, &a), &map_army(2, 1, &d), &creatures, terrain as u8, seed, &files)
     })
 }
 
-/// Carry out a click of the active unit on `cell`: shoot or attack an enemy there,
-/// otherwise walk. The turn ends when something happened.
+/// Carry out a click of the active unit on `cell`. The turn ends when something happened.
 fn click(battle: &mut BattleState, cell: (i32, i32)) -> Result<String, String> {
     let options = options(battle)?;
-    let active = battle.unit(options.unit).ok_or("no active unit")?;
-    let under = unit_at(battle, cell);
-    if under == Some(active.id) {
-        return Err("this is where the unit stands (W waits, D defends)".into());
-    }
-    let target = under.filter(|&t| battle.unit(t).is_some_and(|u| u.side != active.side));
-    let action = match target {
-        Some(target) if options.shots.iter().any(|s| s.target == target) => Action::Shoot { target },
-        Some(target) => {
-            // The cheapest place to strike from; the interface would follow the mouse.
-            let places = options.strikes.iter().filter(|s| s.target == target);
-            let place = places.min_by_key(|s| s.cost).ok_or("no place to strike from")?;
-            Action::Strike { target, stand_at: place.stand_at }
-        }
-        None => {
-            // The click is the center the unit should stand on: its corner is half a size back.
-            let half = i32::from(active.position.ok_or("not on the field")?.size) / 2;
-            Action::MoveTo { at: (cell.0 - half, cell.1 - half) }
-        }
-    };
+    let action = action_at(battle, &options, cell)?;
     perform(battle, &options, action).map(|report| describe(&report))
 }
 
@@ -331,25 +173,6 @@ fn ai_turn(battle: &mut BattleState) -> Result<String, String> {
     perform(battle, &options, decision.action).map(|report| describe(&report))
 }
 
-/// An action's result in words.
-fn describe(report: &ActionReport) -> String {
-    let strike = |s: &StrikeReport, verb: &str| {
-        format!("{:?}{verb}{} {} dmg, {} killed", s.by, if s.retaliation { " (answer)" } else { "" }, s.damage, s.losses.killed)
-    };
-    match report {
-        ActionReport::Waited => "waits".into(),
-        ActionReport::Defended => "defends".into(),
-        ActionReport::Moved(report) => format!("moved to {:?}, cost {}", report.to, report.cost),
-        ActionReport::Struck(AttackOrder::Approached(report)) => format!("approached to {:?}", report.to),
-        ActionReport::Struck(AttackOrder::Attacked { melee, .. }) => {
-            melee.strikes.iter().map(|s| strike(s, "")).collect::<Vec<_>>().join("; ")
-        }
-        ActionReport::Shot(report) => {
-            report.shots.iter().map(|s| strike(&s.strike, " shot")).collect::<Vec<_>>().join("; ")
-        }
-    }
-}
-
 /// `H4_AI`: which sides the computer plays.
 fn ai_sides() -> Result<Vec<Side>, String> {
     match std::env::var("H4_AI").as_deref() {
@@ -358,17 +181,6 @@ fn ai_sides() -> Result<Vec<Side>, String> {
         Ok("defender") => Ok(vec![Side::Defender]),
         Ok("both") => Ok(vec![Side::Attacker, Side::Defender]),
         Ok(other) => Err(format!("H4_AI: {other:?} is not attacker, defender, both or none")),
-    }
-}
-
-fn name(battle: &BattleState, id: UnitId) -> String {
-    let Some(unit) = battle.unit(id) else { return format!("unit {}", id.0) };
-    match &unit.kind {
-        UnitKind::Creature { stats, .. } => format!("{} ×{}", stats.keyword, unit.body.count),
-        UnitKind::Hero { hero, stats } => {
-            let class = BASE_CLASSES[hero.class].keyword;
-            format!("{class} level {} ({}/{} hp)", hero.level, unit.top_hit_points(), stats.hit_points)
-        }
     }
 }
 
@@ -383,13 +195,18 @@ async fn main() {
         Ok(res) => res,
         Err(e) => return log::error!("{e}"),
     };
-    let mut sprites = Sprites { res: &res, models: HashMap::new(), animations: HashMap::new() };
     let ai_sides = match ai_sides() {
         Ok(sides) => sides,
         Err(e) => return log::error!("{e}"),
     };
     let seed = std::env::var("H4_SEED").ok().and_then(|v| v.parse().ok()).unwrap_or(1);
-    let (mut battle, view) = match new_battle(&res, seed) {
+    let started = BattleData::load(&res).and_then(|files| {
+        let (battle, scenery) = new_battle(&res, &files, seed)?;
+        println!("{} obstacles, {} segments cleared away", scenery.placed.len(), scenery.removed.len());
+        let view = BattleView::new(&res, &files, &battle, scenery)?;
+        Ok((battle, view))
+    });
+    let (mut battle, mut view) = match started {
         Ok(b) => b,
         Err(e) => return log::error!("{e}"),
     };
@@ -402,11 +219,7 @@ async fn main() {
         })
         .filter(|&(x, y)| field.cell(x, y).is_some_and(|c| c.surface.flags & FLAG_ROUGH != 0))
         .count();
-    println!(
-        "{} obstacles, {} segments cleared away, {rough} cells of rough ground",
-        view.scenery.placed.len(),
-        view.scenery.removed.len()
-    );
+    println!("{rough} cells of rough ground");
     // Where everybody stands, for writing H4_ORDERS.
     for unit in battle.units() {
         if let Some(p) = unit.position {
@@ -432,8 +245,7 @@ async fn main() {
             grid = !grid;
         }
         clock += get_frame_time();
-        let scale = (screen_width() / 1180.).min((screen_height() - TOP) / 1024.).max(0.01);
-        let origin = vec2((screen_width() - 1180. * scale) / 2., TOP);
+        let layout = Layout::fit(vec2(screen_width(), screen_height()), TOP);
         let over = battle.result();
         // Make sure someone is acting.
         if over.is_none() && battle.turns().active.is_none() {
@@ -459,8 +271,7 @@ async fn main() {
         } else if is_key_pressed(KeyCode::D) {
             Some("d".into())
         } else if is_mouse_button_pressed(MouseButton::Left) && mouse_position().1 >= TOP {
-            let (mx, my) = mouse_position();
-            let (x, y) = to_cell((vec2(mx, my) - origin) / scale);
+            let (x, y) = layout.cell_at(Vec2::from(mouse_position()));
             Some(format!("{x},{y}"))
         } else {
             None
@@ -490,106 +301,8 @@ async fn main() {
         }
         seen_events = battle.events().len();
 
-        clear_background(view.ground);
-        // The field: the diamond of cells, lighter where the active unit could walk.
-        let field = battle.field();
-        for x in 0..field.row_count() as i32 {
-            let Some((start, end)) = field.row_bounds(x) else { continue };
-            for y in start..end {
-                let blocked = field.is_blocked(x, y, None);
-                // Without the grid, show only the blocked ground (the field's edges);
-                // cells under scenery are shown with the grid, the pictures cover them.
-                let under_scenery = field.cell(x, y).is_some_and(|c| !c.occupants.is_empty());
-                if !grid && (!blocked || under_scenery) {
-                    continue;
-                }
-                let c = origin + to_screen(x as f32 + 0.5, y as f32 + 0.5) * scale;
-                let color = if blocked { Color::new(0., 0., 0., 0.35) } else { Color::new(1., 1., 1., 0.12) };
-                let corners = [vec2(-16., 0.), vec2(0., -8.), vec2(16., 0.), vec2(0., 8.)].map(|v| c + v * scale);
-                if blocked {
-                    draw_triangle(corners[0], corners[1], corners[2], color);
-                    draw_triangle(corners[0], corners[2], corners[3], color);
-                } else {
-                    for i in 0..4 {
-                        let (a, b) = (corners[i], corners[(i + 1) % 4]);
-                        draw_line(a.x, a.y, b.x, b.y, 1., color);
-                    }
-                }
-            }
-        }
-        // Footprints on the ground, colored by side, under every picture.
-        let units: Vec<_> = battle.units().iter().filter(|u| u.alive() && u.position.is_some()).collect();
-        for unit in &units {
-            let p = unit.position.expect("filtered above");
-            let alpha = if Some(unit.id) == active { 0.55 } else { 0.25 };
-            let tint = match unit.side {
-                Side::Attacker => Color::new(0.9, 0.3, 0.2, alpha),
-                Side::Defender => Color::new(0.2, 0.4, 0.9, alpha),
-            };
-            for (dx, dy) in (CombatFootprint { size: p.size }).cells() {
-                let c = origin + to_screen((p.at.0 + dx) as f32 + 0.5, (p.at.1 + dy) as f32 + 0.5) * scale;
-                let corners = [vec2(-16., 0.), vec2(0., -8.), vec2(16., 0.), vec2(0., 8.)].map(|v| c + v * scale);
-                draw_triangle(corners[0], corners[1], corners[2], tint);
-                draw_triangle(corners[0], corners[2], corners[3], tint);
-            }
-        }
-        // Units and scenery pieces far to near, by the screen y of their near corner
-        // (our own order, the game's depth sort isn't recovered).
-        enum Picture<'p> {
-            Unit(&'p BattleUnit),
-            Part(&'p scenery_view::SceneryPart, Vec2),
-        }
-        let mut pictures: Vec<(f32, Picture)> = Vec::new();
-        for &unit in &units {
-            let p = unit.position.expect("filtered above");
-            let size = i32::from(p.size);
-            pictures.push((to_screen((p.at.0 + size) as f32, (p.at.1 + size) as f32).y, Picture::Unit(unit)));
-        }
-        for (k, placed) in view.scenery.placed.iter().enumerate() {
-            let Some(model) = view.pictures.get(&placed.model) else { continue };
-            let at = scenery_view::cell_corner(placed.at.0, placed.at.1);
-            for part in &model.parts {
-                // Segments cleared away for a passage are gone from the field.
-                let id = view.scenery.segments[k].get(part.segment);
-                if id.is_some_and(|&id| view.scenery.is_removed(id)) {
-                    continue;
-                }
-                pictures.push((at.y + part.depth, Picture::Part(part, at)));
-            }
-        }
-        pictures.sort_by(|a, b| a.0.total_cmp(&b.0));
-        for (_, picture) in &pictures {
-            match picture {
-                Picture::Part(part, at) => draw_part(part, *at, origin, scale, clock),
-                Picture::Unit(unit) => {
-                    let (Ok(model), Some(p)) = (unit.model_name(), unit.position) else { continue };
-                    let half = f32::from(p.size) / 2.;
-                    let feet = to_screen(p.at.0 as f32 + half, p.at.1 as f32 + half);
-                    if let Some(anim) = sprites.animation(&model, &["wait", "fidget", "melee"], usize::from(unit.facing)) {
-                        let frame = (clock * anim.fps) as usize % anim.frames.len();
-                        let top_left = feet + anim.offset + vec2(anim.area.left as f32, anim.area.top as f32);
-                        let at = origin + top_left * scale;
-                        draw_texture_ex(&anim.frames[frame], at.x, at.y, WHITE, DrawTextureParams {
-                            dest_size: Some(vec2(anim.area.width() as f32, anim.area.height() as f32) * scale),
-                            ..Default::default()
-                        });
-                    }
-                }
-            }
-        }
-        // Stack sizes on top, so trees don't hide them.
-        for unit in &units {
-            let Some(p) = unit.position else { continue };
-            // How many creatures, or how many hit points the hero has left.
-            let count = match unit.kind {
-                UnitKind::Creature { .. } => unit.body.count,
-                UnitKind::Hero { .. } => unit.top_hit_points(),
-            };
-            let half = f32::from(p.size) / 2.;
-            let center = origin + to_screen(p.at.0 as f32 + half, p.at.1 as f32 + half) * scale;
-            draw_rectangle(center.x - 14., center.y + 4., 28., 16., Color::new(0., 0., 0., 0.7));
-            draw_text(count.to_string(), center.x - 11., center.y + 17., 18., WHITE);
-        }
+        // the turn may have ended above, but the picture still shows who just acted
+        view.draw(&res, &battle, &layout, &Marks { active, grid, ..Default::default() }, clock);
         // Text.
         let headline = match (&over, active) {
             (Some(result), _) => match result.winner {
