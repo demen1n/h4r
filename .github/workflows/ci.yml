@@ -1,7 +1,10 @@
 name: CI
 
 on:
+  # Branches are checked through their pull request; without this filter every commit
+  # there would run everything twice.
   push:
+    branches: [main]
   pull_request:
   workflow_dispatch:
 
