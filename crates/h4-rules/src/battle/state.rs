@@ -4,7 +4,9 @@
 //! the field and effective combat stats; `deploy_initial` supplies recovered
 //! deployment (#57), `begin_initiative_round` schedules turns/wait/defense (#60),
 //! `add_damage`/`apply_damage` turn damage into losses (#68).
-//! The old `battle::fight` remains the map's stand-in until #75. Heroes retain their identity, with combat stats left for #71.
+//! The old `battle::fight` remains the map's stand-in until #75. A hero fights as a stack of one: the exe
+//! has a single class for both, and so do we ([`Body`]); only the source of the numbers
+//! differs ([`UnitKind`]).
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -21,10 +23,11 @@ use super::wounds;
 use super::Side;
 use crate::battlefield::{BattlefieldGrid, CellOccupant, CombatFootprint, PlacedObstacle};
 use crate::creatures::CreatureStats;
+use crate::hero_stats::{hero_stats, ArtifactBonuses, HeroStats};
 use crate::random::{CombatDice, CombatRandom};
 
 /// Version of our JSON fixture, not the original game's saved-battle format.
-pub const SNAPSHOT_VERSION: u32 = 7;
+pub const SNAPSHOT_VERSION: u32 = 8;
 
 /// Stable within one battle. Also the occupant ID in the collision grid and the
 /// ID passed to combat dice. IDs are never vector indices or adventure army IDs.
@@ -47,31 +50,51 @@ pub struct UnitPosition {
     pub size: u8,
 }
 
+/// Who a unit is and the numbers it came with. What battle does to it is in [`Body`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum UnitKind {
     Creature {
         creature: usize,
         /// Copy table values so a fixture is independent of installed resources.
         stats: CreatureStats,
-        initial_count: i32,
-        count: i32,
-        /// Damage the top creature has taken; the others are unhurt. This is
-        /// how the exe keeps it (there is no "top creature hit points" field).
-        wounds: i32,
-        /// Damage accepted by `add_damage` and not yet turned into wounds.
-        pending_damage: i32,
-        /// Whether the pending damage kills for good (the flag of the latest
-        /// `add_damage`). Who sets it in the game is not recovered yet.
-        pending_permanent: bool,
-        /// Creatures that died from damage flagged as permanent.
-        permanent_deaths: i32,
-        shots: i32,
-        /// "Already retaliated" and when it is forgotten (`battle::melee`).
-        retaliation: RetaliationFlag,
     },
-    /// No invented HP or combat stats. Heroes are participants, including in
-    /// hero-only armies; their actual fighting rules belong to #71.
-    Hero(Hero),
+    Hero { hero: Hero, stats: HeroStats },
+}
+
+/// What changes in battle, the same for a stack of creatures and for a hero, who is a
+/// stack of one.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Body {
+    pub initial_count: i32,
+    pub count: i32,
+    /// Damage the top creature has taken; the others are unhurt. This is
+    /// how the exe keeps it (there is no "top creature hit points" field).
+    pub wounds: i32,
+    /// Damage accepted by `add_damage` and not yet turned into wounds.
+    pub pending_damage: i32,
+    /// Whether the pending damage kills for good (the flag of the latest
+    /// `add_damage`). Who sets it in the game is not recovered yet.
+    pub pending_permanent: bool,
+    /// Creatures that died from damage flagged as permanent.
+    pub permanent_deaths: i32,
+    pub shots: i32,
+    /// "Already retaliated" and when it is forgotten (`battle::melee`).
+    pub retaliation: RetaliationFlag,
+}
+
+impl Body {
+    fn new(count: i32, shots: i32) -> Body {
+        Body {
+            initial_count: count,
+            count,
+            wounds: 0,
+            pending_damage: 0,
+            pending_permanent: false,
+            permanent_deaths: 0,
+            shots,
+            retaliation: RetaliationFlag::default(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -80,6 +103,7 @@ pub struct BattleUnit {
     pub side: Side,
     pub slot: usize,
     pub kind: UnitKind,
+    pub body: Body,
     /// None until deployment. It is never silently replaced by a guessed cell.
     pub position: Option<UnitPosition>,
     /// Where it faces: a direction index of [`crate::battle::path::DIRECTIONS`] (the
@@ -89,33 +113,62 @@ pub struct BattleUnit {
 
 impl BattleUnit {
     pub fn alive(&self) -> bool {
+        self.body.count > 0
+    }
+
+    /// Hit points of one creature of the stack, or of the hero, when unhurt.
+    pub fn hit_points(&self) -> i32 {
         match &self.kind {
-            UnitKind::Creature { count, .. } => *count > 0,
-            UnitKind::Hero(_) => true,
+            UnitKind::Creature { stats, .. } => stats.hit_points,
+            UnitKind::Hero { stats, .. } => stats.hit_points,
+        }
+    }
+
+    pub fn speed(&self) -> i32 {
+        match &self.kind {
+            UnitKind::Creature { stats, .. } => stats.speed,
+            UnitKind::Hero { stats, .. } => stats.speed,
+        }
+    }
+
+    /// Shots at the start of the battle; `body.shots` is what is left.
+    pub fn full_shots(&self) -> i32 {
+        match &self.kind {
+            UnitKind::Creature { stats, .. } => stats.shots,
+            UnitKind::Hero { stats, .. } => stats.shots,
+        }
+    }
+
+    /// Index into [`crate::creatures::TOWN_TYPES`].
+    pub fn alignment(&self) -> usize {
+        match &self.kind {
+            UnitKind::Creature { stats, .. } => stats.alignment,
+            UnitKind::Hero { stats, .. } => stats.alignment,
+        }
+    }
+
+    /// Its own abilities, before spells: the creature's list in the exe, or what the
+    /// hero's skills give.
+    pub fn abilities(&self) -> &[u8] {
+        match &self.kind {
+            UnitKind::Creature { creature, .. } => crate::abilities::of_creature(*creature),
+            UnitKind::Hero { stats, .. } => &stats.abilities,
         }
     }
 
     /// Hit points the whole stack has left, pending damage not counted.
-    /// `None` for heroes: their combat hit points are not recovered yet (#71).
+    /// `None` only if the numbers don't fit together (see `wounds::total_hits`).
     pub fn total_hits(&self) -> Option<i32> {
-        match &self.kind {
-            UnitKind::Creature {
-                stats,
-                count,
-                wounds,
-                ..
-            } => wounds::total_hits(*count, *wounds, stats.hit_points).ok(),
-            UnitKind::Hero(_) => None,
-        }
+        wounds::total_hits(self.body.count, self.body.wounds, self.hit_points()).ok()
     }
 
     /// Hit points of the top creature: what the player sees as its health.
-    /// 0 for a dead stack, `None` for heroes.
-    pub fn top_hit_points(&self) -> Option<i32> {
-        match &self.kind {
-            UnitKind::Creature { count: 0, .. } => Some(0),
-            UnitKind::Creature { stats, wounds, .. } => Some(stats.hit_points - wounds),
-            UnitKind::Hero(_) => None,
+    /// 0 for a dead stack.
+    pub fn top_hit_points(&self) -> i32 {
+        if self.alive() {
+            self.hit_points() - self.body.wounds
+        } else {
+            0
         }
     }
 }
@@ -259,7 +312,7 @@ pub struct MoraleSources<'a> {
     /// and the like) and whether it is under the "morale" spell on the map.
     pub member_bonus: i32,
     pub member_morale_effect: bool,
-    /// The strongest aura on the unit in this battle (`+0xaec`; heroes' skills, #71).
+    /// The strongest aura on the unit in this battle (`+0xaec`; heroes' skills, #212).
     pub influence: i32,
     /// Abilities of a unit (`undead` counts for the whole army, `undead` and
     /// `mechanical` zero the unit's own morale), ids of [`crate::damage::ability`].
@@ -384,7 +437,7 @@ impl BattleState {
                 }
                 let id = UnitId(next_id);
                 used.insert(next_id);
-                let kind = match member {
+                let (kind, body) = match member {
                     Slot::Creatures(stack) => {
                         let stats = creatures
                             .get(stack.creature)
@@ -392,20 +445,15 @@ impl BattleState {
                                 format!("missing creature stats for {}", stack.creature)
                             })?
                             .clone();
-                        UnitKind::Creature {
-                            creature: stack.creature,
-                            wounds: 0,
-                            pending_damage: 0,
-                            pending_permanent: false,
-                            permanent_deaths: 0,
-                            retaliation: RetaliationFlag::default(),
-                            shots: stats.shots,
-                            stats,
-                            initial_count: stack.count,
-                            count: stack.count,
-                        }
+                        let body = Body::new(stack.count, stats.shots);
+                        (UnitKind::Creature { creature: stack.creature, stats }, body)
                     }
-                    Slot::Hero(hero) => UnitKind::Hero(hero.clone()),
+                    Slot::Hero(hero) => {
+                        // Heroes carry no artifacts in our state yet (#106).
+                        let stats = hero_stats(hero, &ArtifactBonuses::default())?;
+                        let body = Body::new(1, stats.shots);
+                        (UnitKind::Hero { hero: hero.clone(), stats }, body)
+                    }
                 };
                 army.slots[slot] = Some(id);
                 units.push(BattleUnit {
@@ -413,6 +461,7 @@ impl BattleState {
                     side,
                     slot,
                     kind,
+                    body,
                     position: None,
                     // The creature's constructor (`1eb050` → `1d5320`): the attackers
                     // face direction 0, (-1, 0), the defenders 4, (1, 0) — toward
@@ -589,24 +638,20 @@ impl BattleState {
         use super::move_points::{creature_base, movement_points, HERO_BASE};
         let base = match &self.unit(id).ok_or("no such unit")?.kind {
             UnitKind::Creature { stats, .. } => creature_base(stats.movement),
-            UnitKind::Hero(_) => HERO_BASE,
+            UnitKind::Hero { .. } => HERO_BASE,
         };
         Ok(movement_points(base, modifiers))
     }
 
-    /// A side's strength for the morale (`1f5350` summed over its creatures): hit
-    /// points, number and wounds from the state, effects from the caller. Heroes add
-    /// nothing yet: their combat hit points are not recovered (#71).
+    /// A side's strength for the morale (`1f5350` summed over its units, heroes
+    /// too): hit points, number and wounds from the state, effects from the caller.
     pub fn side_strength(&self, side: Side, effects: impl Fn(UnitId) -> super::morale::StrengthEffects) -> i32 {
         self.data
             .units
             .iter()
             .filter(|u| u.side == side)
-            .fold(0i32, |sum, u| match &u.kind {
-                UnitKind::Creature { stats, count, wounds, .. } => {
-                    sum.wrapping_add(super::morale::strength(*count, stats.hit_points, *wounds, &effects(u.id)))
-                }
-                UnitKind::Hero(_) => sum,
+            .fold(0i32, |sum, u| {
+                sum.wrapping_add(super::morale::strength(u.body.count, u.hit_points(), u.body.wounds, &effects(u.id)))
             })
     }
 
@@ -639,33 +684,21 @@ impl BattleState {
     pub fn army_morale(&self, id: UnitId, has_ability: &dyn Fn(UnitId, u8) -> bool) -> Result<i32, String> {
         use super::morale::{army_morale, ArmyMember};
         let unit = self.unit(id).ok_or("no such unit")?;
-        let member = |u: &BattleUnit| -> Result<ArmyMember, String> {
-            Ok(match &u.kind {
-                UnitKind::Creature { stats, initial_count, .. } => ArmyMember {
-                    alignment: stats.alignment,
-                    // The army as it came: a stack that died in battle still counts.
-                    count: *initial_count,
-                    undead: has_ability(u.id, crate::damage::ability::UNDEAD),
-                },
-                UnitKind::Hero(hero) => ArmyMember {
-                    alignment: crate::heroes::BASE_CLASSES
-                        .get(hero.class)
-                        .ok_or_else(|| format!("unknown hero class {}", hero.class))?
-                        .alignment,
-                    count: 1,
-                    undead: false,
-                },
-            })
-        };
-        let own = member(unit)?.alignment;
-        let members = self
+        let members: Vec<ArmyMember> = self
             .data
             .units
             .iter()
             .filter(|u| u.side == unit.side)
-            .map(member)
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok(army_morale(own, &members))
+            .map(|u| ArmyMember {
+                alignment: u.alignment(),
+                // The army as it came: a stack that died in battle still counts.
+                count: u.body.initial_count,
+                // The exe doesn't count a hero as undead for this, whatever it wears.
+                undead: matches!(u.kind, UnitKind::Creature { .. })
+                    && has_ability(u.id, crate::damage::ability::UNDEAD),
+            })
+            .collect();
+        Ok(army_morale(unit.alignment(), &members))
     }
 
     /// A unit's effective morale (`1efbd0`) for [`super::initiative::InitiativeStats`]:
@@ -947,13 +980,9 @@ impl BattleState {
             .map(|e| e.priority())
     }
 
-    /// The "already retaliated" flag of a creature stack; `None` for heroes
-    /// and unknown units.
+    /// The "already retaliated" flag; `None` for unknown units.
     pub fn retaliation_flag(&self, id: UnitId) -> Option<RetaliationFlag> {
-        match &self.unit(id)?.kind {
-            UnitKind::Creature { retaliation, .. } => Some(*retaliation),
-            UnitKind::Hero(_) => None,
-        }
+        Some(self.unit(id)?.body.retaliation)
     }
 
     /// Set or clear the flag (`1f6b20`). The time stamp is the priority of the
@@ -966,19 +995,14 @@ impl BattleState {
             .iter_mut()
             .find(|u| u.id == id)
             .ok_or("unknown battle unit")?;
-        let UnitKind::Creature { retaliation, .. } = &mut unit.kind else {
-            return Err("heroes have no retaliation flag (#71)".into());
-        };
-        retaliation.set(value, priority);
+        unit.body.retaliation.set(value, priority);
         Ok(())
     }
 
     /// Round reset for every stack's flag (`1ecfb0`).
     fn new_round_for_retaliation(&mut self) {
         for unit in &mut self.data.units {
-            if let UnitKind::Creature { retaliation, .. } = &mut unit.kind {
-                retaliation.new_round();
-            }
+            unit.body.retaliation.new_round();
         }
     }
 
@@ -986,9 +1010,7 @@ impl BattleState {
     /// enough are forgotten (`1f6b60`).
     fn retaliation_turn_started(&mut self, priority: i32) {
         for unit in &mut self.data.units {
-            if let UnitKind::Creature { retaliation, .. } = &mut unit.kind {
-                retaliation.turn_started(priority);
-            }
+            unit.body.retaliation.turn_started(priority);
         }
     }
 
@@ -1024,22 +1046,19 @@ impl BattleState {
             .iter_mut()
             .find(|u| u.id == target)
             .ok_or("unknown battle unit")?;
-        let UnitKind::Creature {
-            stats,
+        let hit_points = unit.hit_points();
+        let Body {
             count,
             wounds,
             pending_damage,
             pending_permanent,
             ..
-        } = &mut unit.kind
-        else {
-            return Err("damage to heroes needs their combat stats (#71)".into());
-        };
+        } = &mut unit.body;
         // The exe ignores a hit below 1 before it touches anything.
         if damage < 1 {
             return Ok(0);
         }
-        let total = wounds::total_hits(*count, *wounds, stats.hit_points)?;
+        let total = wounds::total_hits(*count, *wounds, hit_points)?;
         let accepted = wounds::accept_damage(damage, *pending_damage, total)?;
         *pending_damage += accepted;
         *pending_permanent = permanent;
@@ -1090,13 +1109,10 @@ impl BattleState {
             .iter_mut()
             .find(|u| u.id == id)
             .ok_or("unknown battle unit")?;
-        let UnitKind::Creature { shots, .. } = &mut unit.kind else {
-            return Err("heroes have no shots (#71)".into());
-        };
-        if *shots <= 0 {
+        if unit.body.shots <= 0 {
             return Err("the stack has no shots left".into());
         }
-        *shots -= 1;
+        unit.body.shots -= 1;
         Ok(())
     }
 
@@ -1111,18 +1127,15 @@ impl BattleState {
             .iter_mut()
             .find(|u| u.id == target)
             .ok_or("unknown battle unit")?;
-        let UnitKind::Creature {
-            stats,
+        let hit_points = unit.hit_points();
+        let Body {
             count,
             wounds,
             pending_damage,
             pending_permanent,
             permanent_deaths,
             ..
-        } = &mut unit.kind
-        else {
-            return Err("damage to heroes needs their combat stats (#71)".into());
-        };
+        } = &mut unit.body;
         let damage = *pending_damage;
         if damage == 0 {
             return Ok(Losses {
@@ -1132,7 +1145,7 @@ impl BattleState {
                 died: false,
             });
         }
-        let resolved = wounds::resolve_damage(*count, *wounds, damage, stats.hit_points)?;
+        let resolved = wounds::resolve_damage(*count, *wounds, damage, hit_points)?;
         *count = resolved.count;
         *wounds = resolved.wounds;
         if *pending_permanent {
@@ -1177,22 +1190,19 @@ impl BattleState {
             .iter_mut()
             .find(|u| u.id == target)
             .ok_or("unknown battle unit")?;
-        let UnitKind::Creature {
-            stats,
+        let hit_points = unit.hit_points();
+        let Body {
             count,
             wounds,
             pending_damage,
             ..
-        } = &mut unit.kind
-        else {
-            return Err("killing heroes needs their combat rules (#71)".into());
-        };
+        } = &mut unit.body;
         let before = *count;
         let resolved = wounds::kill(*count, *wounds, number);
         *count = resolved.count;
         *wounds = resolved.wounds;
         // Our own bookkeeping, not the exe's: keep "pending <= hit points left".
-        let total = wounds::total_hits(*count, *wounds, stats.hit_points)?;
+        let total = wounds::total_hits(*count, *wounds, hit_points)?;
         *pending_damage = (*pending_damage).min(total);
         self.data.events.push(CombatEvent::Killed {
             unit: target,
@@ -1290,37 +1300,24 @@ impl BattleState {
             {
                 return Err("two battle units share an army slot".into());
             }
-            if let UnitKind::Creature {
-                stats,
-                initial_count,
-                count,
-                wounds,
-                pending_damage,
-                permanent_deaths,
-                shots,
-                ..
-            } = &unit.kind
+            let Body { initial_count, count, wounds, pending_damage, permanent_deaths, shots, .. } = unit.body;
+            let (hit_points, full_shots) = (unit.hit_points(), unit.full_shots());
+            if initial_count <= 0
+                || (matches!(unit.kind, UnitKind::Hero { .. }) && initial_count != 1)
+                || !(0..=initial_count).contains(&count)
+                || hit_points <= 0
+                || !(0..=full_shots).contains(&shots)
+                || wounds < 0
+                || (count == 0 && wounds != 0)
+                || (count > 0 && wounds >= hit_points)
+                || permanent_deaths < 0
+                || permanent_deaths > initial_count - count
             {
-                if *initial_count <= 0
-                    || *count < 0
-                    || count > initial_count
-                    || stats.hit_points <= 0
-                    || stats.shots < 0
-                    || *shots < 0
-                    || *shots > stats.shots
-                    || *wounds < 0
-                    || (*count == 0 && *wounds != 0)
-                    || (*count > 0 && *wounds >= stats.hit_points)
-                    || *permanent_deaths < 0
-                    || *permanent_deaths > initial_count - count
-                {
-                    return Err("invalid creature count, wounds or shots".into());
-                }
-                // `add_damage` never lets pending damage exceed what is left.
-                let total = wounds::total_hits(*count, *wounds, stats.hit_points)?;
-                if *pending_damage < 0 || *pending_damage > total {
-                    return Err("invalid pending damage".into());
-                }
+                return Err("invalid count, wounds or shots of a battle unit".into());
+            }
+            // `add_damage` never lets pending damage exceed what is left.
+            if !(0..=wounds::total_hits(count, wounds, hit_points)?).contains(&pending_damage) {
+                return Err("invalid pending damage".into());
             }
         }
         if data.armies[0].slots != slots[0] || data.armies[1].slots != slots[1] {

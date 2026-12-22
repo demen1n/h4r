@@ -499,6 +499,16 @@ obstacle type read by the real `477790`. Boundaries: `t_battlefield_cell::get_ob
 `t_castle_gate::is_open` and whether the field has a gate object.
 
 ```sh
+.venv/bin/python tools/testbench/hero_stats.py --exe bin/heroes4.exe \
+  --out crates/h4-rules/tests/hero_stats_vectors.tsv
+```
+
+`hero_stats.py`: 600 heroes asked for their battle numbers through their real vftables: hit
+points, damage, speed, shots, spell points, attack, defense and defense reduction (melee and
+ranged, compared as float bits) and all 86 abilities. Boundaries: the sums over artifacts and
+"an artifact gives this ability" are the fixture's numbers, no spell is on the hero.
+
+```sh
 .venv/bin/python tools/testbench/creature_abilities.py --exe bin/heroes4.exe \
   --out crates/h4-rules/tests/creature_abilities.tsv
 ```

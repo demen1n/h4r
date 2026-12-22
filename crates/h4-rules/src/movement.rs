@@ -418,7 +418,7 @@ mod tests {
     }
 
     fn hero() -> Slot {
-        Slot::Hero(Hero { portrait: -1, name: String::new(), class: 0, male: true, level: 1, experience: 0 })
+        Slot::Hero(Hero::new(0, true))
     }
 
     const SWAMP: u8 = 3;

@@ -379,14 +379,7 @@ mod tests {
         // 0: a sturdy fighter, 1: a weak one worth 7 experience each
         let stats = vec![creature(30, 5, 8, 12, 12, 6, 0, 40), creature(5, 1, 2, 3, 3, 4, 0, 7)];
         let mut heroes = Army::of(&[Stack { creature: 0, count: 20 }]);
-        heroes.slots[6] = Some(Slot::Hero(Hero {
-            portrait: -1,
-            name: String::new(),
-            class: 0,
-            male: true,
-            level: 1,
-            experience: 0,
-        }));
+        heroes.slots[6] = Some(Slot::Hero(Hero::new(0, true)));
         let monsters = Army::of(&[Stack { creature: 1, count: 30 }]);
         let mut dice = CombatRandom::new(1234, DICE_ID_MODULUS);
         let out = fight(&heroes, &monsters, &stats, &mut dice);
@@ -426,7 +419,7 @@ mod tests {
         let stats = vec![creature(30, 5, 8, 12, 12, 6, 0, 40), creature(5, 1, 2, 3, 3, 4, 0, 7)];
         let mut g = GameState::new(AdventureMap::new(12, 1), Vec::new());
         let mut army = Army::of(&[Stack { creature: 0, count: 20 }]);
-        army.slots[6] = Some(Slot::Hero(Hero { portrait: -1, name: String::new(), class: 0, male: true, level: 1, experience: 0 }));
+        army.slots[6] = Some(Slot::Hero(Hero::new(0, true)));
         let hero = g.add_army(Some(0), Pos { level: 0, row: 2, col: 2 }, army);
         let lair = Pos { level: 0, row: 2, col: 7 };
         let monsters = g.add_army(None, lair, Army::of(&[Stack { creature: 1, count: 30 }]));
@@ -450,14 +443,7 @@ mod tests {
     fn an_army_without_creatures_loses() {
         let stats = vec![creature(10, 1, 2, 5, 5, 5, 0, 5)];
         let mut lonely = Army::default();
-        lonely.slots[0] = Some(Slot::Hero(Hero {
-            portrait: -1,
-            name: String::new(),
-            class: 0,
-            male: false,
-            level: 1,
-            experience: 0,
-        }));
+        lonely.slots[0] = Some(Slot::Hero(Hero::new(0, false)));
         let monsters = Army::of(&[Stack { creature: 0, count: 3 }]);
         let out = fight(&lonely, &monsters, &stats, &mut CombatRandom::new(1, DICE_ID_MODULUS));
         assert_eq!(out.winner, Side::Defender);

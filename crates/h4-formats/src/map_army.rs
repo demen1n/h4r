@@ -79,6 +79,9 @@ fn read_artifact_list(r: &mut Reader) -> Result<Vec<u16>> {
     (0..n).map(|_| read_artifact(r)).collect()
 }
 
+/// How many skills the game has, primary and secondary together.
+pub const SKILL_COUNT: usize = 36;
+
 /// A hero placed on the map or inside an army.
 #[derive(Debug, Clone)]
 pub struct Hero {
@@ -89,9 +92,21 @@ pub struct Hero {
     /// Meanings from the exe's class table and hero model code, see `h4_rules::heroes`.
     pub class: i8,
     pub gender: i8,
+    /// Level; 0 = the least level that explains the skills (rva `331560`).
+    pub level: i8,
+    /// Permanent bonuses the hero comes with, added to `t_hero +0x18, +0x20, +0x28, +0x2c`:
+    /// attack, defense, speed and spell points.
+    pub attack_bonus: u16,
+    pub defense_bonus: u16,
+    pub speed_bonus: u8,
+    pub spell_points_bonus: u8,
     /// Custom name and biography (empty = the default for the portrait).
     pub name: String,
     pub biography: String,
+    /// Mastery of each skill in the order of the game's skill enum
+    /// (`h4_rules::hero_stats::SKILLS`): -1 none, 0 basic .. 4 grandmaster. `None` if the
+    /// map stores no skills; the game then gives the starting skills of the class.
+    pub skills: Option<[i8; SKILL_COUNT]>,
     /// Artifacts in the 14 equipment slots.
     pub equipped: Vec<Option<u16>>,
     pub backpack: Vec<u16>,
@@ -108,24 +123,29 @@ pub(crate) fn read_hero(r: &mut Reader) -> Result<Hero> {
     let portrait = r.u16()? as i16;
     let class = r.u8()? as i8;
     let gender = r.u8()? as i8;
-    // Level and experience-like fields: one u8, two values (u16 before version 10,
-    // u8 since), then two more u8. Their meaning isn't needed to read on.
-    r.u8()?;
-    if version < 10 {
-        r.u16()?;
-        r.u16()?;
+    let level = r.u8()? as i8;
+    let (attack_bonus, defense_bonus) = if version < 10 {
+        (r.u16()?, r.u16()?)
     } else {
-        r.u8()?;
-        r.u8()?;
-    }
-    r.u8()?;
-    r.u8()?;
+        (u16::from(r.u8()?), u16::from(r.u8()?))
+    };
+    let speed_bonus = r.u8()?;
+    let spell_points_bonus = r.u8()?;
     let name = text(r)?;
     let biography = text(r)?;
-    // optional skill masteries: 36 bytes, -1 = none, 0..4
-    if r.u8()? != 0 {
-        r.take(36)?;
-    }
+    let skills = if r.u8()? != 0 {
+        let mut skills = [-1i8; SKILL_COUNT];
+        for (skill, &byte) in skills.iter_mut().zip(r.take(SKILL_COUNT)?) {
+            *skill = byte as i8;
+            // the game refuses the map too
+            if !(-1..=4).contains(skill) {
+                return bad(format!("hero: skill mastery {skill} at {at:#x}"));
+            }
+        }
+        Some(skills)
+    } else {
+        None
+    };
     read_spell_set(r)?;
     // rva 72f8d0: 14 equipment slots, each a presence byte and an artifact
     let mut equipped = Vec::with_capacity(14);
@@ -137,7 +157,22 @@ pub(crate) fn read_hero(r: &mut Reader) -> Result<Hero> {
     if version >= 9 {
         r.u8()?;
     }
-    Ok(Hero { portrait, class, gender, name, biography, equipped, backpack, events })
+    Ok(Hero {
+        portrait,
+        class,
+        gender,
+        level,
+        attack_bonus,
+        defense_bonus,
+        speed_bonus,
+        spell_points_bonus,
+        name,
+        biography,
+        skills,
+        equipped,
+        backpack,
+        events,
+    })
 }
 
 /// A set of spells (rva `865e40` -> `865bf0`): u8 version, then a bit set.

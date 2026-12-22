@@ -4,10 +4,12 @@
 //! [`crate::placement`]; here both are put together into a [`GameState`]: the ground with
 //! what blocks it, the objects, the armies and the players.
 
+use std::collections::BTreeMap;
+
 use h4_formats::map::MapFile;
 use h4_formats::map_army::{self, Stack as MapStack};
 use h4_formats::map_body::ObjectKind;
-use h4_state::army::{Army, Hero, Slot, Stack, SLOTS};
+use h4_state::army::{Army, Hero, HeroBonuses, Slot, Stack, SLOTS};
 use h4_state::map::{AdventureMap, MapObject, Tile};
 use h4_state::{Color, GameState, Player, Pos};
 
@@ -168,13 +170,37 @@ fn army_of(stored: &map_army::Army, placement: Option<&Placement>) -> Army {
                     name: h.name.clone(),
                     class,
                     male,
-                    level: 1,
+                    // The game works out a level left at 0 from the skills, and gives a
+                    // hero the skills of the levels it was made with (`331560`); both
+                    // need the level-up rules (#105).
+                    level: u32::try_from(h.level).unwrap_or(0).max(1),
                     experience: 0,
+                    skills: hero_skills(h.skills.as_ref(), class),
+                    bonuses: HeroBonuses {
+                        attack: i32::from(h.attack_bonus),
+                        defense: i32::from(h.defense_bonus),
+                        speed: i32::from(h.speed_bonus),
+                        spell_points: i32::from(h.spell_points_bonus),
+                    },
                 }))
             }
         };
     }
     army
+}
+
+/// The skills a map gives a hero, or its class's starting ones if the hero has none.
+fn hero_skills(stored: Option<&[i8; map_army::SKILL_COUNT]>, class: usize) -> BTreeMap<u8, u8> {
+    let known: BTreeMap<u8, u8> = (0u8..)
+        .zip(stored.into_iter().flatten())
+        // -1: the hero doesn't have the skill
+        .filter_map(|(skill, &mastery)| Some((skill, u8::try_from(mastery).ok()?)))
+        .collect();
+    if known.is_empty() {
+        crate::hero_stats::starting_skills(class)
+    } else {
+        known
+    }
 }
 
 #[cfg(test)]
@@ -198,8 +224,14 @@ mod tests {
                 portrait: -1,
                 class,
                 gender,
+                level: 3,
+                attack_bonus: 2,
+                defense_bonus: 0,
+                speed_bonus: 0,
+                spell_points_bonus: 0,
                 name: String::new(),
                 biography: String::new(),
+                skills: None,
                 equipped: Vec::new(),
                 backpack: Vec::new(),
                 events: Default::default(),
@@ -220,6 +252,10 @@ mod tests {
         let army = army_of(&stored, Some(&placement));
         let heroes: Vec<(usize, bool)> = army.heroes().map(|h| (h.class, h.male)).collect();
         assert_eq!(heroes, [(3, false), (9, true)]);
+        let mage = army.heroes().next().unwrap();
+        assert_eq!((mage.level, mage.bonuses.attack), (3, 2));
+        // no skills in the map: a mage starts with order magic and enchantment
+        assert_eq!(mage.skills, BTreeMap::from([(5, 0), (24, 0)]));
         let stacks: Vec<(usize, i32)> = army.stacks().map(|s| (s.creature, s.count)).collect();
         assert_eq!(stacks, [(5, 40), (7, 12)]);
         assert!(army.slots[2].is_none());

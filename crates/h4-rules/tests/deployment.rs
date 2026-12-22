@@ -10,14 +10,7 @@ fn army(id: u32, sizes: &[u8]) -> MapArmy {
     let mut army = Army::default();
     for (slot, &size) in sizes.iter().enumerate() {
         if size != 0 {
-            army.slots[slot] = Some(Slot::Hero(Hero {
-                portrait: -1,
-                name: format!("Hero {slot}"),
-                class: 0,
-                male: true,
-                level: 1,
-                experience: 0,
-            }));
+            army.slots[slot] = Some(Slot::Hero(Hero { name: format!("Hero {slot}"), ..Hero::new(0, true) }));
         }
     }
     MapArmy {
