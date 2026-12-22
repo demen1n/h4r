@@ -530,3 +530,12 @@ necromancy (`3fbae0`) and 200 of the resurrection skill (`3fb9e0`). Boundaries: 
 bonuses to skills are 0, the town and grail bonuses, creature experience, the choice of the
 best hero and the final "add creatures to an army" are the fixture's; no player is given, so
 the player's level limit isn't covered.
+
+```sh
+.venv/bin/python tools/testbench/defense_stance.py --exe bin/heroes4.exe \
+  --out crates/h4-rules/tests/defense_stance_vectors.tsv
+```
+
+`defense_stance.py`: the defense getter of a combat creature (`1f1a80`) executed whole, 400
+cases compared as float bits: defense against melee and shots, the defensive stance and
+effect 0x1f. The getter's other modifiers are absent from the fixture.

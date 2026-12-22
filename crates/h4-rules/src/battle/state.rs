@@ -931,8 +931,9 @@ impl BattleState {
         })
     }
 
-    /// Apply only the native defensive-stance component. The complete damage
-    /// command and other spell/artifact modifiers are separate rules (#68).
+    /// The unit's defense with the defensive stance, if it is in one (`1f1a80`). The
+    /// getter's other modifiers, from spells and abilities, are not here. Attacks use this
+    /// by themselves (`melee_command`).
     pub fn apply_defense_stance(
         &self,
         id: UnitId,

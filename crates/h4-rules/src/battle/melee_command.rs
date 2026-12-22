@@ -66,6 +66,9 @@ pub struct MeleeReport {
     pub strikes: Vec<StrikeReport>,
 }
 
+/// Effect 0x1f: the defensive stance counts for half as much again (`1f1a80`).
+const BETTER_STANCE_EFFECT: u16 = 0x1f;
+
 /// Everything one strike needs, copied out of the state so the dice can borrow it.
 ///
 /// Attack and defense are in the exe's units, a tenth of the table's (`255390` multiplies
@@ -92,6 +95,10 @@ fn fighter(state: &BattleState, id: UnitId, rules: &StackRules, ranged: bool) ->
             stats.defense_reduction.of(ranged),
         ),
     };
+    // The stance raises the defense itself (`1f1a80`), not the separate bonus that
+    // `defense_reduction` can cancel: a hero's skill doesn't help against it.
+    let defense_basic =
+        state.apply_defense_stance(id, defense_basic, rules.effects.contains(&BETTER_STANCE_EFFECT))?;
     let total = unit.total_hits().ok_or("stack has no hit points")?;
     Ok(Fighter {
         id,
