@@ -4,7 +4,10 @@
 //! usage: h4-sandbox [data dir]
 //!
 //! - `H4_ARMIES="orc:30,troll:4 vs skeleton:40,ghost:8"` — the attacker's and the
-//!   defender's stacks (creature keyword : count, up to 7 each);
+//!   defender's stacks (creature keyword : count, up to 7 each). A hero is its class and
+//!   level: `hero.archer:5`, a woman with `hero.archer.female:5`; it has the starting
+//!   skills of the class, others are added as `+skill=mastery`, 0 basic .. 4 grandmaster:
+//!   `hero.archer:5+archery=4+toughness=2`;
 //! - `H4_SEED` — the battle's random seed (default 1); it also decides the obstacles;
 //! - `H4_GROUND=grass` — the ground under the field: grass, rough, swamp, volcanic, snow,
 //!   sand, dirt, subterranean (the game takes it from the map around the battle; that
@@ -28,7 +31,8 @@
 //! retaliation and damage abilities; undead and mechanical for morale.
 //! What is not: no backdrop (#202), no sieges or bridges; abilities whose rules aren't
 //! ported do nothing (breath, area attacks, poison, regeneration, spellcasting…); no
-//! native terrain or hero skill in the terrain costs, no heroes, no spells, no AI; the
+//! native terrain or hero skill in the terrain costs, heroes have no artifacts and give
+//! their army nothing (tactics, offense, defense, leadership), no spells, no AI; the
 //! draw order of units and scenery is our own (by the near corner), not the game's.
 
 use std::collections::HashMap;
@@ -49,14 +53,16 @@ use h4_rules::battle::move_command::{approach_and_attack, attack_positions_again
 use h4_rules::battle::move_points::MoveModifiers;
 use h4_rules::battle::morale::StrengthEffects;
 use h4_rules::battle::terrain_costs::{as_entry_costs, terrain_costs, TerrainCostInput};
-use h4_rules::battle::state::{BattleState, CombatEvent, MoraleSources, UnitId, UnitKind};
+use h4_rules::battle::state::{BattleState, BattleUnit, CombatEvent, MoraleSources, UnitId, UnitKind};
 use h4_rules::battle::scenery::Scenery as PlacedScenery;
 use h4_rules::battle::zone_of_control::{zones_for, ZoneTraits};
 use h4_rules::battle::Side;
 use h4_rules::battlefield::{BattlefieldGrid, CellSurface, CombatFootprint, FLAG_10, FLAG_ROUGH};
 use h4_rules::creatures::{self, CreatureStats};
+use h4_rules::hero_stats::{starting_skills, SKILLS};
+use h4_rules::heroes::{combat_model_name, BASE_CLASSES};
 use h4_rules::obstacle_placement::{ObstacleWeights, PlacerContext};
-use h4_state::army::{Army, ArmyId, MapArmy, Stack, SLOTS};
+use h4_state::army::{Army, ArmyId, Hero, MapArmy, Slot, Stack, SLOTS};
 use h4_state::Pos;
 use macroquad::prelude::*;
 
@@ -154,10 +160,38 @@ impl<'a> Sprites<'a> {
     }
 }
 
-/// `"orc:30,troll:4"` → stacks, by creature keyword.
-fn parse_army(text: &str, creatures: &[CreatureStats]) -> Result<Vec<Stack>, String> {
+/// `archer.female:5+archery=4`, the part after `hero.`.
+fn parse_hero(text: &str) -> Result<Hero, String> {
+    let mut parts = text.split('+').map(str::trim);
+    let who = parts.next().unwrap_or("");
+    let (name, level) = who.split_once(':').ok_or(format!("hero {text:?}: expected class:level"))?;
+    let (class_name, male) = match name.strip_suffix(".female") {
+        Some(class) => (class, false),
+        None => (name, true),
+    };
+    let class = BASE_CLASSES
+        .iter()
+        .position(|c| c.keyword.eq_ignore_ascii_case(class_name))
+        .ok_or(format!("unknown hero class {class_name:?}"))?;
+    let level = level.trim().parse().map_err(|_| format!("hero {text:?}: bad level"))?;
+    let mut skills = starting_skills(class);
+    for item in parts {
+        let (skill, mastery) = item.split_once('=').ok_or(format!("{item:?}: expected skill=mastery"))?;
+        let number = SKILLS.iter().position(|s| *s == skill).ok_or(format!("unknown skill {skill:?}"))?;
+        let number = u8::try_from(number).expect("there are 36 skills");
+        skills.insert(number, mastery.parse().map_err(|_| format!("{item:?}: bad mastery"))?);
+    }
+    Ok(Hero { level, skills, ..Hero::new(class, male) })
+}
+
+/// `"orc:30,hero.archer:5"` → stacks by creature keyword, and heroes.
+fn parse_army(text: &str, creatures: &[CreatureStats]) -> Result<Vec<Slot>, String> {
     let mut stacks = Vec::new();
     for item in text.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(hero) = item.strip_prefix("hero.") {
+            stacks.push(Slot::Hero(parse_hero(hero)?));
+            continue;
+        }
         let (name, count) = item.rsplit_once(':').ok_or(format!("{item:?}: expected keyword:count"))?;
         let creature = creatures
             .iter()
@@ -167,7 +201,7 @@ fn parse_army(text: &str, creatures: &[CreatureStats]) -> Result<Vec<Stack>, Str
         if count <= 0 {
             return Err(format!("{item:?}: the count must be positive"));
         }
-        stacks.push(Stack { creature, count });
+        stacks.push(Slot::Creatures(Stack { creature, count }));
     }
     if stacks.is_empty() || stacks.len() > SLOTS {
         return Err(format!("an army has 1..={SLOTS} stacks"));
@@ -175,12 +209,16 @@ fn parse_army(text: &str, creatures: &[CreatureStats]) -> Result<Vec<Stack>, Str
     Ok(stacks)
 }
 
-fn map_army(id: u32, owner: u8, stacks: &[Stack]) -> MapArmy {
+fn map_army(id: u32, owner: u8, stacks: &[Slot]) -> MapArmy {
+    let mut army = Army::default();
+    for (slot, member) in army.slots.iter_mut().zip(stacks) {
+        *slot = Some(member.clone());
+    }
     MapArmy {
         id: ArmyId(id),
         owner: Some(owner),
         at: Pos { level: 0, row: 0, col: 0 },
-        army: Army::of(stacks),
+        army,
         movement_left: [0.; SLOTS],
         growth_remainder: [0; SLOTS],
     }
@@ -250,10 +288,8 @@ fn new_battle(res: &Resources, sprites: &mut Sprites, seed: u32) -> Result<(Batt
     // Each stack's footprint is its combat model's diameter.
     let mut sizes = Vec::new();
     for unit in battle.units() {
-        let UnitKind::Creature { stats, .. } = &unit.kind else {
-            return Err("the sandbox has no heroes".into());
-        };
-        let model = sprites.model(&stats.keyword).ok_or(format!("no combat model for {}", stats.keyword))?;
+        let name = model_name(unit)?;
+        let model = sprites.model(&name).ok_or(format!("no combat model for {name}"))?;
         sizes.push((unit.id, model.footprint_size()));
     }
     battle.deploy_initial([Formation::Loose, Formation::Loose], &sizes)?;
@@ -281,11 +317,7 @@ fn next_turn(battle: &mut BattleState) -> Result<Option<UnitId>, String> {
         .units()
         .iter()
         .map(|u| {
-            let speed = match &u.kind {
-                UnitKind::Creature { stats, .. } => stats.speed,
-                UnitKind::Hero(_) => 0,
-            };
-            Ok((u.id, InitiativeStats { speed, morale: battle.morale(u.id, &sources)? }))
+            Ok((u.id, InitiativeStats { speed: u.speed(), morale: battle.morale(u.id, &sources)? }))
         })
         .collect::<Result<Vec<_>, String>>()?;
     battle.begin_initiative_round(&stats)?;
@@ -299,6 +331,17 @@ fn loser(battle: &BattleState) -> Option<Side> {
         .find(|&side| !battle.units().iter().any(|u| u.side == side && u.alive()))
 }
 
+/// The name of a unit's `combat_actor` resource.
+fn model_name(unit: &BattleUnit) -> Result<String, String> {
+    match &unit.kind {
+        UnitKind::Creature { stats, .. } => Ok(stats.keyword.clone()),
+        UnitKind::Hero { hero, stats } => {
+            let shoots = stats.abilities.contains(&abilities::RANGED);
+            combat_model_name(hero.class, hero.male, shoots).ok_or("unknown hero class".into())
+        }
+    }
+}
+
 /// The living unit whose footprint covers a cell.
 fn unit_at(battle: &BattleState, cell: (i32, i32)) -> Option<UnitId> {
     battle.units().iter().find_map(|u| {
@@ -310,10 +353,7 @@ fn unit_at(battle: &BattleState, cell: (i32, i32)) -> Option<UnitId> {
 /// A unit's own abilities (the creature's list from the exe; spells would add or take
 /// some away, and there are none here).
 fn abilities_of(battle: &BattleState, id: UnitId) -> Vec<u8> {
-    match battle.unit(id).map(|u| &u.kind) {
-        Some(UnitKind::Creature { creature, .. }) => abilities::of_creature(*creature).to_vec(),
-        _ => Vec::new(),
-    }
+    battle.unit(id).map_or(Vec::new(), |u| u.abilities().to_vec())
 }
 
 fn has(battle: &BattleState, id: UnitId, ability: u8) -> bool {
@@ -323,15 +363,12 @@ fn has(battle: &BattleState, id: UnitId, ability: u8) -> bool {
 /// What the attack rules need to know about a stack: its abilities and its school
 /// (the creature's alignment, for wards). No effects: there are no spells here.
 fn stack_rules(battle: &BattleState, id: UnitId) -> StackRules {
-    let school = match battle.unit(id).map(|u| &u.kind) {
-        Some(UnitKind::Creature { stats, .. }) => match stats.alignment {
-            0 => School::Life,
-            1 => School::Order,
-            2 => School::Death,
-            3 => School::Chaos,
-            4 => School::Nature,
-            _ => School::Might,
-        },
+    let school = match battle.unit(id).map(|u| u.alignment()) {
+        Some(0) => School::Life,
+        Some(1) => School::Order,
+        Some(2) => School::Death,
+        Some(3) => School::Chaos,
+        Some(4) => School::Nature,
         _ => School::Might,
     };
     StackRules { abilities: abilities_of(battle, id), effects: Vec::new(), school }
@@ -343,10 +380,7 @@ fn shoots(battle: &BattleState, id: UnitId) -> bool {
 }
 
 fn shots(battle: &BattleState, id: UnitId) -> i32 {
-    match battle.unit(id).map(|u| &u.kind) {
-        Some(UnitKind::Creature { shots, .. }) => *shots,
-        _ => 0,
-    }
+    battle.unit(id).map_or(0, |u| u.body.shots)
 }
 
 /// Carry out a click of the active unit on `cell`: shoot or attack an enemy there,
@@ -464,9 +498,13 @@ fn click(battle: &mut BattleState, active: UnitId, cell: (i32, i32)) -> Result<S
 }
 
 fn name(battle: &BattleState, id: UnitId) -> String {
-    match battle.unit(id).map(|u| &u.kind) {
-        Some(UnitKind::Creature { stats, count, .. }) => format!("{} ×{count}", stats.keyword),
-        _ => format!("unit {}", id.0),
+    let Some(unit) = battle.unit(id) else { return format!("unit {}", id.0) };
+    match &unit.kind {
+        UnitKind::Creature { stats, .. } => format!("{} ×{}", stats.keyword, unit.body.count),
+        UnitKind::Hero { hero, stats } => {
+            let class = BASE_CLASSES[hero.class].keyword;
+            format!("{class} level {} ({}/{} hp)", hero.level, unit.top_hit_points(), stats.hit_points)
+        }
     }
 }
 
@@ -619,7 +657,7 @@ async fn main() {
         // Units and scenery pieces far to near, by the screen y of their near corner
         // (our own order, the game's depth sort isn't recovered).
         enum Picture<'p> {
-            Unit(&'p h4_rules::battle::state::BattleUnit),
+            Unit(&'p BattleUnit),
             Part(&'p scenery_view::SceneryPart, Vec2),
         }
         let mut pictures: Vec<(f32, Picture)> = Vec::new();
@@ -645,10 +683,10 @@ async fn main() {
             match picture {
                 Picture::Part(part, at) => draw_part(part, *at, origin, scale, clock),
                 Picture::Unit(unit) => {
-                    let (UnitKind::Creature { stats, .. }, Some(p)) = (&unit.kind, unit.position) else { continue };
+                    let (Ok(model), Some(p)) = (model_name(unit), unit.position) else { continue };
                     let half = f32::from(p.size) / 2.;
                     let feet = to_screen(p.at.0 as f32 + half, p.at.1 as f32 + half);
-                    if let Some(anim) = sprites.animation(&stats.keyword, &["wait", "fidget", "melee"], usize::from(unit.facing)) {
+                    if let Some(anim) = sprites.animation(&model, &["wait", "fidget", "melee"], usize::from(unit.facing)) {
                         let frame = (clock * anim.fps) as usize % anim.frames.len();
                         let top_left = feet + anim.offset + vec2(anim.area.left as f32, anim.area.top as f32);
                         let at = origin + top_left * scale;
@@ -662,7 +700,12 @@ async fn main() {
         }
         // Stack sizes on top, so trees don't hide them.
         for unit in &units {
-            let (UnitKind::Creature { count, .. }, Some(p)) = (&unit.kind, unit.position) else { continue };
+            let Some(p) = unit.position else { continue };
+            // How many creatures, or how many hit points the hero has left.
+            let count = match unit.kind {
+                UnitKind::Creature { .. } => unit.body.count,
+                UnitKind::Hero { .. } => unit.top_hit_points(),
+            };
             let half = f32::from(p.size) / 2.;
             let center = origin + to_screen(p.at.0 as f32 + half, p.at.1 as f32 + half) * scale;
             draw_rectangle(center.x - 14., center.y + 4., 28., 16., Color::new(0., 0., 0., 0.7));

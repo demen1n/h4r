@@ -75,3 +75,15 @@ fn artifact_table_and_models() {
         }
     }
 }
+
+#[test]
+fn every_hero_class_has_its_combat_model() {
+    let Some(res) = resources() else { return };
+    for class in 0..h4_rules::heroes::BASE_CLASSES.len() {
+        for (male, shoots) in [(true, true), (true, false), (false, true), (false, false)] {
+            let name = h4_rules::heroes::combat_model_name(class, male, shoots).expect("a base class");
+            let data = res.read(&format!("combat_actor.{name}.h4d")).unwrap_or_else(|e| panic!("{name}: {e}"));
+            h4_formats::combat_actor::CombatActorModel::read(&data).unwrap_or_else(|e| panic!("{name}: {e}"));
+        }
+    }
+}

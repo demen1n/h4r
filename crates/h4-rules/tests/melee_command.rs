@@ -158,10 +158,7 @@ fn target_luck_rolls_one_logged_die_and_changes_the_accepted_damage() {
 }
 
 fn shots_left(state: &BattleState, id: UnitId) -> i32 {
-    match &state.unit(id).unwrap().kind {
-        h4_rules::battle::state::UnitKind::Creature { shots, .. } => *shots,
-        _ => unreachable!(),
-    }
+    state.unit(id).unwrap().body.shots
 }
 
 #[test]
@@ -362,4 +359,71 @@ fn ranged_first_strike_counts_the_shots_again_after_the_first() {
     let report = ranged_attack(&mut first, a, t, &ctx).unwrap();
     let by: Vec<_> = report.shots.iter().map(|s| s.strike.by).collect();
     assert_eq!(by, [Striker::Attacker, Striker::Defender]);
+}
+
+mod heroes {
+    use super::*;
+    use h4_rules::hero_stats::{skill, starting_skills};
+    use h4_state::army::{Hero, Slot};
+    use std::collections::BTreeMap;
+
+    /// A hero alone against the fixture's stack.
+    fn hero_against(hero: Hero, defenders: i32) -> (BattleState, UnitId, UnitId) {
+        let mut mine = army(10, 1);
+        mine.army.slots[0] = Some(Slot::Hero(hero));
+        let field = BattlefieldGrid::standard(CellSurface::default());
+        let mut state = BattleState::from_armies(&mine, &army(20, defenders), &stats(), field, 4321).unwrap();
+        let ids: Vec<_> = state.units().iter().map(|u| u.id).collect();
+        state.deploy(ids[0], UnitPosition { at: (48, 48), size: 1 }).unwrap();
+        state.deploy(ids[1], UnitPosition { at: (49, 48), size: 1 }).unwrap();
+        (state, ids[0], ids[1])
+    }
+
+    fn rules(state: &BattleState, id: UnitId) -> StackRules {
+        StackRules { abilities: state.unit(id).unwrap().abilities().to_vec(), ..Default::default() }
+    }
+
+    #[test]
+    fn a_hero_strikes_and_is_answered() {
+        // The fixture's defense is 4, 0.4 in the exe's units. A knight without combat
+        // skills has attack 1.0, so 16..=24 damage becomes 40..=60.
+        let knight = Hero { skills: starting_skills(0), ..Hero::new(0, true) };
+        let (mut state, hero, stack) = hero_against(knight, 20);
+        let ctx = MeleeContext { attacker: rules(&state, hero), moved: 10, ..Default::default() };
+        let report = melee_attack(&mut state, hero, stack, &ctx).unwrap();
+        assert_eq!(report.strikes.len(), 2);
+        assert!((40..=60).contains(&report.strikes[0].damage), "{report:?}");
+        // The answer: 20 creatures of 2..=4 with attack 0.4 against defense 1.0.
+        assert!((16..=32).contains(&report.strikes[1].damage), "{report:?}");
+        assert_eq!(state.unit(hero).unwrap().total_hits(), Some(100 - report.strikes[1].damage));
+    }
+
+    #[test]
+    fn a_grandmaster_of_melee_strikes_first_and_twice() {
+        let master = Hero { skills: BTreeMap::from([(skill::COMBAT, 4)]), ..Hero::new(10, true) };
+        let (mut state, hero, stack) = hero_against(master, 50);
+        let ctx = MeleeContext { attacker: rules(&state, hero), moved: 10, ..Default::default() };
+        let report = melee_attack(&mut state, hero, stack, &ctx).unwrap();
+        assert!(report.strikes.iter().filter(|s| s.by == Striker::Attacker).count() == 2);
+        assert_eq!(report.strikes[0].by, Striker::Attacker);
+    }
+
+    #[test]
+    fn an_archer_shoots_and_spends_shots() {
+        let archer = Hero { skills: starting_skills(8), ..Hero::new(8, true) };
+        let (mut state, hero, stack) = hero_against(archer, 20);
+        let ctx = ShotContext { attacker: rules(&state, hero), penalty: 1, ..Default::default() };
+        // Ranged attack 1.0 with basic archery: the same 40..=60, luck 0 changes nothing.
+        let report = shoot(&mut state, hero, stack, &ctx).unwrap();
+        assert!((40..=60).contains(&report.strike.damage), "{report:?}");
+        assert_eq!(shots_left(&state, hero), 11);
+    }
+
+    #[test]
+    fn enough_creatures_kill_a_hero() {
+        let (mut state, hero, stack) = hero_against(Hero::new(3, false), 400);
+        let ctx = MeleeContext { target: rules(&state, hero), moved: 10, ..Default::default() };
+        melee_attack(&mut state, stack, hero, &ctx).unwrap();
+        assert!(!state.unit(hero).unwrap().alive());
+    }
 }

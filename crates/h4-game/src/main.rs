@@ -151,14 +151,7 @@ fn test_army() -> Army {
         Stack { creature: creature("pikeman"), count: 30 },
         Stack { creature: creature("crossbowman"), count: 20 },
     ]);
-    army.slots[6] = Some(Slot::Hero(Hero {
-        portrait: -1,
-        name: String::new(),
-        class: 0, // knight
-        male: true,
-        level: 1,
-        experience: 0,
-    }));
+    army.slots[6] = Some(Slot::Hero(Hero::new(0, true)));
     army
 }
 

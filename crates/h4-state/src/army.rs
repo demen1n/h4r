@@ -6,6 +6,7 @@
 
 use crate::{Color, Pos};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 /// How many members an army has room for.
 pub const SLOTS: usize = 7;
@@ -31,10 +32,39 @@ pub struct Hero {
     /// Base class, index into `h4_rules::heroes::BASE_CLASSES`.
     pub class: usize,
     pub male: bool,
-    /// Level and experience. The map stores them in fields we don't understand yet, so
-    /// for now every hero starts at level 1 with no experience.
     pub level: u32,
     pub experience: u32,
+    /// Skills the hero has: number in the game's skill enum
+    /// (`h4_rules::hero_stats::SKILLS`) → mastery, 0 basic .. 4 grandmaster.
+    pub skills: BTreeMap<u8, u8>,
+    /// Permanent bonuses in table units (1 attack = one point of the creature table):
+    /// what the map gave the hero, later also visited places.
+    pub bonuses: HeroBonuses,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HeroBonuses {
+    pub attack: i32,
+    pub defense: i32,
+    pub speed: i32,
+    pub spell_points: i32,
+}
+
+impl Hero {
+    /// A nameless hero of level 1 without skills. The starting skills of the class are a
+    /// rule: `h4_rules::hero_stats::starting_skills`.
+    pub fn new(class: usize, male: bool) -> Hero {
+        Hero {
+            portrait: -1,
+            name: String::new(),
+            class,
+            male,
+            level: 1,
+            experience: 0,
+            skills: BTreeMap::new(),
+            bonuses: HeroBonuses::default(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -107,14 +137,7 @@ mod tests {
         let mut army = Army::of(&[Stack { creature: 3, count: 10 }, Stack { creature: 4, count: 2 }]);
         assert_eq!(army.stacks().count(), 2);
         assert_eq!(army.heroes().count(), 0);
-        army.slots[6] = Some(Slot::Hero(Hero {
-            portrait: -1,
-            name: String::new(),
-            class: 0,
-            male: true,
-            level: 1,
-            experience: 0,
-        }));
+        army.slots[6] = Some(Slot::Hero(Hero::new(0, true)));
         assert_eq!(army.heroes().count(), 1);
         army.slots = Default::default();
         assert!(army.is_empty());

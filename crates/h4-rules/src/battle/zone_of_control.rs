@@ -17,7 +17,7 @@ use std::collections::HashMap;
 
 use crate::battle::attack_angles::angle_difference;
 use crate::battle::path_prepare::{angle, direction};
-use crate::battle::state::{BattleState, UnitId, UnitKind};
+use crate::battle::state::{BattleState, UnitId};
 use crate::battle::Side;
 use crate::battlefield::CombatFootprint;
 
@@ -207,10 +207,7 @@ pub fn zones_for(
             let t = traits(u.id);
             Some(Threat {
                 side: u.side,
-                alive: match &u.kind {
-                    UnitKind::Creature { count, .. } => *count != 0,
-                    UnitKind::Hero(_) => true,
-                },
+                alive: u.alive(),
                 position: (at.at.0 * 16, at.at.1 * 16),
                 size: i32::from(at.size),
                 facing: u32::from(u.facing),

@@ -26,6 +26,7 @@ pub mod battlefield;
 pub mod creatures;
 pub mod damage;
 pub mod effects;
+pub mod hero_stats;
 pub mod heroes;
 pub mod movement;
 pub mod new_game;

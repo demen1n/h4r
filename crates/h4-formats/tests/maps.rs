@@ -6,6 +6,7 @@ mod common;
 use std::path::{Path, PathBuf};
 
 use h4_formats::map::{search_tiles_start, MapFile};
+use h4_formats::map_army::Stack;
 use h4_formats::map_body::{ObjectKind, Placed, RandomLink};
 
 /// Maps in `maps/` (86) and `maps/Contest Maps/` (20) of our installation.
@@ -31,6 +32,8 @@ fn maps_read_through_objects_to_tiles() {
     assert_eq!(files.len(), MAP_COUNT, "maps in {}", dir.display());
 
     let mut failures = Vec::new();
+    let (mut heroes, mut with_skills, mut largest_bonus) = (0, 0, 0);
+    let mut levels_seen = std::collections::BTreeSet::new();
     for path in &files {
         let name = path.file_name().unwrap().to_string_lossy().to_string();
         let map = match MapFile::read(&std::fs::read(path).unwrap(), &name) {
@@ -63,6 +66,18 @@ fn maps_read_through_objects_to_tiles() {
             if !near_map.contains(&o.x) || !near_map.contains(&o.y) || !(0..levels).contains(&o.level) {
                 failures.push(format!("{name}: object at ({}, {}, level {}) outside the map", o.x, o.y, o.level));
             }
+            if let ObjectKind::Army { army, .. } = &o.kind {
+                for stack in &army.stacks {
+                    if let Stack::Hero(h) = stack {
+                        heroes += 1;
+                        with_skills += usize::from(h.skills.is_some_and(|s| s.iter().any(|&m| m >= 0)));
+                        levels_seen.insert(h.level);
+                        // Authors give bosses round numbers up to 50; a misread byte would be anything.
+                        let bonuses = [h.attack_bonus, h.defense_bonus, h.speed_bonus.into(), h.spell_points_bonus.into()];
+                        largest_bonus = largest_bonus.max(bonuses.into_iter().max().unwrap_or(0));
+                    }
+                }
+            }
             if let ObjectKind::Placed(p) = &o.kind {
                 if res.entry(&format!("adv_object.{}.h4d", p.model)).is_none() {
                     failures.push(format!("{name}: no model adv_object.{}", p.model));
@@ -76,6 +91,9 @@ fn maps_read_through_objects_to_tiles() {
             }
         }
     }
+    println!("{heroes} heroes, {with_skills} with skills, largest bonus {largest_bonus}, levels {levels_seen:?}");
+    assert!(largest_bonus <= 50, "hero bonus {largest_bonus}");
+    assert!(levels_seen.iter().all(|l| (0..=30).contains(l)), "hero levels {levels_seen:?}");
     common::assert_no_failures("maps", &failures);
 }
 

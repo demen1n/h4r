@@ -48,6 +48,23 @@ pub fn adv_model_name(class: i8, gender: i8) -> Option<String> {
     Some(format!("hero.{}_{kind}_{sex}", MODEL_ALIGNMENTS[c.alignment]))
 }
 
+/// The `combat_actor` of a hero: `hero.<alignment>_<fighter|archer|mage>_<male|female>`.
+/// Rule from rva `32dde0` and `1d8650`: a spellcaster class (never might) is a mage even
+/// if it can shoot, anyone else who can shoot (`ranged`, by the archery skill or an
+/// artifact) is an archer. `None` for a class that isn't a base class.
+pub fn combat_model_name(class: usize, male: bool, shoots: bool) -> Option<String> {
+    let c = BASE_CLASSES.get(class)?;
+    let kind = if c.spellcaster {
+        "mage"
+    } else if shoots {
+        "archer"
+    } else {
+        "fighter"
+    };
+    let sex = if male { "male" } else { "female" };
+    Some(format!("hero.{}_{kind}_{sex}", MODEL_ALIGNMENTS[c.alignment]))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

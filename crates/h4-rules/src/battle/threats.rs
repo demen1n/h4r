@@ -15,7 +15,7 @@
 
 use super::attack_angles::{angle_difference, rounded_length};
 use super::path_prepare::angle;
-use super::state::{BattleState, UnitId, UnitKind};
+use super::state::{BattleState, UnitId};
 use super::Side;
 
 /// Ability numbers (the game's keywords) the test looks at.
@@ -138,10 +138,7 @@ impl BattleState {
                     alive: u.alive(),
                     effects,
                     abilities,
-                    shots: match &u.kind {
-                        UnitKind::Creature { shots, .. } => *shots,
-                        UnitKind::Hero(_) => 0,
-                    },
+                    shots: u.body.shots,
                     // Not known yet (#174); in a battle without it nothing changes.
                     flag_9bc: false,
                     size: i32::from(position.size),

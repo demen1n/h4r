@@ -15,7 +15,7 @@
 //! [`BattleState::threats_against`] (`battle::threats`).
 
 use super::shooting::{shot_range_penalty, FireCell, FireField, FireStack, ShotInput};
-use super::state::{BattleState, UnitId, UnitKind, UnitPosition};
+use super::state::{BattleState, UnitId, UnitPosition};
 use super::Side;
 use crate::battlefield::FLAG_OBSTRUCTS_SHOTS;
 
@@ -102,11 +102,7 @@ impl BattleState {
     pub fn shot_penalty(&self, shooter: UnitId, target: UnitId, rules: &ShotRules) -> Result<i32, String> {
         let place = |id: UnitId| -> Result<(UnitPosition, i32), String> {
             let unit = self.unit(id).ok_or("unknown battle unit")?;
-            let shots = match &unit.kind {
-                UnitKind::Creature { shots, .. } => *shots,
-                UnitKind::Hero(_) => 0,
-            };
-            Ok((unit.position.ok_or("the unit is not on the field")?, shots))
+            Ok((unit.position.ok_or("the unit is not on the field")?, unit.body.shots))
         };
         let (from, shots) = place(shooter)?;
         let (to, _) = place(target)?;

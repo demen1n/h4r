@@ -9,7 +9,7 @@
 //! - the approach and `moved` from pathfinding (#62): the caller says how far the
 //!   attacker moved;
 //! - effect eligibility (`1b6120`), the martyr redirect, reactions after a hit;
-//! - hero bonuses to attack and defense (#71): the table values are used as they are;
+//! - what heroes give their army: tactics, offense, defense... (#212);
 //! - the creature abilities and effects of each stack: the table has no ability
 //!   lists in `CreatureStats`, so the caller passes them in [`StackRules`].
 
@@ -67,34 +67,48 @@ pub struct MeleeReport {
 }
 
 /// Everything one strike needs, copied out of the state so the dice can borrow it.
+///
+/// Attack and defense are in the exe's units, a tenth of the table's (`255390` multiplies
+/// both when it loads the table). Between two creatures the scale cancels out; a hero's
+/// numbers come in these units already.
 struct Fighter {
     id: UnitId,
     attacker: Attacker,
     defender: Defender,
 }
 
-fn fighter(state: &BattleState, id: UnitId, rules: &StackRules) -> Result<Fighter, String> {
+fn fighter(state: &BattleState, id: UnitId, rules: &StackRules, ranged: bool) -> Result<Fighter, String> {
     let unit = state.unit(id).ok_or("unknown battle unit")?;
-    let UnitKind::Creature { stats, count, .. } = &unit.kind else {
-        return Err("heroes do not fight in melee yet (#71)".into());
+    let tenth = |points: i32| (f64::from(points) * 0.1) as f32;
+    let (damage_low, damage_high, offense, defense_basic, defense_reduction) = match &unit.kind {
+        UnitKind::Creature { stats, .. } => {
+            (stats.damage_low, stats.damage_high, tenth(stats.attack), tenth(stats.defense), 1.0)
+        }
+        UnitKind::Hero { stats, .. } => (
+            stats.damage_low,
+            stats.damage_high,
+            stats.attack.of(ranged),
+            stats.defense.of(ranged),
+            stats.defense_reduction.of(ranged),
+        ),
     };
     let total = unit.total_hits().ok_or("stack has no hit points")?;
     Ok(Fighter {
         id,
         attacker: Attacker {
             id: id.0,
-            number: *count,
-            damage_low: stats.damage_low,
-            damage_high: stats.damage_high,
-            offense: stats.attack as f32,
-            defense_reduction: 1.0,
+            number: unit.body.count,
+            damage_low,
+            damage_high,
+            offense,
+            defense_reduction,
             school: rules.school,
             abilities: rules.abilities.clone(),
             giant_bonus_effect: false,
         },
         defender: Defender {
             id: id.0,
-            defense_basic: stats.defense as f32,
+            defense_basic,
             defense_bonus: 1.0,
             abilities: rules.abilities.clone(),
             warded_against: Vec::new(),
@@ -135,10 +149,7 @@ fn footprint(state: &BattleState, id: UnitId) -> Result<Footprint, String> {
 }
 
 fn creature_shots(state: &BattleState, id: UnitId) -> i32 {
-    match state.unit(id).map(|u| &u.kind) {
-        Some(UnitKind::Creature { shots, .. }) => *shots,
-        _ => 0,
-    }
+    state.unit(id).map_or(0, |u| u.body.shots)
 }
 
 /// Run a whole melee attack of `attacker` on `target`, in the order the exe
@@ -171,7 +182,7 @@ pub fn melee_attack(
         effects: &ctx.attacker.effects,
         shots: creature_shots(state, attacker),
     });
-    let flag = state.retaliation_flag(target).ok_or("target is not a creature stack")?;
+    let flag = state.retaliation_flag(target).ok_or("unknown target")?;
     let can_answer = can_retaliate(&RetaliationCheck {
         n: 1,
         ranged: false,
@@ -212,8 +223,8 @@ pub fn melee_attack(
         // Each striker turns toward its victim (`16e520` → `1684a0`).
         face(state, attacker, target)?;
         face(state, target, attacker)?;
-        let a = fighter(state, attacker, &ctx.attacker)?;
-        let t = fighter(state, target, &ctx.target)?;
+        let a = fighter(state, attacker, &ctx.attacker, false)?;
+        let t = fighter(state, target, &ctx.target, false)?;
         let by_attacker = roll_strike(state, &a, &t, ctx.moved);
         let by_target = roll_strike(state, &t, &a, 0);
         let hit_target = state.add_damage(target, by_attacker, false)?;
@@ -283,8 +294,8 @@ fn strike(
         return Ok(());
     }
     face(state, from, to)?;
-    let f = fighter(state, from, from_rules)?;
-    let t = fighter(state, to, to_rules)?;
+    let f = fighter(state, from, from_rules, false)?;
+    let t = fighter(state, to, to_rules, false)?;
     let damage = roll_strike(state, &f, &t, moved);
     let accepted = state.add_damage(t.id, damage, false)?;
     let losses = state.apply_damage(t.id)?;
@@ -406,8 +417,8 @@ fn fire(
     if !from_rules.abilities.contains(&UNLIMITED_SHOTS) {
         state.spend_shot(from)?;
     }
-    let f = fighter(state, from, from_rules)?;
-    let t = fighter(state, to, to_rules)?;
+    let f = fighter(state, from, from_rules, true)?;
+    let t = fighter(state, to, to_rules, true)?;
     face(state, from, to)?;
     let mut damage = roll_hit(state, &f, &t, HitOptions { ranged: true, ..HitOptions::default() });
     // `cmp ecx, 1; jle`: a penalty of 0 or 1 doesn't divide (a shot back needs no aim).
@@ -476,7 +487,7 @@ pub fn ranged_attack(
     };
     let attacks = shots_now(state);
     let retaliated = |state: &BattleState| -> Result<bool, String> {
-        Ok(state.retaliation_flag(target).ok_or("target is not a creature stack")?.retaliated)
+        Ok(state.retaliation_flag(target).ok_or("unknown target")?.retaliated)
     };
     let target_can_shoot = |state: &BattleState| {
         can_shoot(&ctx.target.abilities, &ctx.target.effects, creature_shots(state, target), ctx.target_threats)

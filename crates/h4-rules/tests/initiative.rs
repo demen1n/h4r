@@ -409,10 +409,7 @@ fn invalid_actions_and_inputs_are_atomic_and_dead_stacks_are_skipped() {
     let mut dead = BattleState::from_json(&battle.to_json().unwrap()).unwrap();
     let next = dead.begin_next_turn().unwrap().unwrap();
     assert_ne!(next, dead.units()[0].id);
-    assert!(matches!(
-        dead.units()[0].kind,
-        UnitKind::Creature { count: 0, .. }
-    ));
+    assert_eq!(dead.units()[0].body.count, 0);
     roundtrip(&dead);
 }
 

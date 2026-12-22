@@ -1,5 +1,5 @@
 //! Battle fixtures run without game files, graphics or a live adventure state.
-use h4_rules::battle::state::{BattleState, CombatEvent, UnitId, UnitKind, UnitPosition};
+use h4_rules::battle::state::{Body, BattleState, CombatEvent, UnitId, UnitKind, UnitPosition};
 use h4_rules::battle::Side;
 use h4_rules::battlefield::{
     BattlefieldGrid, CellOccupant, CellSurface, CombatFootprint, PlacedObstacle, FLAG_BLOCKED,
@@ -60,14 +60,7 @@ fn creation_owns_sparse_armies_heroes_field_and_stats() {
     let mut defender = army(20);
     defender.owner = None;
     defender.army = Army::default();
-    defender.army.slots[6] = Some(Slot::Hero(Hero {
-        portrait: -1,
-        name: "Hero-only army".into(),
-        class: 0,
-        male: true,
-        level: 2,
-        experience: 100,
-    }));
+    defender.army.slots[6] = Some(Slot::Hero(Hero { name: "Hero-only army".into(), level: 2, experience: 100, ..Hero::new(0, true) }));
     let originals = [attacker.clone(), defender.clone()];
     let mut table = stats();
     let mut ground = field();
@@ -93,7 +86,7 @@ fn creation_owns_sparse_armies_heroes_field_and_stats() {
     assert_eq!(state.armies()[0].slots[5], Some(state.units()[0].id));
     assert_eq!(state.armies()[1].source, ArmyId(20));
     assert_eq!(state.armies()[1].owner, None);
-    assert!(matches!(&state.units()[1].kind, UnitKind::Hero(h) if h.name == "Hero-only army"));
+    assert!(matches!(&state.units()[1].kind, UnitKind::Hero { hero, .. } if hero.name == "Hero-only army"));
     assert!(state.units()[1].alive());
     assert!(state.units().iter().all(|u| u.position.is_none()));
     assert_eq!(state.turns().round, 0);
@@ -104,8 +97,8 @@ fn creation_owns_sparse_armies_heroes_field_and_stats() {
     table[0].hit_points = 999;
     ground.surface_mut(50, 50).unwrap().flags = FLAG_BLOCKED;
     assert!(matches!(
-        state.units()[0].kind,
-        UnitKind::Creature {
+        state.units()[0].body,
+        Body {
             count: 12,
             wounds: 0,
             pending_damage: 0,
@@ -291,17 +284,17 @@ fn snapshots_reject_corrupt_cross_references_geometry_hp_and_rng() {
     assert!(matches!(state.events()[4], CombatEvent::Rolled { .. }));
     let edits = [
         ("/version", serde_json::json!(999)),
-        // v4 had no facing.
+        // Older layouts are refused.
         ("/version", serde_json::json!(4)),
         ("/units/0/facing", serde_json::json!(8)),
         ("/armies/1/source", serde_json::json!(10)),
         ("/armies/0/slots/0", serde_json::json!(999)),
         ("/units/0/id", serde_json::json!(0)),
         ("/units/0/slot", serde_json::json!(7)),
-        ("/units/0/kind/Creature/wounds", serde_json::json!(10)),
-        ("/units/0/kind/Creature/pending_damage", serde_json::json!(121)),
-        ("/units/0/kind/Creature/permanent_deaths", serde_json::json!(1)),
-        ("/units/0/kind/Creature/count", serde_json::json!(-1)),
+        ("/units/0/body/wounds", serde_json::json!(10)),
+        ("/units/0/body/pending_damage", serde_json::json!(121)),
+        ("/units/0/body/permanent_deaths", serde_json::json!(1)),
+        ("/units/0/body/count", serde_json::json!(-1)),
         ("/units/0/position/at", serde_json::json!([1, 1])),
         ("/field/rows/0/start", serde_json::json!(usize::MAX)),
         ("/turns/pending/0", serde_json::json!(999)),
@@ -343,13 +336,13 @@ fn invalid_map_inputs_fail_instead_of_disappearing_from_battle() {
 fn wounded_fixture_keeps_wounds_shots_and_losses_instead_of_reinitializing() {
     let state = battle();
     let mut value: serde_json::Value = serde_json::from_str(&state.to_json().unwrap()).unwrap();
-    value["units"][0]["kind"]["Creature"]["count"] = serde_json::json!(7);
-    value["units"][0]["kind"]["Creature"]["wounds"] = serde_json::json!(7);
-    value["units"][0]["kind"]["Creature"]["shots"] = serde_json::json!(2);
+    value["units"][0]["body"]["count"] = serde_json::json!(7);
+    value["units"][0]["body"]["wounds"] = serde_json::json!(7);
+    value["units"][0]["body"]["shots"] = serde_json::json!(2);
     let restored = BattleState::from_json(&value.to_string()).unwrap();
     assert!(matches!(
-        restored.units()[0].kind,
-        UnitKind::Creature {
+        restored.units()[0].body,
+        Body {
             initial_count: 12,
             count: 7,
             wounds: 7,
@@ -357,7 +350,7 @@ fn wounded_fixture_keeps_wounds_shots_and_losses_instead_of_reinitializing() {
             ..
         }
     ));
-    assert_eq!(restored.units()[0].top_hit_points(), Some(3));
+    assert_eq!(restored.units()[0].top_hit_points(), 3);
     assert_eq!(restored.units()[0].total_hits(), Some(63));
     assert_eq!(
         BattleState::from_json(&restored.to_json().unwrap()).unwrap(),
@@ -395,7 +388,7 @@ fn units_killed_mid_round_stay_loadable_and_lose_their_turn() {
     );
     // A dead unit cannot be the active one, and the living must be queued.
     let mut active_dead = value.clone();
-    active_dead["units"][0]["kind"]["Creature"]["count"] = serde_json::json!(0);
+    active_dead["units"][0]["body"]["count"] = serde_json::json!(0);
     assert!(BattleState::from_json(&active_dead.to_string()).is_err());
     restored.begin_round(&[ids[0]]).unwrap();
 }
@@ -416,8 +409,8 @@ fn damage_waits_as_pending_then_becomes_wounds_and_losses() {
     assert_eq!(state.add_damage(ids[1], 25, false).unwrap(), 25);
     // still nobody dead: the damage is only pending, and survives a reload
     assert!(matches!(
-        state.units()[1].kind,
-        UnitKind::Creature {
+        state.units()[1].body,
+        Body {
             count: 12,
             wounds: 0,
             pending_damage: 25,
@@ -430,12 +423,12 @@ fn damage_waits_as_pending_then_becomes_wounds_and_losses() {
         (losses.damage, losses.killed, losses.count, losses.died),
         (25, 2, 10, false)
     );
-    assert_eq!(state.units()[1].top_hit_points(), Some(5));
+    assert_eq!(state.units()[1].top_hit_points(), 5);
     assert_eq!(state.units()[1].total_hits(), Some(95));
     // the next hit finishes the wounded creature first
     state.add_damage(ids[1], 5, false).unwrap();
     assert_eq!(state.apply_damage(ids[1]).unwrap().killed, 1);
-    assert_eq!(state.units()[1].top_hit_points(), Some(10));
+    assert_eq!(state.units()[1].top_hit_points(), 10);
     assert!(matches!(
         state.events().last(),
         Some(CombatEvent::DamageApplied {
@@ -463,8 +456,8 @@ fn several_hits_cannot_take_more_than_the_stack_has() {
     let losses = state.apply_damage(ids[0]).unwrap();
     assert_eq!((losses.damage, losses.killed, losses.died), (120, 12, true));
     assert!(matches!(
-        state.units()[0].kind,
-        UnitKind::Creature {
+        state.units()[0].body,
+        Body {
             count: 0,
             wounds: 0,
             pending_damage: 0,
@@ -486,8 +479,8 @@ fn permanent_damage_counts_permanent_deaths() {
     state.add_damage(ids[0], 20, false).unwrap();
     state.apply_damage(ids[0]).unwrap();
     assert!(matches!(
-        state.units()[0].kind,
-        UnitKind::Creature {
+        state.units()[0].body,
+        Body {
             count: 7,
             permanent_deaths: 3,
             pending_permanent: false,
@@ -559,8 +552,8 @@ fn direct_kills_keep_wounds_and_drop_pending_damage_that_no_longer_fits() {
     assert_eq!((losses.killed, losses.count, losses.died), (5, 7, false));
     // 7 creatures, the top one hurt by 4: 66 hit points, so pending shrinks to 66
     assert!(matches!(
-        state.units()[1].kind,
-        UnitKind::Creature {
+        state.units()[1].body,
+        Body {
             count: 7,
             wounds: 4,
             pending_damage: 66,
@@ -578,25 +571,28 @@ fn direct_kills_keep_wounds_and_drop_pending_damage_that_no_longer_fits() {
 }
 
 #[test]
-fn heroes_and_unknown_units_cannot_take_damage_yet() {
+fn a_hero_takes_damage_like_a_stack_of_one_and_dies() {
     let mut defender = army(20);
     defender.army = Army::default();
-    defender.army.slots[0] = Some(Slot::Hero(Hero {
-        portrait: -1,
-        name: "Hero".into(),
-        class: 0,
-        male: true,
-        level: 1,
-        experience: 0,
-    }));
+    defender.army.slots[0] = Some(Slot::Hero(Hero { level: 3, ..Hero::new(0, true) }));
     let mut state = BattleState::from_armies(&army(10), &defender, &stats(), field(), 1).unwrap();
-    let hero = state.units()[1].id;
-    let before = state.clone();
-    assert!(state.add_damage(hero, 10, false).is_err());
-    assert!(state.apply_damage(hero).is_err());
-    assert!(state.kill(hero, 1).is_err());
+    let ids = deploy_both(&mut state);
+    let hero = ids[1];
+    assert_eq!(state.unit(hero).unwrap().total_hits(), Some(120));
+    assert_eq!(state.add_damage(hero, 50, false).unwrap(), 50);
+    assert!(!state.apply_damage(hero).unwrap().died);
+    assert_eq!(state.unit(hero).unwrap().top_hit_points(), 70);
+    // the wounded hero survives a snapshot, an impossible one doesn't
+    let json = state.to_json().unwrap();
+    assert_eq!(BattleState::from_json(&json).unwrap(), state);
+    let mut value: serde_json::Value = serde_json::from_str(&json).unwrap();
+    value["units"][1]["body"]["initial_count"] = serde_json::json!(2);
+    assert!(BattleState::from_json(&value.to_string()).is_err());
+
+    assert_eq!(state.add_damage(hero, 500, false).unwrap(), 70);
+    assert!(state.apply_damage(hero).unwrap().died);
+    assert!(!state.unit(hero).unwrap().alive());
     assert!(state.add_damage(UnitId(999), 10, false).is_err());
-    assert_eq!(state, before);
 }
 
 #[test]
