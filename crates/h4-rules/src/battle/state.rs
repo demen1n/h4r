@@ -19,6 +19,7 @@ use super::initiative::{
 };
 use super::luck::{apply_target_luck, TargetLuck};
 use super::melee::RetaliationFlag;
+use super::outcome::{BattleResult, Left};
 use super::wounds;
 use super::Side;
 use crate::battlefield::{BattlefieldGrid, CellOccupant, CombatFootprint, PlacedObstacle};
@@ -27,7 +28,7 @@ use crate::hero_stats::{hero_stats, ArtifactBonuses, HeroStats};
 use crate::random::{CombatDice, CombatRandom};
 
 /// Version of our JSON fixture, not the original game's saved-battle format.
-pub const SNAPSHOT_VERSION: u32 = 8;
+pub const SNAPSHOT_VERSION: u32 = 9;
 
 /// Stable within one battle. Also the occupant ID in the collision grid and the
 /// ID passed to combat dice. IDs are never vector indices or adventure army IDs.
@@ -432,6 +433,10 @@ impl BattleState {
             };
             for (slot, member) in source.army.slots.iter().enumerate() {
                 let Some(member) = member else { continue };
+                // A dead hero stays in the army on the map but doesn't fight (`22da90`).
+                if matches!(member, Slot::Hero(h) if h.dead) {
+                    continue;
+                }
                 while used.contains(&next_id) {
                     next_id = next_id.checked_add(1).ok_or("battle unit IDs exhausted")?;
                 }
@@ -451,7 +456,9 @@ impl BattleState {
                     Slot::Hero(hero) => {
                         // Heroes carry no artifacts in our state yet (#106).
                         let stats = hero_stats(hero, &ArtifactBonuses::default())?;
-                        let body = Body::new(1, stats.shots);
+                        let mut body = Body::new(1, stats.shots);
+                        // What is left of an earlier battle today.
+                        body.wounds = hero.wounds;
                         (UnitKind::Hero { hero: hero.clone(), stats }, body)
                     }
                 };
@@ -497,6 +504,24 @@ impl BattleState {
         };
         state.validate()?;
         Ok(state)
+    }
+
+    /// How the battle ended, for [`crate::battle::outcome::settle`]. `None` while both
+    /// sides still have someone alive.
+    pub fn result(&self) -> Option<BattleResult> {
+        let alive = |side| self.data.units.iter().any(|u| u.side == side && u.alive());
+        let winner = match (alive(Side::Attacker), alive(Side::Defender)) {
+            (true, true) => return None,
+            (true, false) => Some(Side::Attacker),
+            (false, true) => Some(Side::Defender),
+            (false, false) => None,
+        };
+        let mut left = [[None; SLOTS]; 2];
+        for unit in &self.data.units {
+            let Body { count, wounds, .. } = unit.body;
+            left[side_index(unit.side)][unit.slot] = Some(Left { count, wounds });
+        }
+        Some(BattleResult { winner, left })
     }
 
     pub fn field(&self) -> &BattlefieldGrid {

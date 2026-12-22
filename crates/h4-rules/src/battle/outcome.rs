@@ -1,0 +1,313 @@
+//! What a finished battle does to the game: losses are written back to the armies on the
+//! map, the winner gets experience, raised and resurrected creatures, the loser leaves.
+//!
+//! The order is the game's (`172e30`, `3fe720`, `3fe830`; `decomp/battle_outcome.md`).
+//! The numbers come from [`super::rewards`]. How the battle was fought doesn't matter
+//! here: both [`super::BattleState`] and the stand-in [`super::fight`] end as a
+//! [`BattleResult`].
+
+use h4_state::army::{ArmyId, Hero, MapArmy, Slot, Stack, SLOTS};
+use h4_state::GameState;
+
+use super::rewards::{
+    hero_experience_value, level_for_experience, necromancy, resurrected, share_experience,
+    Killed, Necromancer, RAISED, SKILL_NECROMANCY, SKILL_RESURRECTION,
+};
+use super::Side;
+use crate::abilities::{self, ELEMENTAL, MECHANICAL, UNDEAD};
+use crate::creatures::CreatureStats;
+use crate::hero_stats::{hero_stats, ArtifactBonuses};
+use crate::movement;
+use crate::placement::DIFFICULTY_STRENGTH;
+
+/// What is left of one army member when the battle ends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Left {
+    /// Creatures still alive; 1 or 0 for a hero.
+    pub count: i32,
+    /// Damage a hero carries away. A creature's wounds are gone after the battle.
+    pub wounds: i32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BattleResult {
+    /// The side with someone left; `None` if both were destroyed.
+    pub winner: Option<Side>,
+    /// By side and army slot; `None` for a slot that took no part (empty, a dead hero).
+    pub left: [[Option<Left>; SLOTS]; 2],
+}
+
+/// A hero who gained experience.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HeroGain {
+    pub slot: usize,
+    pub experience: i32,
+    /// The level after the battle and how many levels were gained.
+    pub level: u32,
+    pub levels_gained: u32,
+}
+
+/// What [`settle`] did, for messages and tests.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Aftermath {
+    /// The army that won and stays on the map.
+    pub winner: Option<ArmyId>,
+    /// Armies taken off the map: the loser, or both.
+    pub removed: Vec<ArmyId>,
+    /// Creatures lost per slot (1 for a dead hero): attacker, defender.
+    pub losses: [[i32; SLOTS]; 2],
+    /// Experience the winner's heroes shared, already scaled by the difficulty.
+    pub experience: i32,
+    pub heroes: Vec<HeroGain>,
+    /// Own creatures the resurrection skill brought back.
+    pub resurrected: Vec<Stack>,
+    /// Creatures raised by necromancy.
+    pub raised: Option<Stack>,
+    /// Heroes of the army that lost. The game makes them prisoners in the winner's
+    /// nearest town; our state has no prisons yet, so they only stand here.
+    pub fallen_heroes: Vec<Hero>,
+}
+
+fn index(side: Side) -> usize {
+    match side {
+        Side::Attacker => 0,
+        Side::Defender => 1,
+    }
+}
+
+/// Write the result of the battle between two armies of the map into the game.
+///
+/// An error means the armies or the result don't fit together (an unknown creature, no
+/// such army); the game is then left as it was.
+pub fn settle(
+    state: &mut GameState,
+    attacker: ArmyId,
+    defender: ArmyId,
+    result: &BattleResult,
+    creatures: &[CreatureStats],
+) -> Result<Aftermath, String> {
+    if attacker == defender {
+        return Err("an army cannot battle itself".into());
+    }
+    let mut out = Aftermath::default();
+    // Work on copies, so that an error halfway changes nothing.
+    let mut armies = [attacker, defender].map(|id| state.army(id).cloned());
+    let mut lost: [Vec<Slot>; 2] = Default::default();
+    for (side, army) in armies.iter_mut().enumerate() {
+        let army = army.as_mut().ok_or("no such army on the map")?;
+        lost[side] = write_back(army, &result.left[side], &mut out.losses[side])?;
+    }
+    let [Some(a), Some(d)] = armies else { return Err("no such army on the map".into()) };
+
+    let Some(side) = result.winner else {
+        // Nobody left on either side: both armies are gone.
+        state.remove_army(attacker);
+        state.remove_army(defender);
+        out.fallen_heroes = a.army.heroes().chain(d.army.heroes()).cloned().collect();
+        out.removed = vec![attacker, defender];
+        return Ok(out);
+    };
+    let (mut won, beaten) = match side {
+        Side::Attacker => (a, d),
+        Side::Defender => (d, a),
+    };
+    let own_losses = &lost[index(side)];
+    let killed = &lost[1 - index(side)];
+
+    // First the skills, then the experience: a level gained now doesn't help them.
+    if let Some(hero) = best_hero(&won, SKILL_RESURRECTION)? {
+        let mastery = hero.skills[&SKILL_RESURRECTION];
+        for slot in own_losses {
+            let Slot::Creatures(s) = slot else { continue };
+            let back = Stack { count: if has_soul(s.creature) { resurrected(mastery, s.count) } else { 0 }, ..*s };
+            if back.count > 0 && add_creatures(&mut won, back, creatures) {
+                out.resurrected.push(back);
+            }
+        }
+    }
+    if let Some(hero) = best_hero(&won, SKILL_NECROMANCY)? {
+        let hero = Necromancer {
+            mastery: hero.skills[&SKILL_NECROMANCY],
+            level: hero.level,
+            // Our state doesn't know what is built in towns yet.
+            towns_percent: 0,
+            death_grail: false,
+        };
+        let mut bodies = Vec::new();
+        for slot in killed {
+            let Slot::Creatures(s) = slot else { continue };
+            bodies.push(Killed {
+                count: s.count,
+                experience: stats_of(creatures, s.creature)?.experience,
+                raisable: has_soul(s.creature),
+            });
+        }
+        let mut worth = [0; 3];
+        for (worth, creature) in worth.iter_mut().zip(RAISED) {
+            *worth = stats_of(creatures, creature)?.experience;
+        }
+        if let Some((kind, count)) = necromancy(&hero, &bodies, worth) {
+            let raised = Stack { creature: RAISED[kind], count };
+            if add_creatures(&mut won, raised, creatures) {
+                out.raised = Some(raised);
+            }
+        }
+    }
+
+    let human = won.owner.is_some_and(|c| state.players.iter().any(|p| p.color == c && p.human));
+    out.experience = experience_for(killed, creatures, human.then_some(state.difficulty))?;
+    out.heroes = give_experience(&mut won, out.experience)?;
+
+    out.fallen_heroes = beaten.army.heroes().cloned().collect();
+    let winner = won.id;
+    out.winner = Some(winner);
+    out.removed.push(beaten.id);
+    state.remove_army(beaten.id);
+    let place = state.army_mut(winner).expect("copied from the state above");
+    *place = won;
+    Ok(out)
+}
+
+/// Take the losses out of an army (`cea0`, `d010`) and return them: the creatures each
+/// stack lost and the heroes who died.
+fn write_back(army: &mut MapArmy, left: &[Option<Left>; SLOTS], losses: &mut [i32; SLOTS]) -> Result<Vec<Slot>, String> {
+    let mut lost = Vec::new();
+    for (i, left) in left.iter().enumerate() {
+        let Some(left) = left else { continue };
+        match &mut army.army.slots[i] {
+            Some(Slot::Creatures(s)) => {
+                if !(0..=s.count).contains(&left.count) {
+                    return Err(format!("{} of {} creatures left after the battle", left.count, s.count));
+                }
+                losses[i] = s.count - left.count;
+                if losses[i] > 0 {
+                    lost.push(Slot::Creatures(Stack { count: losses[i], ..*s }));
+                }
+                s.count = left.count;
+                if s.count == 0 {
+                    army.army.slots[i] = None;
+                    army.movement_left[i] = 0.;
+                    army.growth_remainder[i] = 0;
+                }
+            }
+            Some(Slot::Hero(h)) => {
+                let full = hit_points(h)?;
+                if left.count <= 0 {
+                    losses[i] = 1;
+                    lost.push(Slot::Hero(h.clone()));
+                    h.dead = true;
+                    h.wounds = full;
+                } else if (0..full).contains(&left.wounds) {
+                    h.wounds = left.wounds;
+                } else {
+                    return Err(format!("a living hero with {} wounds of {full}", left.wounds));
+                }
+            }
+            None => return Err(format!("slot {i} fought but is empty on the map")),
+        }
+    }
+    Ok(lost)
+}
+
+fn stats_of(creatures: &[CreatureStats], creature: usize) -> Result<&CreatureStats, String> {
+    creatures.get(creature).ok_or_else(|| format!("missing creature stats for {creature}"))
+}
+
+/// Heroes carry no artifacts in our state yet (#106).
+fn hit_points(hero: &Hero) -> Result<i32, String> {
+    Ok(hero_stats(hero, &ArtifactBonuses::default())?.hit_points)
+}
+
+/// Creatures that necromancy and resurrection work on.
+fn has_soul(creature: usize) -> bool {
+    !abilities::of_creature(creature).iter().any(|a| [UNDEAD, MECHANICAL, ELEMENTAL].contains(a))
+}
+
+/// The living hero best at `skill`, the first of equals (`241700`). The game compares the
+/// skill's power, which grows with mastery; the artifacts that add to it are #106.
+fn best_hero(army: &MapArmy, skill: u8) -> Result<Option<Hero>, String> {
+    let mut best: Option<(u8, &Hero)> = None;
+    for hero in army.army.heroes().filter(|h| !h.dead) {
+        let Some(&mastery) = hero.skills.get(&skill) else { continue };
+        if hero.wounds < hit_points(hero)? && best.is_none_or(|(m, _)| mastery > m) {
+            best = Some((mastery, hero));
+        }
+    }
+    Ok(best.map(|(_, h)| h.clone()))
+}
+
+/// Add creatures to an army (`240c00`, `23f5d0`): to the first stack of the same kind,
+/// otherwise to the first empty slot. False if there is no room; they are then lost.
+fn add_creatures(army: &mut MapArmy, new: Stack, creatures: &[CreatureStats]) -> bool {
+    // New creatures come rested; a stack they join keeps the smaller movement, which is
+    // never theirs.
+    let same = army.army.slots.iter_mut().flatten().find_map(|s| match s {
+        Slot::Creatures(s) if s.creature == new.creature => Some(s),
+        _ => None,
+    });
+    if let Some(stack) = same {
+        stack.count = stack.count.saturating_add(new.count);
+        return true;
+    }
+    let Some(empty) = army.army.slots.iter().position(Option::is_none) else { return false };
+    let slot = Slot::Creatures(new);
+    army.movement_left[empty] = movement::raw_movement(&slot, creatures) as f32;
+    army.growth_remainder[empty] = 0;
+    army.army.slots[empty] = Some(slot);
+    true
+}
+
+/// Experience for everyone killed. For a person's army it depends on the difficulty
+/// (`3fe830`): the harder the game, the less; the computer always gets all of it.
+fn experience_for(killed: &[Slot], creatures: &[CreatureStats], difficulty: Option<usize>) -> Result<i32, String> {
+    let mut total = 0i64;
+    for slot in killed {
+        total += match slot {
+            Slot::Creatures(s) => i64::from(stats_of(creatures, s.creature)?.experience) * i64::from(s.count),
+            Slot::Hero(h) => hero_experience_value(h.level),
+        };
+    }
+    if let Some(difficulty) = difficulty {
+        let divisor = DIFFICULTY_STRENGTH.get(difficulty).ok_or("unknown difficulty")?;
+        total = (total as f64 / divisor + 0.5) as i64;
+    }
+    i32::try_from(total).map_err(|_| "battle experience overflow".into())
+}
+
+/// Share the experience among the living heroes and raise their levels (`240e40`,
+/// `32bc30`).
+fn give_experience(army: &mut MapArmy, amount: i32) -> Result<Vec<HeroGain>, String> {
+    let levels = std::array::from_fn(|i| match &army.army.slots[i] {
+        Some(Slot::Hero(h)) if !h.dead => Some(h.level),
+        _ => None,
+    });
+    let shares = share_experience(amount, levels);
+    let mut gains = Vec::new();
+    for (slot, (member, share)) in army.army.slots.iter_mut().zip(shares).enumerate() {
+        let Some(Slot::Hero(hero)) = member else { continue };
+        if hero.dead || share <= 0 {
+            continue;
+        }
+        hero.experience = hero.experience.saturating_add(share.unsigned_abs());
+        let gained = raise_level(hero)?;
+        gains.push(HeroGain { slot, experience: share, level: hero.level, levels_gained: gained });
+    }
+    Ok(gains)
+}
+
+/// Bring the hero's level up to its experience; returns the levels gained. Each level
+/// also gives a skill of the player's choice: that is #105, so here it is only counted.
+fn raise_level(hero: &mut Hero) -> Result<u32, String> {
+    let reached = level_for_experience(hero.experience);
+    let mut gained = 0;
+    while hero.level < reached {
+        let old = hit_points(hero)?;
+        hero.level += 1;
+        let new = hit_points(hero)?;
+        // The hero keeps the same share of its health, in whole percent.
+        hero.wounds = new - new * ((old - hero.wounds) * 100 / old) / 100;
+        hero.skill_choices += 1;
+        gained += 1;
+    }
+    Ok(gained)
+}

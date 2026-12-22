@@ -15,7 +15,8 @@
 //! - in particular ability 0x42, stone gaze (HP-based bonus damage through effect 0x98, see
 //!   `damage::finalize_attack_damage`) never fires: deciding whether the effect may touch
 //!   the target needs spell rules we don't have yet, so `HitOptions::ability_42` stays `None`;
-//! - the winner's heroes each get the experience of every enemy creature killed.
+//!
+//! What the battle does to the map ([`outcome`]) is the game's again.
 
 pub mod attack_angles;
 pub mod deployment;
@@ -28,10 +29,12 @@ pub mod melee_command;
 pub mod morale;
 pub mod move_command;
 pub mod move_points;
+pub mod outcome;
 pub mod path;
 pub mod path_prepare;
 pub mod path_template;
 pub mod retaliation;
+pub mod rewards;
 pub mod scenery;
 pub mod shooting;
 pub mod state;
@@ -40,6 +43,7 @@ pub mod threats;
 pub mod wall_line;
 pub mod wounds;
 pub mod zone_of_control;
+pub use outcome::{settle, Aftermath, BattleResult, Left};
 pub use state::BattleState;
 
 use serde::{Deserialize, Serialize};
@@ -87,8 +91,6 @@ pub struct BattleOutcome {
     /// Creatures killed per slot, for each side.
     pub attacker_losses: [i32; SLOTS],
     pub defender_losses: [i32; SLOTS],
-    /// Experience for each hero of the winning side.
-    pub experience: u32,
     pub log: Vec<BattleEvent>,
 }
 
@@ -247,7 +249,6 @@ pub fn fight(attacker: &Army, defender: &Army, creatures: &[CreatureStats], dice
     let winner = if side_alive(&fighters, Side::Attacker) { Side::Attacker } else { Side::Defender };
     let mut armies = [attacker.clone(), defender.clone()];
     let mut losses = [[0; SLOTS]; 2];
-    let mut experience: u32 = 0;
     for f in &fighters {
         let i = (f.side == Side::Defender) as usize;
         losses[i][f.slot] = f.killed;
@@ -256,9 +257,6 @@ pub fn fight(attacker: &Army, defender: &Army, creatures: &[CreatureStats], dice
             _ => None,
         };
         armies[i].slots[f.slot] = survivors;
-        if f.side != winner {
-            experience += (f.killed.max(0) as u32) * f.stats.experience.max(0) as u32;
-        }
     }
     let [attacker, defender] = armies;
     BattleOutcome {
@@ -267,8 +265,29 @@ pub fn fight(attacker: &Army, defender: &Army, creatures: &[CreatureStats], dice
         defender,
         attacker_losses: losses[0],
         defender_losses: losses[1],
-        experience,
         log,
+    }
+}
+
+impl BattleOutcome {
+    /// The outcome in the form the rules after a battle take. Heroes don't fight here:
+    /// the winner's come out as they went in, the loser's are lost with their army.
+    pub fn result(&self) -> BattleResult {
+        let side = |army: &Army, losses: &[i32; SLOTS], won: bool| {
+            std::array::from_fn(|i| match &army.slots[i] {
+                Some(Slot::Hero(h)) if h.dead => None,
+                Some(Slot::Hero(h)) => Some(Left { count: i32::from(won), wounds: h.wounds }),
+                Some(Slot::Creatures(s)) => Some(Left { count: s.count, wounds: 0 }),
+                None => (losses[i] > 0).then_some(Left { count: 0, wounds: 0 }),
+            })
+        };
+        BattleResult {
+            winner: Some(self.winner),
+            left: [
+                side(&self.attacker, &self.attacker_losses, self.winner == Side::Attacker),
+                side(&self.defender, &self.defender_losses, self.winner == Side::Defender),
+            ],
+        }
     }
 }
 
@@ -276,41 +295,27 @@ pub fn fight(attacker: &Army, defender: &Army, creatures: &[CreatureStats], dice
 #[derive(Debug, Clone, PartialEq)]
 pub struct BattleReport {
     pub outcome: BattleOutcome,
-    /// The army taken off the map: the loser.
-    pub removed: ArmyId,
+    pub aftermath: Aftermath,
 }
 
-/// Army `attacker` attacks army `defender` on the map: fight, then write the result
-/// back. The winner keeps its survivors and its heroes get the experience; the loser is
-/// taken off the map with its heroes (what really happens to beaten heroes, and how
-/// experience turns into levels, is still to be found in the exe).
+/// Army `attacker` attacks army `defender` on the map: fight, then write the result back
+/// by the game's rules ([`outcome::settle`]).
 ///
 /// The battle's seed is one number from the game's global generator, as in the game.
-/// `None` if either army doesn't exist.
+/// An error if either army doesn't exist or holds a creature without stats.
 pub fn attack(
     state: &mut GameState,
     attacker: ArmyId,
     defender: ArmyId,
     creatures: &[CreatureStats],
     rng: &mut GlobalRandom,
-) -> Option<BattleReport> {
-    let a = state.army(attacker)?.army.clone();
-    let d = state.army(defender)?.army.clone();
+) -> Result<BattleReport, String> {
+    let army = |id| state.army(id).map(|a| a.army.clone()).ok_or("no such army on the map");
+    let (a, d) = (army(attacker)?, army(defender)?);
     let mut dice = CombatRandom::new(rng.next(), DICE_ID_MODULUS);
     let outcome = fight(&a, &d, creatures, &mut dice);
-    let (winner, loser, survivors) = match outcome.winner {
-        Side::Attacker => (attacker, defender, &outcome.attacker),
-        Side::Defender => (defender, attacker, &outcome.defender),
-    };
-    let won = state.army_mut(winner).expect("looked up above");
-    won.army = survivors.clone();
-    for slot in won.army.slots.iter_mut().flatten() {
-        if let Slot::Hero(h) = slot {
-            h.experience += outcome.experience;
-        }
-    }
-    state.remove_army(loser);
-    Some(BattleReport { outcome, removed: loser })
+    let aftermath = settle(state, attacker, defender, &outcome.result(), creatures)?;
+    Ok(BattleReport { outcome, aftermath })
 }
 
 /// Fighter `from` hits fighter `to`: the game's dice and damage formula, no luck.
@@ -386,7 +391,6 @@ mod tests {
         assert_eq!(out.winner, Side::Attacker);
         assert!(out.defender.is_empty());
         assert_eq!(out.defender_losses[0], 30);
-        assert_eq!(out.experience, 30 * 7);
         // the hero is still there, and the survivors are fewer or as many as before
         assert_eq!(out.attacker.heroes().count(), 1);
         let left = out.attacker.stacks().next().map_or(0, |s| s.count);
@@ -430,7 +434,8 @@ mod tests {
         assert_eq!(events.last(), Some(&MoveEvent::Attack { defender: monsters }));
         let report = attack(&mut g, hero, monsters, &stats, &mut GlobalRandom::new(5)).unwrap();
 
-        assert_eq!(report.removed, monsters);
+        assert_eq!(report.aftermath.removed, [monsters]);
+        assert_eq!(report.aftermath.experience, 30 * 7);
         assert!(g.army(monsters).is_none());
         let after = g.army(hero).unwrap();
         assert_eq!(after.army.heroes().next().unwrap().experience, 30 * 7);
@@ -447,7 +452,6 @@ mod tests {
         let monsters = Army::of(&[Stack { creature: 0, count: 3 }]);
         let out = fight(&lonely, &monsters, &stats, &mut CombatRandom::new(1, DICE_ID_MODULUS));
         assert_eq!(out.winner, Side::Defender);
-        assert_eq!(out.experience, 0);
         assert!(out.log.is_empty());
     }
 }

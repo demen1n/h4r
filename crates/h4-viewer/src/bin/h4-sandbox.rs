@@ -324,13 +324,6 @@ fn next_turn(battle: &mut BattleState) -> Result<Option<UnitId>, String> {
     battle.begin_next_turn()
 }
 
-/// The side that has lost every stack, if any.
-fn loser(battle: &BattleState) -> Option<Side> {
-    [Side::Attacker, Side::Defender]
-        .into_iter()
-        .find(|&side| !battle.units().iter().any(|u| u.side == side && u.alive()))
-}
-
 /// The name of a unit's `combat_actor` resource.
 fn model_name(unit: &BattleUnit) -> Result<String, String> {
     match &unit.kind {
@@ -565,7 +558,7 @@ async fn main() {
         clock += get_frame_time();
         let scale = (screen_width() / 1180.).min((screen_height() - TOP) / 1024.).max(0.01);
         let origin = vec2((screen_width() - 1180. * scale) / 2., TOP);
-        let over = loser(&battle);
+        let over = battle.result();
         // Make sure someone is acting.
         if over.is_none() && battle.turns().active.is_none() {
             if let Err(e) = next_turn(&mut battle) {
@@ -587,7 +580,7 @@ async fn main() {
         } else {
             None
         };
-        if let (Some(order), Some(active), None) = (order, active, over) {
+        if let (Some(order), Some(active), None) = (order, active, &over) {
             let who = name(&battle, active);
             let result = match order.as_str() {
                 "w" => battle.wait().map(|_| "waits".to_string()),
@@ -712,8 +705,11 @@ async fn main() {
             draw_text(count.to_string(), center.x - 11., center.y + 17., 18., WHITE);
         }
         // Text.
-        let headline = match (over, active) {
-            (Some(side), _) => format!("Battle over: the {side:?} side lost every stack."),
+        let headline = match (&over, active) {
+            (Some(result), _) => match result.winner {
+                Some(side) => format!("Battle over: the {side:?} side won."),
+                None => "Battle over: nobody is left.".into(),
+            },
             (None, Some(a)) => format!(
                 "Round {} - {} ({:?}): click a cell to move, an enemy to attack{}; W wait, D defend, G grid",
                 battle.turns().round,

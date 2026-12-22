@@ -12,13 +12,13 @@
 use std::collections::BTreeMap;
 
 use h4_formats::archive::Resources;
-use h4_rules::battle::{self, Side};
+use h4_rules::battle::{self, Aftermath, Side};
 use h4_rules::creatures::{CreatureStats, KEYWORDS};
 use h4_rules::heroes::BASE_CLASSES;
 use h4_rules::movement::{self, MoveEvent, Obstacle};
 use h4_rules::random::GlobalRandom;
 use h4_rules::turns;
-use h4_state::army::{Army, ArmyId, Slot};
+use h4_state::army::{Army, ArmyId, Slot, Stack};
 use h4_state::GameState;
 
 use crate::actor_view::Actors;
@@ -203,20 +203,23 @@ impl Play {
 
     fn fight(&mut self, attacker: ArmyId, defender: ArmyId) {
         let enemy = self.state.army(defender).map(|a| describe(&a.army)).unwrap_or_default();
-        let Some(report) = battle::attack(&mut self.state, attacker, defender, &self.creatures, &mut self.rng) else {
-            return;
-        };
-        self.figures.remove(&report.removed);
-        let o = &report.outcome;
-        let killed: i32 = o.defender_losses.iter().sum();
-        let lost: i32 = o.attacker_losses.iter().sum();
-        self.message = match o.winner {
-            Side::Attacker => {
-                format!("won against {enemy}: killed {killed}, lost {lost}, heroes +{} experience", o.experience)
+        let report = match battle::attack(&mut self.state, attacker, defender, &self.creatures, &mut self.rng) {
+            Ok(report) => report,
+            Err(e) => {
+                self.message = format!("battle error: {e}");
+                return;
             }
+        };
+        let after = &report.aftermath;
+        for id in &after.removed {
+            self.figures.remove(id);
+        }
+        let [lost, killed] = after.losses.map(|side| side.iter().sum::<i32>());
+        self.message = match report.outcome.winner {
+            Side::Attacker => format!("won against {enemy}: killed {killed}, lost {lost}{}", rewards(after)),
             Side::Defender => format!("lost against {enemy}: killed {killed}, lost {lost}"),
         };
-        if self.selected == Some(report.removed) {
+        if self.selected.is_some_and(|id| after.removed.contains(&id)) {
             self.selected = None;
             self.select_next();
         }
@@ -275,7 +278,26 @@ impl Play {
     }
 }
 
-/// An army in words: "knight (exp 0), 20 crossbowman".
+/// What the winner got, in words.
+fn rewards(after: &Aftermath) -> String {
+    let stack = |s: &Stack| format!("{} {}", s.count, KEYWORDS.get(s.creature).unwrap_or(&"?"));
+    let mut text = String::new();
+    if !after.heroes.is_empty() {
+        text += &format!(", +{} experience", after.experience);
+    }
+    for hero in after.heroes.iter().filter(|h| h.levels_gained > 0) {
+        text += &format!(", hero in slot {} reached level {}", hero.slot + 1, hero.level);
+    }
+    for back in &after.resurrected {
+        text += &format!(", resurrected {}", stack(back));
+    }
+    if let Some(raised) = &after.raised {
+        text += &format!(", raised {}", stack(raised));
+    }
+    text
+}
+
+/// An army in words: "knight (level 1, exp 0), 20 crossbowman".
 fn describe(army: &Army) -> String {
     let members: Vec<String> = army
         .slots
@@ -284,7 +306,8 @@ fn describe(army: &Army) -> String {
         .map(|s| match s {
             Slot::Hero(h) => {
                 let class = BASE_CLASSES.get(h.class).map_or("hero", |c| c.keyword);
-                format!("{class} (exp {})", h.experience)
+                let dead = if h.dead { ", dead" } else { "" };
+                format!("{class} (level {}, exp {}{dead})", h.level, h.experience)
             }
             Slot::Creatures(c) => format!("{} {}", c.count, KEYWORDS.get(c.creature).unwrap_or(&"?")),
         })
