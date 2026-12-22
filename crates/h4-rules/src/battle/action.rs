@@ -1,0 +1,289 @@
+//! What the active unit of a battle can do, and doing it.
+//!
+//! The rules of each step live in their own modules (`move_command`, `melee_command`,
+//! `fire_field`...) and take many inputs. Here those inputs are gathered from the battle,
+//! so that whoever makes the decisions — a person through the interface, or an AI — only
+//! reads [`Options`] and answers with an [`Action`]. Nothing here chooses.
+//!
+//! The inputs the battle state can't answer yet stand at "none": spells and effects,
+//! artifacts, luck, native terrain and hero skills, auras.
+
+use std::collections::{BTreeMap, HashMap};
+
+use super::fire_field::ShotRules;
+use super::initiative::InitiativeStats;
+use super::melee_command::{ranged_attack, MeleeContext, RangedContext, RangedReport, StackRules};
+use super::morale::StrengthEffects;
+use super::move_command::{
+    approach_and_attack, attack_positions_on, move_unit, search_for, AttackOrder, MoveReport, MoveRules,
+};
+use super::move_points::MoveModifiers;
+use super::path::PathSearch;
+use super::state::{BattleState, MoraleSources, UnitId};
+use super::terrain_costs::{as_entry_costs, terrain_costs, TerrainCostInput};
+use super::zone_of_control::{zones_for, ZoneTraits};
+use crate::abilities;
+use crate::damage::School;
+
+/// One order to the active unit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Action {
+    /// Act later in this round.
+    Wait,
+    Defend,
+    /// Walk toward this footprint corner, as far as the movement goes.
+    MoveTo { at: (i32, i32) },
+    /// Walk to `stand_at` (one of the target's attack positions) and strike; if it's too
+    /// far for this turn, only walk toward it.
+    Strike { target: UnitId, stand_at: (i32, i32) },
+    Shoot { target: UnitId },
+}
+
+/// What came of an [`Action`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ActionReport {
+    Waited,
+    Defended,
+    Moved(MoveReport),
+    Struck(AttackOrder),
+    Shot(RangedReport),
+}
+
+/// A place to strike an enemy from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StrikeOption {
+    pub target: UnitId,
+    pub stand_at: (i32, i32),
+    /// Path cost of the place.
+    pub cost: u32,
+    /// The movement is enough to strike this turn.
+    pub now: bool,
+}
+
+/// An enemy that can be shot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ShotOption {
+    pub target: UnitId,
+    /// The damage is divided by this (distance, obstacles).
+    pub penalty: i32,
+}
+
+/// Everything the active unit can do. Defending is always possible.
+pub struct Options {
+    pub unit: UnitId,
+    pub movement: i32,
+    pub can_wait: bool,
+    pub shots: Vec<ShotOption>,
+    /// Every reachable place next to every enemy, near and far.
+    pub strikes: Vec<StrikeOption>,
+    /// The finished path search: which corners can be reached and at what cost.
+    pub paths: PathSearch,
+    mover: PreparedMover,
+}
+
+/// What the move rules ask about the active unit, read out of the battle beforehand: the
+/// move itself changes the battle, so it can't look there.
+struct PreparedMover {
+    movement: i32,
+    flies: bool,
+    teleports: bool,
+    long_weapon: bool,
+    terrain: Box<dyn Fn((i32, i32)) -> u32>,
+    costs: Vec<(u32, u16)>,
+}
+
+impl PreparedMover {
+    fn new(battle: &BattleState, id: UnitId) -> Result<Self, String> {
+        let movement = battle.movement_points(id, &MoveModifiers::default())?;
+        let size = battle.unit(id).and_then(|u| u.position).ok_or("the unit is not on the field")?.size;
+        let mut bits = HashMap::new();
+        for x in 0..battle.field().row_count() as i32 {
+            let Some((start, end)) = battle.field().row_bounds(x) else { continue };
+            for y in start..end {
+                // Corners whose footprint leaves the field have no terrain.
+                if let Ok(b) = battle.terrain_bits((x, y), size, Some(id)) {
+                    bits.insert((x, y), b);
+                }
+            }
+        }
+        Ok(PreparedMover {
+            movement,
+            flies: has(battle, id, abilities::FLYING),
+            teleports: has(battle, id, abilities::TELEPORT),
+            long_weapon: has(battle, id, abilities::LONG_WEAPON),
+            terrain: Box::new(move |at| bits.get(&at).copied().unwrap_or(0)),
+            costs: as_entry_costs(&terrain_costs(&TerrainCostInput { movement, ..Default::default() })),
+        })
+    }
+
+    fn rules(&self) -> MoveRules<'_> {
+        MoveRules {
+            flies: self.flies,
+            teleports: self.teleports,
+            long_weapon: self.long_weapon,
+            terrain: &*self.terrain,
+            costs: &self.costs,
+            ..MoveRules::plain(self.movement)
+        }
+    }
+}
+
+/// A unit's own abilities. Spells would add some and take some away.
+fn abilities_of(battle: &BattleState, id: UnitId) -> Vec<u8> {
+    battle.unit(id).map_or(Vec::new(), |u| u.abilities().to_vec())
+}
+
+fn has(battle: &BattleState, id: UnitId, ability: u8) -> bool {
+    battle.unit(id).is_some_and(|u| u.abilities().contains(&ability))
+}
+
+fn no_effects(_: UnitId) -> Vec<u16> {
+    Vec::new()
+}
+
+/// What the attack rules need to know about a stack: its abilities and its school (the
+/// creature's alignment, for wards).
+fn stack_rules(battle: &BattleState, id: UnitId) -> StackRules {
+    let school = match battle.unit(id).map(|u| u.alignment()) {
+        Some(0) => School::Life,
+        Some(1) => School::Order,
+        Some(2) => School::Death,
+        Some(3) => School::Chaos,
+        Some(4) => School::Nature,
+        _ => School::Might,
+    };
+    StackRules { abilities: abilities_of(battle, id), effects: Vec::new(), school }
+}
+
+/// The zones of control around the active unit.
+fn zones(battle: &BattleState, id: UnitId) -> Result<impl Fn((i32, i32)) -> [bool; 8], String> {
+    let traits: BTreeMap<UnitId, ZoneTraits> = battle
+        .units()
+        .iter()
+        .map(|u| {
+            let has = |ability| u.abilities().contains(&ability);
+            let traits = ZoneTraits {
+                long_weapon: has(abilities::LONG_WEAPON),
+                hydra_strike: has(abilities::HYDRA_STRIKE),
+                flies: has(abilities::FLYING),
+                ignores_zones: has(abilities::IGNORE_ZONES_OF_CONTROL),
+            };
+            (u.id, traits)
+        })
+        .collect();
+    zones_for(battle, id, move |id| traits.get(&id).copied().unwrap_or_default())
+}
+
+/// Start the next unit's turn, beginning a new round when the last one is over. `None`
+/// if nobody is left to act.
+pub fn next_turn(battle: &mut BattleState) -> Result<Option<UnitId>, String> {
+    if let Some(unit) = battle.begin_next_turn()? {
+        return Ok(Some(unit));
+    }
+    // Morale as the game does it: the army's alignments (undead and mechanical creatures
+    // by their abilities) and, from the second round, the loss penalty.
+    battle.update_loss_penalties(|_| StrengthEffects::default());
+    let ability = |id: UnitId, a: u8| has(battle, id, a);
+    let sources = MoraleSources {
+        member_bonus: 0,
+        member_morale_effect: false,
+        influence: 0,
+        has_ability: &ability,
+        has_effect: &|_| false,
+    };
+    let stats = battle
+        .units()
+        .iter()
+        .map(|u| Ok((u.id, InitiativeStats { speed: u.speed(), morale: battle.morale(u.id, &sources)? })))
+        .collect::<Result<Vec<_>, String>>()?;
+    battle.begin_initiative_round(&stats)?;
+    battle.begin_next_turn()
+}
+
+/// What the unit whose turn it is can do.
+pub fn options(battle: &BattleState) -> Result<Options, String> {
+    let unit = battle.turns().active.ok_or("there is no active turn")?;
+    let side = battle.unit(unit).ok_or("unknown battle unit")?.side;
+    let mover = PreparedMover::new(battle, unit)?;
+    let rules = mover.rules();
+    let paths = search_for(battle, unit, &rules, zones(battle, unit)?)?;
+    let abilities = |id| abilities_of(battle, id);
+    let shot_rules = ShotRules { abilities: &abilities, effects: &no_effects };
+
+    let (mut shots, mut strikes) = (Vec::new(), Vec::new());
+    for enemy in battle.units().iter().filter(|u| u.side != side && u.alive() && u.position.is_some()) {
+        let target = enemy.id;
+        let penalty = battle.shot_penalty(unit, target, &shot_rules)?;
+        if penalty > 0 {
+            shots.push(ShotOption { target, penalty });
+        }
+        for place in attack_positions_on(battle, &paths, unit, target, &rules)? {
+            let now = i64::from(place.cost) <= i64::from(mover.movement);
+            strikes.push(StrikeOption { target, stand_at: place.at, cost: place.cost, now });
+        }
+    }
+    let can_wait = battle
+        .turns()
+        .initiative
+        .as_ref()
+        .is_some_and(|round| round.entries.iter().any(|e| e.unit == unit && !e.waiting));
+    let movement = mover.movement;
+    Ok(Options { unit, movement, can_wait, shots, strikes, paths, mover })
+}
+
+/// Carry out an order of the active unit and end its turn. `options` must come from this
+/// same battle. An error leaves the battle as it was.
+pub fn perform(battle: &mut BattleState, options: &Options, action: Action) -> Result<ActionReport, String> {
+    let before = battle.clone();
+    let result = perform_unchecked(battle, options, action);
+    if result.is_err() {
+        *battle = before;
+    }
+    result
+}
+
+fn perform_unchecked(battle: &mut BattleState, options: &Options, action: Action) -> Result<ActionReport, String> {
+    let unit = options.unit;
+    if battle.turns().active != Some(unit) {
+        return Err("these options belong to another turn".into());
+    }
+    let rules = options.mover.rules();
+    let report = match action {
+        // These two end the turn themselves.
+        Action::Wait => return battle.wait().map(|_| ActionReport::Waited),
+        Action::Defend => return battle.defend().map(|_| ActionReport::Defended),
+        Action::MoveTo { at } => {
+            let zone = zones(battle, unit)?;
+            ActionReport::Moved(move_unit(battle, unit, at, &rules, zone)?)
+        }
+        Action::Strike { target, stand_at } => {
+            let context = MeleeContext {
+                attacker: stack_rules(battle, unit),
+                target: stack_rules(battle, target),
+                ..Default::default()
+            };
+            let zone = zones(battle, unit)?;
+            ActionReport::Struck(approach_and_attack(battle, unit, target, stand_at, &rules, zone, &context)?)
+        }
+        Action::Shoot { target } => {
+            let shot = options.shots.iter().find(|s| s.target == target).ok_or("this target can't be shot")?;
+            let abilities = |id| abilities_of(battle, id);
+            let shot_rules = ShotRules { abilities: &abilities, effects: &no_effects };
+            let threats = battle.threats_against(target, &abilities, &no_effects)?.len();
+            let context = RangedContext {
+                attacker: stack_rules(battle, unit),
+                target: stack_rules(battle, target),
+                penalty: shot.penalty,
+                return_penalty: battle.shot_penalty(target, unit, &shot_rules)?,
+                target_threats: i32::try_from(threats).expect("a battle has few units"),
+                ..Default::default()
+            };
+            ActionReport::Shot(ranged_attack(battle, unit, target, &context)?)
+        }
+    };
+    // A unit killed by the answer to its attack has no turn left to finish.
+    if battle.turns().active == Some(unit) {
+        battle.finish_turn()?;
+    }
+    Ok(report)
+}

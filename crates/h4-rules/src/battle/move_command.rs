@@ -299,7 +299,7 @@ pub fn approach_and_attack(
         return Err("only the unit whose turn it is can attack".into());
     }
     let search = search_for(state, attacker, rules, zone)?;
-    if !positions_on(state, &search, attacker, target, rules)?.iter().any(|p| p.at == stand_at) {
+    if !attack_positions_on(state, &search, attacker, target, rules)?.iter().any(|p| p.at == stand_at) {
         return Err("not an attack position against this target".into());
     }
     let cell = *search.map.cell(stand_at).ok_or("the attack position is off the field")?;
@@ -379,10 +379,11 @@ pub fn attack_positions_against(
     zone: impl FnMut((i32, i32)) -> [bool; 8],
 ) -> Result<Vec<AttackPosition>, String> {
     let search = search_for(state, attacker, rules, zone)?;
-    positions_on(state, &search, attacker, target, rules)
+    attack_positions_on(state, &search, attacker, target, rules)
 }
 
-fn positions_on(
+/// [`attack_positions_against`] on a finished search, to ask about several targets.
+pub(super) fn attack_positions_on(
     state: &BattleState,
     search: &PathSearch,
     attacker: UnitId,
