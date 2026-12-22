@@ -3,8 +3,10 @@
 //! The state is the truth. Walking, battles and turns are done by `h4_rules` on the state
 //! at once, and the figures ([`Mover`]) only catch up on screen: when a click comes, the
 //! walk is decided and the army is already at its end in the state; its figure then walks
-//! the steps, and a battle at the end of the walk starts when the figure has arrived. There
-//! is no battle screen yet: the computer plays both sides, one turn a frame.
+//! the steps, and a battle at the end of the walk starts when the figure has arrived. A
+//! battle with a human player in it opens the battle screen ([`BattleScreen`]); the others,
+//! and all of them with [`BattleSettings::auto`], are played by the computer behind the
+//! map, one turn a frame.
 //!
 //! What a player can do: pick one of their armies, walk it, attack by walking onto an
 //! enemy, end the turn. Players who aren't human have no AI yet and pass their turn at
@@ -12,8 +14,9 @@
 
 use std::collections::BTreeMap;
 
+use h4_battle_view::files::BattleData;
 use h4_formats::archive::Resources;
-use h4_rules::battle::Aftermath;
+use h4_rules::battle::{Aftermath, Side};
 use h4_rules::creatures::{CreatureStats, KEYWORDS};
 use h4_rules::heroes::BASE_CLASSES;
 use h4_rules::map_battle::MapBattle;
@@ -25,7 +28,7 @@ use h4_state::GameState;
 
 use crate::actor_view::Actors;
 use crate::armies::ArmyLooks;
-use crate::battle_files::BattleData;
+use crate::battle_screen::{BattleOrder, BattleScreen};
 use crate::mover::Mover;
 use crate::world::Pos;
 
@@ -52,6 +55,17 @@ struct Fight {
     battle: MapBattle,
     attacker: ArmyId,
     enemy: String,
+    /// `None`: the computer plays both sides and only the result is told.
+    screen: Option<BattleScreen>,
+}
+
+/// How battles are played.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct BattleSettings {
+    /// The computer plays every battle, without showing it.
+    pub auto: bool,
+    /// Orders come from a script: the battle screen doesn't pause for anybody to see.
+    pub unattended: bool,
 }
 
 pub struct Play {
@@ -72,6 +86,7 @@ pub struct Play {
     /// The battle being fought. The armies on the map change only when it is over.
     battle: Option<Fight>,
     battle_data: BattleData,
+    pub battle_settings: BattleSettings,
     /// The last thing that happened, for the status line.
     pub message: String,
 }
@@ -99,6 +114,7 @@ impl Play {
             pending_attack: None,
             battle: None,
             battle_data,
+            battle_settings: BattleSettings::default(),
             message: String::new(),
         };
         play.rebuild_figures(actors, looks);
@@ -216,7 +232,7 @@ impl Play {
             f.update(res, dt);
         }
         if self.battle.is_some() {
-            self.play_battle_turn(actors, looks);
+            self.update_battle(actors, looks, dt);
         } else if let Some((attacker, defender)) = self.pending_attack {
             if !self.figures.get(&attacker).is_some_and(Mover::is_moving) {
                 self.pending_attack = None;
@@ -231,23 +247,80 @@ impl Play {
         let battle = self
             .battle_data
             .with_files(res, |files| MapBattle::begin(state, attacker, defender, creatures, files, rng));
-        match battle {
-            Ok(battle) => {
-                self.message = format!("fighting {enemy}...");
-                self.battle = Some(Fight { battle, attacker, enemy });
+        let battle = match battle {
+            Ok(battle) => battle,
+            Err(e) => {
+                self.message = format!("battle error: {e}");
+                return;
             }
-            Err(e) => self.message = format!("battle error: {e}"),
+        };
+        let mut by_hand = Vec::new();
+        for (side, army) in [(Side::Attacker, attacker), (Side::Defender, defender)] {
+            if self.is_human_army(army) {
+                by_hand.push(side);
+            }
+        }
+        let screen = if self.battle_settings.auto || by_hand.is_empty() {
+            None
+        } else {
+            BattleScreen::new(res, &self.battle_data, &battle, by_hand, self.battle_settings.unattended)
+                // a battle without pictures is still better than none
+                .map_err(|e| log::error!("cannot show the battle: {e}"))
+                .ok()
+        };
+        self.message = format!("fighting {enemy}...");
+        self.battle = Some(Fight { battle, attacker, enemy, screen });
+    }
+
+    /// Whether a person plays the army's owner. Neutral armies belong to nobody.
+    fn is_human_army(&self, id: ArmyId) -> bool {
+        let owner = self.state.army(id).and_then(|a| a.owner);
+        owner.is_some_and(|color| self.state.players.iter().any(|p| p.color == color && p.human))
+    }
+
+    /// A battle fills the window instead of the map.
+    pub fn in_battle(&self) -> bool {
+        self.battle.as_ref().is_some_and(|f| f.screen.is_some())
+    }
+
+    /// The battle on screen waits for the player's order.
+    pub fn battle_waits_for_order(&self) -> bool {
+        self.battle.as_ref().and_then(|f| f.screen.as_ref()).is_some_and(BattleScreen::waits_for_order)
+    }
+
+    /// Mouse and keyboard during a battle on screen.
+    pub fn read_battle_input(&mut self) {
+        let Some(Fight { battle, screen: Some(screen), .. }) = &mut self.battle else { return };
+        if let Some(order) = screen.read_input(battle) {
+            screen.order(battle, order);
         }
     }
 
-    /// One unit's turn in the battle: the computer thinks for a few hundredths of a second,
-    /// so a turn a frame keeps the window alive. After the last one the result is written
-    /// to the map.
-    fn play_battle_turn(&mut self, actors: &Actors, looks: &ArmyLooks) {
+    /// An order to the battle on screen from a script.
+    pub fn battle_order(&mut self, order: BattleOrder) {
+        if let Some(Fight { battle, screen: Some(screen), .. }) = &mut self.battle {
+            screen.order(battle, order);
+        }
+    }
+
+    pub fn draw_battle(&mut self, res: &Resources) {
+        if let Some(Fight { battle, screen: Some(screen), .. }) = &mut self.battle {
+            screen.draw(res, battle);
+        }
+    }
+
+    /// Go on with the battle, on its screen or behind the map. The computer thinks for a
+    /// few hundredths of a second, so at most one turn a frame keeps the window alive.
+    /// After the battle the result is written to the map.
+    fn update_battle(&mut self, actors: &Actors, looks: &ArmyLooks, dt: f32) {
         let Some(fight) = &mut self.battle else { return };
-        let aftermath = match fight.battle.play_turn() {
-            Ok(()) if !fight.battle.is_over() => return,
-            Ok(()) => fight.battle.finish(&mut self.state, &self.creatures),
+        let done = match &mut fight.screen {
+            Some(screen) => screen.update(&mut fight.battle, dt),
+            None => fight.battle.play_turn().map(|_| fight.battle.is_over()),
+        };
+        let aftermath = match done {
+            Ok(false) => return,
+            Ok(true) => fight.battle.finish(&mut self.state, &self.creatures),
             Err(e) => Err(e),
         };
         let rounds = fight.battle.battle.turns().round;

@@ -6,6 +6,7 @@ use h4_formats::archive::{data_dir, Resources};
 use h4_formats::combat_actor::CombatActorModel;
 use h4_formats::combat_object::{CombatHeaderTable, CombatObject};
 use h4_formats::table::Table;
+use h4_rules::battle::action::{options, perform, Action, ActionReport};
 use h4_rules::battle::start::{BattleFiles, SceneryFiles};
 use h4_rules::battle::Side;
 use h4_rules::battlefield::PlacedObstacle;
@@ -94,6 +95,30 @@ fn walk_attack_and_write_back() {
     // now the way is free: the army can step onto the lair
     let events = movement::move_army(&mut g, hero, &[at(2, 7)], &stats).unwrap();
     assert_eq!(events, [MoveEvent::Stepped { to: at(2, 7), cost: 100 }]);
+}
+
+/// A person orders one side and the computer plays the other, as on the battle screen.
+#[test]
+fn a_person_and_the_computer_take_turns() {
+    let stats = stats();
+    let (mut g, hero, monsters) =
+        game(Army::of(&[Stack { creature: 1, count: 3 }]), Army::of(&[Stack { creature: 0, count: 20 }]));
+    let mut battle = MapBattle::begin(&g, hero, monsters, &stats, &BARE, &mut GlobalRandom::new(5)).unwrap();
+    let mut defended = 0;
+    while let Some(unit) = battle.begin_turn().unwrap() {
+        assert_eq!(battle.begin_turn().unwrap(), Some(unit), "asking again doesn't skip a turn");
+        if battle.battle.unit(unit).unwrap().side == Side::Attacker {
+            let options = options(&battle.battle).unwrap();
+            let report = perform(&mut battle.battle, &options, Action::Defend).unwrap();
+            assert_eq!(report, ActionReport::Defended);
+            defended += 1;
+        } else {
+            assert!(battle.play_turn().unwrap().is_some());
+        }
+    }
+    assert!(defended > 0);
+    assert_eq!(battle.play_turn().unwrap(), None, "nothing happens after the end");
+    assert_eq!(battle.finish(&mut g, &stats).unwrap().winner, Some(monsters));
 }
 
 #[test]

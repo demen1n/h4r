@@ -35,12 +35,12 @@ The screenshots show original game data rendered by h4r. The data is read from a
 | Original maps (`.h4c`) | ✅ All 106 in the reference installation are read; scripts are not executed |
 | Adventure map rendering | 🟡 Terrain, roads, elevation, objects, and armies; not yet compared pixel-for-pixel with the original |
 | Movement and turns | 🟡 Movement costs, paths, new days, neutral growth, and overnight healing of heroes; no ships, skills, or weeks/months |
-| Combat | 🟡 Playable in a separate sandbox, by hand or against a simple AI; on the map the computer plays it for both sides. No spells or sieges |
+| Combat | 🟡 Battles of the adventure map are played by hand against a simple AI; there is also a separate sandbox. No spells or sieges |
 | Heroes | 🟡 Fight in battles, gain experience and levels; no skill choice, artifacts, or spells |
 | Towns, adventure objects | 🔴 Not yet: objects are shown but cannot be visited |
 | Original AI, saves, sound, campaigns | 🔴 Not yet |
 
-Current focus: letting the player fight the battles of the adventure map by hand, and verifying recovered rules against the original executable.
+Current focus: the combat interface, creature abilities and animations in battle, and verifying recovered rules against the original executable.
 
 **Help is welcome.** Code review, reverse engineering, testing, documentation, and knowledge of Heroes IV all help move the project forward. See [Contributing](#contributing).
 
@@ -70,13 +70,13 @@ The project still needs experienced eyes. Independent review of the code and res
 - Displays real adventure maps with animated armies, roads, terrain transitions, and elevation.
 - Implements an initial game state, army movement, turn changes, new days, neutral stack growth, and random object placement.
 - Has a complete prototype flow from movement through an attack to updating the map and ending the turn.
-- Fights battles on a real battlefield in the [battle sandbox](#battle-sandbox): obstacles, deployment, initiative and morale, movement and zones of control, melee with retaliation, shooting, and heroes in the ranks.
+- Fights battles on a real battlefield, by hand on the adventure map and in the [battle sandbox](#battle-sandbox): obstacles, deployment, initiative and morale, movement and zones of control, melee with retaliation, shooting, and heroes in the ranks.
 - Ends battles by the original rules: losses, dead and wounded heroes, experience and levels, necromancy, and the resurrection skill.
 - Has a simple computer opponent for battles. It is our own stand-in, not the original's AI.
 - Reads combat animation definitions and provides a viewer using their direction mappings and frame rates.
 - Includes more than 280 tests covering formats, malformed input, rules, and integration with locally installed game data. Many rules are checked against answers recorded by running the original executable's own code.
 
-**Battles on the adventure map are automatic for now.** An attack is fought on a battlefield by the same rules as in the sandbox, heroes included, but the computer plays both sides and only the result is shown. Battles can be played by hand only in the sandbox. There are no spells, sieges, or battle backdrop, and many creature abilities do nothing yet.
+**An attack on the adventure map opens a battle.** You give orders to your units, heroes included, and the computer moves the monsters; it can also finish the battle for you (`A`). The screen is a simple one of ours: units stand still instead of playing their attacks, and there is no combat panel, results window, retreat, or surrender. There are no spells, sieges, or battle backdrop, and many creature abilities do nothing yet.
 
 There is no original AI, full town or adventure-object interaction, playable campaign progression, saving/loading, or sound playback in the prototype yet. Multiplayer and a map editor are outside the initial release scope.
 
@@ -148,6 +148,15 @@ The prototype can add a test army if the current player has none on the displaye
 | `Space` | Center on the selected army |
 | `Enter` | End the turn |
 
+In a battle:
+
+| Control | Action |
+| --- | --- |
+| Left click | Move the active unit, or attack an enemy (shooters shoot); after the battle, return to the map |
+| `W` / `D` | Wait / defend |
+| `A` | Let the computer play for you, or take command back |
+| `G` | Toggle the grid |
+
 Optional environment variables:
 
 | Variable | Purpose |
@@ -161,7 +170,8 @@ Optional environment variables:
 | `H4_FOOTPRINTS=1` | Outline object footprints |
 | `H4_OVERVIEW=1` | Start with an overview of the map |
 | `H4_SCREENSHOT=out.png` | Capture a rendered frame and exit; requires a graphics environment |
-| `H4_ORDERS="10,30;end;tab;level"` | Execute scripted movement and turn commands; useful with screenshots |
+| `H4_ORDERS="10,30;end;tab;level"` | Execute scripted movement and turn commands; useful with screenshots. In a battle: `x,y` (a cell), `w`, `d`, `auto` |
+| `H4_AUTO_BATTLE=1` | The computer plays all battles and only the result is shown |
 
 Applications and resource-check examples use `log` + `env_logger`. Diagnostics go to stderr with a level and module target; normal CLI reports remain on stdout. Set `RUST_LOG=debug` for all diagnostics or select modules (Rust targets use underscores, e.g. `h4_rules=warn`). `RUST_LOG=off` silences logs; CLI usage and returned errors are still displayed.
 
@@ -227,7 +237,8 @@ cargo run -p h4-formats --example check_combat_actors -- "/path/to/Heroes IV/dat
 | `h4-formats` | Read and decode original game files |
 | `h4-state` | Game state as plain data, without graphics or rules |
 | `h4-rules` | Game rules and state transitions, without graphics |
-| `h4-game` | Adventure map prototype, rendering, and input |
+| `h4-battle-view` | Battlefield drawing and clicks, shared by the game and the viewers |
+| `h4-game` | Adventure map prototype with the battle screen, rendering, and input |
 | `h4-viewer` | Animation and battlefield viewers, the battle sandbox, and PNG export |
 
 Rules are kept separate from rendering so they can be tested and compared with the original executable independently.

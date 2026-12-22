@@ -15,9 +15,9 @@ use h4_rules::obstruction::open_cut_off_areas;
 use h4_rules::random::CombatRandom;
 use macroquad::prelude::*;
 
-#[path = "../scenery_view.rs"]
-mod scenery_view;
-use scenery_view::{draw_backdrop, draw_part, load_backdrop, load_scenery, Backdrop, Scenery, SceneryPart};
+use h4_battle_view::scenery::{
+    self, draw_backdrop, draw_part, load_backdrop, load_scenery, Backdrop, Scenery, SceneryPart,
+};
 
 /// Ground under the backdrop for automatic obstacles (T cycles): terrain id and name.
 /// The game takes it from the adventure map around the battle; not ported yet.
@@ -391,7 +391,7 @@ async fn main() {
                 if let Some(Ok(sprite)) = sprites.get(&p.model) {
                     // Project directly: a model origin may be outside stored
                     // rows even when its visible pieces intersect the field.
-                    let at = scenery_view::cell_corner(p.at.0, p.at.1);
+                    let at = scenery::cell_corner(p.at.0, p.at.1);
                     draw_order.extend(
                         sprite
                             .parts

@@ -1,0 +1,215 @@
+//! The battle on screen: the player gives orders to their units, the computer
+//! (`h4_rules::combat_ai`, ours, not the game's) moves the others.
+//!
+//! The battle itself belongs to the rules ([`MapBattle`]); this is only what shows it and
+//! turns clicks into its actions. The panel, the log window and the results window of the
+//! game are #115; retreat and surrender are #73.
+
+use h4_battle_view::files::BattleData;
+use h4_battle_view::orders::{action_at, describe, name, preview, Preview};
+use h4_battle_view::view::{BattleView, Layout, Marks};
+use h4_formats::archive::Resources;
+use h4_rules::battle::action::{options, perform, Action, Options};
+use h4_rules::battle::Side;
+use h4_rules::map_battle::MapBattle;
+use macroquad::prelude::*;
+
+/// Seconds between the computer's actions, to see what each did.
+const AI_PAUSE: f32 = 0.7;
+/// Room for the text above the field.
+const TOP: f32 = 130.;
+/// The line with the keys below the field.
+const BOTTOM: f32 = 30.;
+const LOG_LINES: usize = 4;
+
+/// What the player can say during a battle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BattleOrder {
+    /// A click on a cell of the field: walk there or attack who stands there.
+    Cell((i32, i32)),
+    Wait,
+    Defend,
+    /// Let the computer play for the player too, or take the units back.
+    ToggleAuto,
+    /// Close the screen of a finished battle.
+    Leave,
+}
+
+pub struct BattleScreen {
+    view: BattleView,
+    /// The sides played by a person.
+    by_hand: Vec<Side>,
+    /// The computer plays for everybody.
+    auto: bool,
+    /// Nobody is watching (scripted orders): no pauses, and a finished battle closes itself.
+    unattended: bool,
+    /// What the player's unit can do; made when its turn comes, as it takes a path search.
+    options: Option<Options>,
+    /// The player has closed the finished battle.
+    left: bool,
+    grid: bool,
+    log: Vec<String>,
+    clock: f32,
+    /// Seconds since the last action.
+    since_action: f32,
+}
+
+impl BattleScreen {
+    pub fn new(
+        res: &Resources,
+        data: &BattleData,
+        battle: &MapBattle,
+        by_hand: Vec<Side>,
+        unattended: bool,
+    ) -> Result<BattleScreen, String> {
+        Ok(BattleScreen {
+            view: BattleView::new(res, data, &battle.battle, battle.scenery.clone())?,
+            by_hand,
+            auto: false,
+            unattended,
+            options: None,
+            left: false,
+            grid: false,
+            log: Vec::new(),
+            clock: 0.,
+            since_action: 0.,
+        })
+    }
+
+    /// The battle stands still until the player says something.
+    pub fn waits_for_order(&self) -> bool {
+        self.options.is_some()
+    }
+
+    /// Go on by `dt` seconds: start the next turn, let the computer act if it's its turn.
+    /// Returns whether the screen can be closed. An error means the battle can't go on.
+    pub fn update(&mut self, battle: &mut MapBattle, dt: f32) -> Result<bool, String> {
+        self.clock += dt;
+        self.since_action += dt;
+        let Some(unit) = battle.begin_turn()? else { return Ok(self.left || self.unattended) };
+        if self.options.is_some() {
+            return Ok(false);
+        }
+        let side = battle.battle.unit(unit).ok_or("unknown battle unit")?.side;
+        if self.by_hand.contains(&side) && !self.auto {
+            self.options = Some(options(&battle.battle)?);
+        } else if self.auto || self.unattended || self.since_action > AI_PAUSE {
+            let who = name(&battle.battle, unit);
+            if let Some(report) = battle.play_turn()? {
+                self.say(format!("{who} {}", describe(&report)));
+            }
+            self.since_action = 0.;
+        }
+        Ok(false)
+    }
+
+    /// Carry out what the player said. Orders for a unit are ignored while the computer
+    /// moves; one that can't be done leaves the turn to the player.
+    pub fn order(&mut self, battle: &mut MapBattle, order: BattleOrder) {
+        let options = match order {
+            BattleOrder::Leave => {
+                self.left = battle.is_over();
+                return;
+            }
+            BattleOrder::ToggleAuto => {
+                self.auto = !self.auto;
+                self.options = None;
+                return;
+            }
+            _ => match self.options.take() {
+                Some(options) => options,
+                None => return,
+            },
+        };
+        let who = name(&battle.battle, options.unit);
+        let action = match order {
+            BattleOrder::Cell(cell) => action_at(&battle.battle, &options, cell),
+            BattleOrder::Wait => Ok(Action::Wait),
+            _ => Ok(Action::Defend),
+        };
+        match action.and_then(|action| perform(&mut battle.battle, &options, action)) {
+            Ok(report) => {
+                self.say(format!("{who} {}", describe(&report)));
+                self.since_action = 0.;
+            }
+            Err(e) => {
+                self.say(format!("{who}: {e}"));
+                self.options = Some(options); // still this unit's turn
+            }
+        }
+    }
+
+    fn say(&mut self, line: String) {
+        log::info!("{line}");
+        self.log.push(line);
+    }
+
+    /// The order the mouse or the keyboard gives in this frame.
+    pub fn read_input(&mut self, battle: &MapBattle) -> Option<BattleOrder> {
+        if is_key_pressed(KeyCode::G) {
+            self.grid = !self.grid;
+        }
+        let clicked = is_mouse_button_pressed(MouseButton::Left);
+        if battle.is_over() {
+            let close = clicked || is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::Space);
+            return close.then_some(BattleOrder::Leave);
+        }
+        if is_key_pressed(KeyCode::A) {
+            Some(BattleOrder::ToggleAuto)
+        } else if is_key_pressed(KeyCode::W) {
+            Some(BattleOrder::Wait)
+        } else if is_key_pressed(KeyCode::D) {
+            Some(BattleOrder::Defend)
+        } else if clicked && mouse_position().1 >= TOP {
+            Some(BattleOrder::Cell(layout().cell_at(Vec2::from(mouse_position()))))
+        } else {
+            None
+        }
+    }
+
+    pub fn draw(&mut self, res: &Resources, battle: &MapBattle) {
+        let layout = layout();
+        let state = &battle.battle;
+        let under_mouse = self.options.as_ref().and_then(|options| {
+            let mouse = Vec2::from(mouse_position());
+            (mouse.y >= TOP).then(|| preview(state, options, layout.cell_at(mouse))).flatten()
+        });
+        let place = under_mouse.as_ref().and_then(|p| p.place);
+        let marks = Marks { active: state.turns().active, place, grid: self.grid };
+        self.view.draw(res, state, &layout, &marks, self.clock);
+
+        draw_rectangle(0., 0., screen_width(), TOP, Color::new(0., 0., 0., 0.55));
+        draw_text(self.headline(battle, under_mouse.as_ref()), 12., 24., 22., WHITE);
+        for (i, line) in self.log.iter().rev().take(LOG_LINES).enumerate() {
+            draw_text(line, 12., 48. + 19. * i as f32, 18., LIGHTGRAY);
+        }
+        draw_rectangle(0., screen_height() - BOTTOM, screen_width(), BOTTOM, Color::new(0., 0., 0., 0.55));
+        let auto = if self.auto { "A: take command" } else { "A: let the computer play" };
+        let keys = format!("click: move / attack   W: wait   D: defend   {auto}   G: grid");
+        draw_text(&keys, 12., screen_height() - 11., 18., LIGHTGRAY);
+    }
+
+    fn headline(&self, battle: &MapBattle, under_mouse: Option<&Preview>) -> String {
+        let state = &battle.battle;
+        if let Some(result) = state.result() {
+            let who = match result.winner {
+                Some(side) if self.by_hand == [side] => "Victory!",
+                Some(_) if self.by_hand.len() == 1 => "Defeat.",
+                Some(Side::Attacker) => "The attacker has won.",
+                Some(Side::Defender) => "The defender has won.",
+                None => "Nobody is left.",
+            };
+            return format!("{who} Click to return to the map.");
+        }
+        let Some(active) = state.turns().active else { return String::new() };
+        let turn = format!("Round {}: {}", state.turns().round, name(state, active));
+        match under_mouse {
+            Some(p) => format!("{turn} - {}", p.text),
+            None => turn,
+        }
+    }
+}
+
+fn layout() -> Layout {
+    Layout::fit(vec2(screen_width(), screen_height() - BOTTOM), TOP)
+}
