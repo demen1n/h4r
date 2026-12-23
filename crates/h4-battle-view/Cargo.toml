@@ -8,4 +8,9 @@ description = "Drawing of Heroes of Might and Magic IV battlefields, shared by t
 [dependencies]
 h4-formats = { path = "../h4-formats" }
 h4-rules = { path = "../h4-rules" }
+h4-terrain = { path = "../h4-terrain" }
+log.workspace = true
 macroquad = "0.4"
+
+[dev-dependencies]
+h4-state = { path = "../h4-state" }

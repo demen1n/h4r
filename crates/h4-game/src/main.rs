@@ -13,7 +13,6 @@
 mod actor_view;
 mod armies;
 mod battle_screen;
-mod mosaic;
 mod mover;
 mod object_view;
 mod play;

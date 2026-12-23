@@ -10,18 +10,18 @@
 //!   `hero.archer:5+archery=4+toughness=2`;
 //! - `H4_SEED` — the battle's random seed (default 1); it also decides the obstacles;
 //! - `H4_GROUND=grass` — the ground under the field: grass, rough, swamp, volcanic, snow,
-//!   sand, dirt, subterranean (the game takes it from the map around the battle; that
-//!   generator isn't ported, so the field has no backdrop picture; preset backdrops
-//!   are sieges and bridges, which the battle state can't deploy yet);
+//!   sand, dirt, subterranean. Several joined by `+` make a small map with a battle where
+//!   they meet, also with a river: `grass+snow`, `sand+river+dirt`;
 //! - `H4_AI=defender` (or `attacker`, `both`) — the sides the computer plays; a simple AI
 //!   of ours (`h4_rules::combat_ai`), not the game's. `H4_AI_LOG=1` prints its choices;
 //! - `H4_OBSTACLES=0` — no automatic obstacles;
 //! - `H4_ORDERS="50,40;w;d;52,61"` — orders for the active unit, one after another: a
 //!   cell (x,y) is a click, `w` waits, `d` defends; `H4_SCREENSHOT=out.png` saves a frame
-//!   after the last order and quits (for checks without a person).
+//!   after the last order and quits (for checks without a person); `H4_SCREENSHOT_AT=0.8`
+//!   takes it that many seconds into the last order's animation.
 //!
 //! Keys: click — move to the cell, or attack the enemy stack in it (shooters shoot);
-//! W wait, D defend, G grid, Esc quit.
+//! W wait, D defend, G grid, Space skip the animation, Esc quit.
 //!
 //! What is the game's: the obstacles (the placer and the clearing of cut-off places, with
 //! the battle's own dice), deployment, initiative and turn order, movement points, the
@@ -43,7 +43,8 @@ use h4_battle_view::view::{BattleView, Layout, Marks};
 use h4_formats::archive::{data_dir, Resources};
 use h4_formats::table::Table;
 use h4_rules::abilities;
-use h4_rules::battle::action::{next_turn, options, perform};
+use h4_rules::battle::action::{next_turn, options, perform, ActionReport};
+use h4_rules::battle::ground::{BattleGround, BattlePlace, RIVER};
 use h4_rules::battle::scenery::Scenery;
 use h4_rules::battle::start::{start, BattleFiles};
 use h4_rules::battle::state::{BattleState, CombatEvent};
@@ -54,12 +55,13 @@ use h4_rules::creatures::{self, CreatureStats};
 use h4_rules::hero_stats::{starting_skills, SKILLS};
 use h4_rules::heroes::BASE_CLASSES;
 use h4_state::army::{Army, ArmyId, Hero, MapArmy, Slot, Stack, SLOTS};
+use h4_state::map::AdventureMap;
 use h4_state::Pos;
 use macroquad::prelude::*;
 
 const DEFAULT_ARMIES: &str = "orc:30,troll:4 vs skeleton:40,ghost:8";
-/// Seconds between the computer's actions.
-const AI_PAUSE: f32 = 0.7;
+/// Seconds between one action's end and the computer's next one.
+const AI_PAUSE: f32 = 0.3;
 /// Room for the text above the field.
 const TOP: f32 = 150.;
 
@@ -131,6 +133,38 @@ fn map_army(id: u32, owner: u8, stacks: &[Slot]) -> MapArmy {
     }
 }
 
+/// The ground of `H4_GROUND`: one name for the whole field, or several joined by `+` for a
+/// battle at a place of the map where they meet (`grass+snow`, `sand+river+dirt`).
+fn parse_ground(names: &str, seed: u32) -> Result<BattleGround, String> {
+    let mut lands = Vec::new();
+    let mut river = false;
+    for name in names.split('+') {
+        match GROUNDS.iter().position(|known| known.eq_ignore_ascii_case(name)) {
+            Some(terrain) => lands.push(terrain as u8),
+            None if name.eq_ignore_ascii_case("river") => river = true,
+            None => return Err(format!("H4_GROUND: unknown ground {name:?}")),
+        }
+    }
+    if lands.is_empty() {
+        return Err("H4_GROUND: a river needs land around it".into());
+    }
+    if lands.len() == 1 && !river {
+        return Ok(BattleGround::plain(lands[0]));
+    }
+    // A small map with the grounds side by side, the battle in the middle of it.
+    const SIZE: i32 = 9;
+    const MIDDLE: i32 = SIZE / 2;
+    let mut map = AdventureMap::new(SIZE, 1);
+    for (row, col) in (0..SIZE).flat_map(|row| (0..SIZE).map(move |col| (row, col))) {
+        let terrain = if river && col == MIDDLE { RIVER } else { lands[col as usize * lands.len() / SIZE as usize] };
+        if let Some(tile) = map.tile_mut(Pos { level: 0, row, col }) {
+            tile.terrain = terrain;
+        }
+    }
+    let at = Pos { level: 0, row: MIDDLE, col: MIDDLE };
+    Ok(BattleGround::from_map(&map, BattlePlace { at, on_bridge: false, siege: false }, seed))
+}
+
 /// The battle with its scenery placed and its stacks deployed as in a normal battle.
 fn new_battle(res: &Resources, files: &BattleData, seed: u32) -> Result<(BattleState, Scenery), String> {
     let data = res.read("table.creatures.h4d").map_err(|e| e.to_string())?;
@@ -140,28 +174,24 @@ fn new_battle(res: &Resources, files: &BattleData, seed: u32) -> Result<(BattleS
     let (a, d) = spec.split_once(" vs ").ok_or("H4_ARMIES: expected \"<army> vs <army>\"")?;
     let (a, d) = (parse_army(a, &creatures)?, parse_army(d, &creatures)?);
 
-    let ground_name = std::env::var("H4_GROUND").unwrap_or_else(|_| "grass".into());
-    let terrain = GROUNDS
-        .iter()
-        .position(|name| name.eq_ignore_ascii_case(&ground_name))
-        .ok_or(format!("H4_GROUND: unknown ground {ground_name:?}"))?;
+    let ground = parse_ground(&std::env::var("H4_GROUND").unwrap_or_else(|_| "grass".into()), seed)?;
 
     let with_scenery = std::env::var("H4_OBSTACLES").map_or(true, |v| v != "0");
     files.with_files(res, |files| {
         let files = BattleFiles { scenery: files.scenery.clone().filter(|_| with_scenery), footprint: files.footprint };
-        start(&map_army(1, 0, &a), &map_army(2, 1, &d), &creatures, terrain as u8, seed, &files)
+        start(&map_army(1, 0, &a), &map_army(2, 1, &d), &creatures, &ground, seed, &files)
     })
 }
 
 /// Carry out a click of the active unit on `cell`. The turn ends when something happened.
-fn click(battle: &mut BattleState, cell: (i32, i32)) -> Result<String, String> {
+fn click(battle: &mut BattleState, cell: (i32, i32)) -> Result<ActionReport, String> {
     let options = options(battle)?;
     let action = action_at(battle, &options, cell)?;
-    perform(battle, &options, action).map(|report| describe(&report))
+    perform(battle, &options, action)
 }
 
 /// Let the AI act for the active unit.
-fn ai_turn(battle: &mut BattleState) -> Result<String, String> {
+fn ai_turn(battle: &mut BattleState) -> Result<ActionReport, String> {
     let options = options(battle)?;
     let decision = decide_with(battle, &options)?;
     // What it chose from, to see why: `H4_AI_LOG=1`.
@@ -170,7 +200,7 @@ fn ai_turn(battle: &mut BattleState) -> Result<String, String> {
             println!("    {:?} {:.1} {:?}", c.rank, c.score, c.action);
         }
     }
-    perform(battle, &options, decision.action).map(|report| describe(&report))
+    perform(battle, &options, decision.action)
 }
 
 /// `H4_AI`: which sides the computer plays.
@@ -231,6 +261,9 @@ async fn main() {
         .unwrap_or_default();
     orders.reverse(); // popped from the end
     let screenshot = std::env::var("H4_SCREENSHOT").ok();
+    let screenshot_at: Option<f32> = std::env::var("H4_SCREENSHOT_AT").ok().and_then(|v| v.parse().ok());
+    // Seconds of animation shown so far.
+    let mut played = 0.;
     let mut grid = false;
     let mut log_lines: Vec<String> = Vec::new();
     let mut seen_events = 0;
@@ -254,10 +287,21 @@ async fn main() {
             }
         }
         let active = battle.turns().active;
+        // The next turn waits until the last action has been shown.
+        let playing = view.is_playing();
+        if playing {
+            view.update(&res, &battle, get_frame_time());
+            played += get_frame_time();
+            if is_key_pressed(KeyCode::Space) {
+                view.skip(&battle);
+            }
+        }
         // One order per frame: from H4_ORDERS, the keyboard or the mouse.
         let ai_acts = over.is_none()
             && active.and_then(|a| battle.unit(a)).is_some_and(|u| ai_sides.contains(&u.side));
-        let order = if ai_acts {
+        let order = if playing {
+            None
+        } else if ai_acts {
             // A pause to see what it did; none when making a screenshot.
             ai_clock += get_frame_time();
             (screenshot.is_some() || ai_clock > AI_PAUSE).then(|| {
@@ -280,15 +324,21 @@ async fn main() {
             let who = name(&battle, active);
             let result = match order.as_str() {
                 "ai" => ai_turn(&mut battle),
-                "w" => battle.wait().map(|_| "waits".to_string()),
-                "d" => battle.defend().map(|_| "defends".to_string()),
+                "w" => battle.wait().map(|_| ActionReport::Waited),
+                "d" => battle.defend().map(|_| ActionReport::Defended),
                 cell => match cell.split_once(',').map(|(x, y)| (x.parse::<i32>(), y.parse::<i32>())) {
                     Some((Ok(x), Ok(y))) => click(&mut battle, (x, y)),
                     _ => Err(format!("unknown order {cell:?}")),
                 },
             };
             let line = match result {
-                Ok(text) => format!("{who}: {text}"),
+                Ok(report) => {
+                    view.play(&report);
+                    if screenshot.is_some() && (screenshot_at.is_none() || !orders.is_empty()) {
+                        view.skip(&battle);
+                    }
+                    format!("{who}: {}", describe(&report))
+                }
                 Err(e) => format!("{who}: {e}"),
             };
             println!("{line}");
@@ -302,9 +352,11 @@ async fn main() {
         seen_events = battle.events().len();
 
         // the turn may have ended above, but the picture still shows who just acted
-        view.draw(&res, &battle, &layout, &Marks { active, grid, ..Default::default() }, clock);
+        let marked = active.filter(|_| !view.is_playing());
+        view.draw(&res, &battle, &layout, &Marks { active: marked, grid, ..Default::default() }, clock);
         // Text.
         let headline = match (&over, active) {
+            _ if playing => "Space: skip the animation".into(),
             (Some(result), _) => match result.winner {
                 Some(side) => format!("Battle over: the {side:?} side won."),
                 None => "Battle over: nobody is left.".into(),
@@ -322,7 +374,13 @@ async fn main() {
         for (i, line) in log_lines.iter().rev().take(5).enumerate() {
             draw_text(line, 10., 48. + 20. * i as f32, 18., LIGHTGRAY);
         }
-        if orders.is_empty() && !ai_acts {
+        if let (Some(path), Some(at)) = (&screenshot, screenshot_at) {
+            if orders.is_empty() && playing && played >= at {
+                get_screen_data().export_png(path);
+                break;
+            }
+        }
+        if orders.is_empty() && !ai_acts && !playing {
             frames_after_orders += 1;
             if frames_after_orders == 5 {
                 if let Some(path) = &screenshot {

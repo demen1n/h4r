@@ -20,7 +20,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let model = CombatActorModel::read(&res.read(&format!("combat_actor.{}.h4d", args[0]))?)?;
         let actor = catalog::Actor::from_combat_model(args[0].clone(), &model);
         if let Some(action) = model.action(&args[1].to_lowercase()) {
-            println!("{}: {} fps, parameter {}", action.name, action.frames_per_second, action.parameter);
+            println!("{}: {} fps, key frame {}", action.name, action.frames_per_second, action.key_frame);
         }
         std::collections::BTreeMap::from([(args[0].to_lowercase(), actor)])
     } else {

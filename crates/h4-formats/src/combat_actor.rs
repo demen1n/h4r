@@ -13,8 +13,9 @@ use crate::Result;
 pub struct CombatAction {
     pub name: String,
     pub frames_per_second: u8,
-    /// Extra byte introduced in version 5. Its meaning is not yet confirmed.
-    pub parameter: u8,
+    /// The frame at which the action takes effect: a blow lands, a missile leaves (the
+    /// exe's handler `3dd250`, `decomp/combat_animation.md`). In files since version 5.
+    pub key_frame: u8,
     /// Names without `actor_sequence.` and `.h4d`, in [`DIRECTIONS`] order.
     /// An empty string means this action has no sequence for that direction.
     pub sequences: [String; 8],
@@ -85,7 +86,7 @@ impl CombatActorModel {
         for _ in 0..count {
             let name = r.str16()?;
             let frames_per_second = r.u8()?;
-            let parameter = r.u8()?;
+            let key_frame = r.u8()?;
             let mut sequences: [String; 8] = Default::default();
             for s in &mut sequences {
                 *s = r.str16()?;
@@ -93,7 +94,7 @@ impl CombatActorModel {
             actions.push(CombatAction {
                 name,
                 frames_per_second,
-                parameter,
+                key_frame,
                 sequences,
             });
         }

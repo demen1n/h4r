@@ -44,7 +44,7 @@ fn versions_and_explicit_direction_mapping() {
         assert_eq!(model.footprint_size(), 6);
         assert_eq!(model.offset, (10, -4));
         assert_eq!(model.action("melee").unwrap().frames_per_second, 9);
-        assert_eq!(model.action("melee").unwrap().parameter, 4);
+        assert_eq!(model.action("melee").unwrap().key_frame, 4);
         assert_eq!(model.directional_points[0], if version == 5 { (3, 3, 48) } else { (-3, 5, 48) });
         assert_eq!(model.sequence("melee", "e"), model.sequence("melee", "ne"));
         assert!(model.sequence("melee", "se").is_none());

@@ -72,10 +72,12 @@ const TERRAIN_NAMES: [&str; 19] = [
     "special_combat",
 ];
 
-/// Which of the 9 weight columns a cell's terrain id uses (RVA 484a10, table
-/// built by 4842b0): river counts as water, lava as volcanic, ice as snow,
-/// magic grounds as grass or volcanic.
-const WEIGHT_TERRAIN: [usize; 19] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 0, 4, 5, 1, 1, 1, 4, 4, 1, 1];
+/// The grounds the battle rules tell apart: terrain ids 0..=8.
+pub(crate) const TERRAIN_CLASSES: usize = 9;
+
+/// Which of them each terrain id counts as (RVA 484a10, table built by 4842b0): river
+/// counts as water, lava as volcanic, ice as snow, magic grounds as grass or volcanic.
+pub(crate) const TERRAIN_CLASS: [usize; 19] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 0, 4, 5, 1, 1, 1, 4, 4, 1, 1];
 
 /// Terrain id the placer refuses outright (RVA 209900). In the map enum this is
 /// "river"; whether combat cells use it the same way is not checked yet.
@@ -191,7 +193,7 @@ impl ObstacleWeights {
 
     /// Weight of obstacle type `t` on terrain id `terrain` (0 if unknown).
     pub fn terrain(&self, t: usize, terrain: u8) -> i32 {
-        WEIGHT_TERRAIN
+        TERRAIN_CLASS
             .get(usize::from(terrain))
             .map_or(0, |&column| self.rows[t][column])
     }

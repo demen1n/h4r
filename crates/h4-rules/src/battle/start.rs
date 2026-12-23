@@ -9,9 +9,10 @@ use h4_formats::combat_object::CombatHeaderEntry;
 use h4_state::army::MapArmy;
 
 use super::deployment::Formation;
+use super::ground::BattleGround;
 use super::scenery::Scenery;
 use super::state::BattleState;
-use crate::battlefield::{BattlefieldGrid, CellSurface, PlacedObstacle, FLAG_10};
+use crate::battlefield::PlacedObstacle;
 use crate::creatures::CreatureStats;
 use crate::obstacle_placement::{ObstacleWeights, PlacerContext};
 
@@ -35,17 +36,17 @@ pub struct SceneryFiles<'a> {
 
 /// A battle ready for its first turn, and the scenery that was placed (for drawing it).
 ///
-/// `terrain` is the ground of the whole field, 0..=8 as in [`super::terrain_costs`]. The
-/// game mixes the ground from the tiles around the battle; that isn't ported yet (#202).
+/// `ground` is made from the map ([`BattleGround::from_map`]) or the same everywhere
+/// ([`BattleGround::plain`]).
 pub fn start(
     attacker: &MapArmy,
     defender: &MapArmy,
     creatures: &[CreatureStats],
-    terrain: u8,
+    ground: &BattleGround,
     seed: u32,
     files: &BattleFiles,
 ) -> Result<(BattleState, Scenery), String> {
-    let mut field = BattlefieldGrid::standard(CellSurface { terrain, flags: FLAG_10 });
+    let mut field = ground.field();
     field.block_edges();
     let mut battle = BattleState::from_armies(attacker, defender, creatures, field, seed)?;
 

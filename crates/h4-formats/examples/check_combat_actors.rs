@@ -33,10 +33,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         .filter(|s| res.entry(&format!("actor_sequence.{s}.h4d")).is_none())
                         .collect();
                     println!(
-                        "  {}: {} fps, parameter {}, {} directions, missing {:?}",
+                        "  {}: {} fps, key frame {}, {} directions, missing {:?}",
                         a.name,
                         a.frames_per_second,
-                        a.parameter,
+                        a.key_frame,
                         a.sequences.iter().filter(|s| !s.is_empty()).count(),
                         missing
                     );

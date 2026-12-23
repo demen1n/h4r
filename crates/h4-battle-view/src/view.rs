@@ -1,8 +1,8 @@
 //! The battlefield picture: ground, scenery, units.
 //!
-//! Not the game's battle screen yet: there is no backdrop (#202), so the ground is a plain
-//! color; units only stand and never play their attacks (#58); units and scenery are drawn
-//! in our own order (by the near corner), not the game's.
+//! Not the game's battle screen yet: the ground is flat, and units and scenery are drawn in
+//! our own order (by the near corner), not the game's. What an action did is played by [`crate::playback`]; until it's over the
+//! picture is behind the battle.
 
 use std::collections::hash_map::Entry;
 use std::collections::HashMap;
@@ -11,31 +11,20 @@ use h4_formats::adv_actor::DIRECTIONS;
 use h4_formats::archive::Resources;
 use h4_formats::combat_actor::CombatActorModel;
 use h4_formats::sprite::{ActorSequence, Rect};
+use h4_rules::battle::action::ActionReport;
 use h4_rules::battle::scenery::Scenery as PlacedScenery;
-use h4_rules::battle::state::{BattleState, BattleUnit, UnitId, UnitKind};
+use h4_rules::battle::state::{BattleState, BattleUnit, CombatEvent, UnitId};
 use h4_rules::battle::Side;
 use h4_rules::battlefield::CombatFootprint;
 use macroquad::prelude::*;
 
 use crate::files::BattleData;
+use crate::ground;
+use crate::playback::{Clip, Clips, Playback, Shown, WalkLengths};
 use crate::scenery::{cell_corner, draw_part, load_scenery, texture, Scenery, SceneryPart};
 
 /// Size of the battlefield picture in its own pixels.
-const FIELD: Vec2 = vec2(1180., 1024.);
-
-/// A color for each ground a battlefield can have (terrain ids 0..=8, see
-/// `h4_rules::battle::terrain_costs`), to paint the field without a backdrop.
-const GROUND_COLORS: [[u8; 3]; 9] = [
-    [40, 70, 110],   // water
-    [52, 70, 44],    // grass
-    [84, 72, 50],    // rough
-    [46, 58, 48],    // swamp
-    [56, 42, 40],    // volcanic
-    [150, 156, 166], // snow
-    [150, 130, 90],  // sand
-    [90, 70, 48],    // dirt
-    [56, 50, 58],    // subterranean
-];
+const FIELD: Vec2 = vec2(ground::WIDTH as f32, ground::HEIGHT as f32);
 
 /// Where the battlefield picture is in the window.
 #[derive(Debug, Clone, Copy)]
@@ -96,7 +85,9 @@ struct Animation {
     frames: Vec<Texture2D>,
     area: Rect,
     offset: Vec2,
-    fps: f32,
+    fps: u8,
+    /// See [`Clip::key_frame`].
+    key_frame: u8,
 }
 
 /// Combat models and animations, loaded on first use. `None` remembers a missing one, so
@@ -104,37 +95,75 @@ struct Animation {
 #[derive(Default)]
 struct Sprites {
     models: HashMap<String, Option<CombatActorModel>>,
-    animations: HashMap<(String, usize), Option<Animation>>,
+    /// By model, action and facing.
+    animations: HashMap<(String, &'static str, u8), Option<Animation>>,
 }
 
 impl Sprites {
-    /// The unit standing, looking toward `facing`.
-    fn standing(&mut self, res: &Resources, name: &str, facing: usize) -> Option<&Animation> {
-        let model = self.models.entry(name.to_string()).or_insert_with(|| {
-            let data = res.read(&format!("combat_actor.{name}.h4d")).ok()?;
-            CombatActorModel::read(&data).ok()
-        });
-        self.animations
-            .entry((name.to_string(), facing))
-            // not every model has a waiting animation
-            .or_insert_with(|| load_animation(res, model.as_ref()?, &["wait", "fidget", "melee"], facing))
+    fn model(&mut self, res: &Resources, name: &str) -> Option<&CombatActorModel> {
+        self.models
+            .entry(name.to_string())
+            .or_insert_with(|| {
+                let data = res.read(&format!("combat_actor.{name}.h4d")).ok()?;
+                CombatActorModel::read(&data).ok()
+            })
             .as_ref()
+    }
+
+    fn animation(&mut self, res: &Resources, name: &str, action: &'static str, facing: u8) -> Option<&Animation> {
+        let key = (name.to_string(), action, facing);
+        if !self.animations.contains_key(&key) {
+            let loaded = self.model(res, name).and_then(|model| load_animation(res, model, action, facing));
+            if loaded.is_none() {
+                log::warn!("{name}: no animation {action} toward {facing}");
+            }
+            self.animations.insert(key.clone(), loaded);
+        }
+        self.animations.get(&key)?.as_ref()
     }
 }
 
-/// The first of `actions` the model has.
-fn load_animation(res: &Resources, model: &CombatActorModel, actions: &[&str], facing: usize) -> Option<Animation> {
-    let (name, fps) = actions.iter().find_map(|action| {
-        let name = model.sequence(action, DIRECTIONS[facing % 8])?;
-        let fps = model.action(action).map(|a| f32::from(a.frames_per_second.max(1)))?;
-        Some((name, fps))
-    })?;
+fn load_animation(res: &Resources, model: &CombatActorModel, action: &str, facing: u8) -> Option<Animation> {
+    let name = model.sequence(action, DIRECTIONS[usize::from(facing % 8)])?;
+    let described = model.action(action)?;
     let sequence = res.read(&name).and_then(|d| ActorSequence::read(&d)).ok()?;
     let area = sequence.bounds()?;
     let frames = (0..sequence.frames.len().max(1))
         .map(|i| texture(area.width(), area.height(), &sequence.compose(i, area, true)).ok())
         .collect::<Option<Vec<_>>>()?;
-    Some(Animation { frames, area, offset: vec2(sequence.offset.0 as f32, sequence.offset.1 as f32), fps })
+    Some(Animation {
+        frames,
+        area,
+        offset: vec2(sequence.offset.0 as f32, sequence.offset.1 as f32),
+        fps: described.frames_per_second.max(1),
+        key_frame: described.key_frame,
+    })
+}
+
+/// The sprites together with the archives they come from, to answer the playback.
+struct SpriteClips<'a> {
+    sprites: &'a mut Sprites,
+    res: &'a Resources,
+}
+
+impl Clips for SpriteClips<'_> {
+    fn clip(&mut self, unit: &BattleUnit, action: &'static str, facing: u8) -> Option<Clip> {
+        let animation = self.sprites.animation(self.res, &unit.model_name().ok()?, action, facing)?;
+        Some(Clip {
+            frames: animation.frames.len(),
+            fps: animation.fps.into(),
+            key_frame: animation.key_frame.into(),
+        })
+    }
+
+    fn walk_lengths(&mut self, unit: &BattleUnit) -> Option<WalkLengths> {
+        let model = self.sprites.model(self.res, &unit.model_name().ok()?)?;
+        Some(WalkLengths {
+            prewalk: model.prewalk_length.into(),
+            walk: model.walk_length.into(),
+            postwalk: model.postwalk_length.into(),
+        })
+    }
 }
 
 /// What to point out on the field.
@@ -150,16 +179,37 @@ pub struct Marks {
 
 /// Everything needed to draw one battle.
 pub struct BattleView {
-    ground: Color,
+    ground: Texture2D,
     scenery: PlacedScenery,
     /// Pictures of the placed models, by model index.
     pictures: HashMap<usize, Scenery>,
     sprites: Sprites,
+    playback: Playback,
+}
+
+/// A unit as it is on the screen now.
+struct UnitPicture<'a> {
+    unit: &'a BattleUnit,
+    size: u8,
+    shown: &'a Shown,
+}
+
+impl UnitPicture<'_> {
+    /// The middle of the footprint on the battlefield picture.
+    fn feet(&self) -> Vec2 {
+        let half = f32::from(self.size) / 2.;
+        field_point(self.shown.corner.0 + half, self.shown.corner.1 + half)
+    }
+
+    /// The footprint corner, on the nearest cell while walking.
+    fn cell(&self) -> (i32, i32) {
+        (self.shown.corner.0.round() as i32, self.shown.corner.1.round() as i32)
+    }
 }
 
 /// Something upright on the field.
 enum Upright<'a> {
-    Unit(&'a BattleUnit),
+    Unit(&'a UnitPicture<'a>),
     Part(&'a SceneryPart, Vec2),
 }
 
@@ -173,28 +223,73 @@ impl BattleView {
                 slot.insert(load_scenery(res, &data.scenery_name(p.model), true)?);
             }
         }
-        // the whole field has one ground so far, any cell tells it
-        let terrain = battle.field().cell(50, 50).map_or(0, |c| usize::from(c.surface.terrain));
-        let [r, g, b] = GROUND_COLORS.get(terrain).copied().unwrap_or(GROUND_COLORS[1]);
-        Ok(BattleView { ground: Color::from_rgba(r, g, b, 255), scenery, pictures, sprites: Sprites::default() })
+        // The battle's own seed, so that the same battle always looks the same.
+        let seed = match battle.events().first() {
+            Some(CombatEvent::Created { seed }) => *seed,
+            _ => 0,
+        };
+        let ground = ground::paint(res, battle.field(), seed)?;
+        Ok(BattleView {
+            ground: texture(ground::WIDTH as i32, ground::HEIGHT as i32, &ground)?,
+            scenery,
+            pictures,
+            sprites: Sprites::default(),
+            playback: Playback::new(battle),
+        })
+    }
+
+    /// Show what an action did. The battle must have no further action until this has been
+    /// played ([`BattleView::is_playing`]) or skipped.
+    pub fn play(&mut self, report: &ActionReport) {
+        self.playback.play(report);
+    }
+
+    pub fn is_playing(&self) -> bool {
+        self.playback.is_playing()
+    }
+
+    /// Show the battle as it is now, without the rest of the last action.
+    pub fn skip(&mut self, battle: &BattleState) {
+        self.playback.skip(battle);
+    }
+
+    /// Go on with what is being played by `dt` seconds.
+    pub fn update(&mut self, res: &Resources, battle: &BattleState, dt: f32) {
+        // Loading a new animation can take a while: that time isn't the unit's.
+        let dt = dt.min(0.1);
+        self.playback.update(battle, &mut SpriteClips { sprites: &mut self.sprites, res }, dt);
     }
 
     /// Fill the window with the battle. `clock` is the time in seconds, for animations.
     pub fn draw(&mut self, res: &Resources, battle: &BattleState, layout: &Layout, marks: &Marks, clock: f32) {
-        clear_background(self.ground);
-        draw_field(battle, layout, marks.grid);
+        clear_background(BLACK);
+        let corner = layout.to_window(Vec2::ZERO);
+        draw_texture_ex(&self.ground, corner.x, corner.y, WHITE, DrawTextureParams {
+            dest_size: Some(FIELD * layout.scale),
+            ..Default::default()
+        });
+        if marks.grid {
+            draw_grid(battle, layout);
+        }
+
+        let (standing, fallen): (Vec<_>, Vec<_>) = battle
+            .units()
+            .iter()
+            .filter_map(|unit| {
+                Some(UnitPicture { unit, size: unit.position?.size, shown: self.playback.shown(unit.id)? })
+            })
+            .partition(|picture| picture.shown.alive);
 
         // Footprints on the ground, colored by side, under every picture.
-        let units: Vec<_> = battle.units().iter().filter(|u| u.alive() && u.position.is_some()).collect();
-        for unit in &units {
-            let p = unit.position.expect("filtered above");
-            let alpha = if Some(unit.id) == marks.active { 0.55 } else { 0.25 };
-            let tint = match unit.side {
+        for picture in &standing {
+            let alpha = if Some(picture.unit.id) == marks.active { 0.55 } else { 0.25 };
+            let tint = match picture.unit.side {
                 Side::Attacker => Color::new(0.9, 0.3, 0.2, alpha),
                 Side::Defender => Color::new(0.2, 0.4, 0.9, alpha),
             };
-            for (dx, dy) in (CombatFootprint { size: p.size }).cells() {
-                layout.fill_cell(p.at.0 + dx, p.at.1 + dy, tint);
+            let at = picture.cell();
+            for (dx, dy) in (CombatFootprint { size: picture.size }).cells() {
+                layout.fill_cell(at.0 + dx, at.1 + dy, tint);
             }
         }
         if let Some((at, size)) = marks.place {
@@ -203,21 +298,17 @@ impl BattleView {
             }
         }
 
-        self.draw_upright(res, &units, layout, clock);
-
-        // Stack sizes on top, so trees don't hide them.
-        for unit in &units {
-            draw_count(unit, layout);
+        // Bodies lie on the ground, whoever stands there stands over them.
+        for picture in &fallen {
+            draw_unit(res, &mut self.sprites, picture, layout, clock);
         }
-    }
 
-    /// Units and scenery pieces far to near, by the screen y of their near corner.
-    fn draw_upright(&mut self, res: &Resources, units: &[&BattleUnit], layout: &Layout, clock: f32) {
+        // Units and scenery pieces far to near, by the screen y of their near corner.
         let mut upright: Vec<(f32, Upright)> = Vec::new();
-        for &unit in units {
-            let p = unit.position.expect("the caller gives units on the field");
-            let size = i32::from(p.size);
-            upright.push((cell_corner(p.at.0 + size, p.at.1 + size).y, Upright::Unit(unit)));
+        for picture in &standing {
+            let near = f32::from(picture.size);
+            let corner = field_point(picture.shown.corner.0 + near, picture.shown.corner.1 + near);
+            upright.push((corner.y, Upright::Unit(picture)));
         }
         for (placed, segments) in self.scenery.placed.iter().zip(&self.scenery.segments) {
             let Some(model) = self.pictures.get(&placed.model) else { continue };
@@ -237,40 +328,42 @@ impl BattleView {
                 Upright::Unit(unit) => draw_unit(res, &mut self.sprites, unit, layout, clock),
             }
         }
+
+        // Stack sizes on top, so trees don't hide them.
+        for picture in &standing {
+            draw_count(picture, layout);
+        }
     }
 }
 
-/// The diamond of cells. Without the grid only the blocked ground shows (the field's
-/// edges); cells under scenery are left to its pictures.
-fn draw_field(battle: &BattleState, layout: &Layout, grid: bool) {
+/// The grid: outlines of the free cells, the blocked ones darkened.
+fn draw_grid(battle: &BattleState, layout: &Layout) {
     let field = battle.field();
     for x in 0..field.row_count() as i32 {
         let Some((start, end)) = field.row_bounds(x) else { continue };
         for y in start..end {
-            let under_scenery = field.cell(x, y).is_some_and(|c| !c.occupants.is_empty());
             if field.is_blocked(x, y, None) {
-                if grid || !under_scenery {
-                    layout.fill_cell(x, y, Color::new(0., 0., 0., 0.35));
-                }
-            } else if grid {
+                layout.fill_cell(x, y, Color::new(0., 0., 0., 0.35));
+            } else {
                 layout.outline_cell(x, y, Color::new(1., 1., 1., 0.12));
             }
         }
     }
 }
 
-/// The middle of a unit's footprint on the battlefield picture.
-fn feet(unit: &BattleUnit) -> Option<Vec2> {
-    let p = unit.position?;
-    let half = f32::from(p.size) / 2.;
-    Some(field_point(p.at.0 as f32 + half, p.at.1 as f32 + half))
-}
-
-fn draw_unit(res: &Resources, sprites: &mut Sprites, unit: &BattleUnit, layout: &Layout, clock: f32) {
-    let (Ok(model), Some(feet)) = (unit.model_name(), feet(unit)) else { return };
-    let Some(anim) = sprites.standing(res, &model, usize::from(unit.facing)) else { return };
-    let frame = (clock * anim.fps) as usize % anim.frames.len();
-    let at = layout.to_window(feet + anim.offset + vec2(anim.area.left as f32, anim.area.top as f32));
+fn draw_unit(res: &Resources, sprites: &mut Sprites, picture: &UnitPicture, layout: &Layout, clock: f32) {
+    let Ok(model) = picture.unit.model_name() else { return };
+    let facing = picture.shown.facing;
+    let (action, frame) = match picture.shown.action {
+        Some((action, frame)) if sprites.animation(res, &model, action, facing).is_some() => (action, Some(frame)),
+        _ => ("wait", None),
+    };
+    let Some(anim) = sprites.animation(res, &model, action, facing) else { return };
+    let frame = match frame {
+        Some(frame) => frame.min(anim.frames.len() - 1),
+        None => (clock * f32::from(anim.fps)) as usize % anim.frames.len(),
+    };
+    let at = layout.to_window(picture.feet() + anim.offset + vec2(anim.area.left as f32, anim.area.top as f32));
     draw_texture_ex(&anim.frames[frame], at.x, at.y, WHITE, DrawTextureParams {
         dest_size: Some(vec2(anim.area.width() as f32, anim.area.height() as f32) * layout.scale),
         ..Default::default()
@@ -278,15 +371,10 @@ fn draw_unit(res: &Resources, sprites: &mut Sprites, unit: &BattleUnit, layout: 
 }
 
 /// How many creatures, or how many hit points the hero has left.
-fn draw_count(unit: &BattleUnit, layout: &Layout) {
-    let Some(feet) = feet(unit) else { return };
-    let count = match unit.kind {
-        UnitKind::Creature { .. } => unit.body.count,
-        UnitKind::Hero { .. } => unit.top_hit_points(),
-    };
-    let center = layout.to_window(feet);
+fn draw_count(picture: &UnitPicture, layout: &Layout) {
+    let center = layout.to_window(picture.feet());
     draw_rectangle(center.x - 14., center.y + 4., 28., 16., Color::new(0., 0., 0., 0.7));
-    draw_text(count.to_string(), center.x - 11., center.y + 17., 18., WHITE);
+    draw_text(picture.shown.number.to_string(), center.x - 11., center.y + 17., 18., WHITE);
 }
 
 #[cfg(test)]

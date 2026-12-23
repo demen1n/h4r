@@ -488,6 +488,17 @@ terrain index mapping for types 9–18, never read for 1–8) answers 0, the cre
 virtual accessors and `t_battlefield_cell::get_creature`.
 
 ```sh
+.venv/bin/python tools/testbench/battle_ground.py --exe bin/heroes4.exe \
+  --out crates/h4-rules/tests/battle_ground_vectors.tsv
+```
+
+`battle_ground.py`: 60 grounds of an ordinary battlefield (`22bae0` from its start to the
+drawing) on small maps with patches of ground, rivers, bridges and sieges. The native parts
+include the terrain map's constructor (`185300`), the row layout, the vertex heights and the
+combat RNG. Boundaries: the adventure map is a fixture, preset loading, the metatile layout
+and the global random numbers are skipped, the direction offsets are supplied.
+
+```sh
 .venv/bin/python tools/testbench/wall_line.py --exe bin/heroes4.exe \
   --out crates/h4-rules/tests/wall_line_vectors.tsv
 ```

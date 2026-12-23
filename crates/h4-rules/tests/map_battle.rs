@@ -135,14 +135,25 @@ fn a_hero_fights_alone() {
 #[test]
 fn the_ground_comes_from_the_map() {
     let stats = stats();
-    // (attacker's tile, defender's tile, the field)
-    for (a, d, field) in [(1, 5, 5), (6, 0, 6), (3, 9, 3), (0, 10, 1)] {
+    // (attacker's tile, defender's tile, the grounds of the field); the rest of the map is
+    // grass. The details are in `battle_ground_vectors.rs`.
+    for (a, d, grounds) in [(1, 5, vec![1, 5]), (6, 0, vec![1]), (3, 9, vec![1]), (0, 10, vec![1, 4])] {
         let one = || Army::of(&[Stack { creature: 0, count: 1 }]);
         let (mut g, hero, monsters) = game(one(), one());
         g.map.tile_mut(at(2, 2)).unwrap().terrain = a;
         g.map.tile_mut(at(2, 7)).unwrap().terrain = d;
         let battle = MapBattle::begin(&g, hero, monsters, &stats, &BARE, &mut GlobalRandom::new(5)).unwrap();
-        assert_eq!(battle.battle.field().cell(50, 50).unwrap().surface.terrain, field, "{a} {d}");
+        let field = battle.battle.field();
+        let mut found: Vec<u8> = (0..field.row_count() as i32)
+            .flat_map(|x| {
+                let (start, end) = field.row_bounds(x).unwrap();
+                (start..end).map(move |y| (x, y))
+            })
+            .map(|(x, y)| field.cell(x, y).unwrap().surface.terrain & 0x1f)
+            .collect();
+        found.sort_unstable();
+        found.dedup();
+        assert_eq!(found, grounds, "{a} {d}");
     }
 }
 
