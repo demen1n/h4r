@@ -7,9 +7,9 @@
 //!
 //! The timing is the game's (`decomp/combat_animation.md`): how long a frame lasts, how a
 //! walk is divided into setting off, whole strides and stopping, and the frame at which a
-//! blow lands. Read from the exe, not compared with the running game. Missing: missiles (a
-//! shot hits as it is released), the arc of a flight over obstacles, the look of a
-//! teleport (the unit is simply there), blocking.
+//! blow lands. A shot hits when its missile arrives (`decomp/missiles.md`). Read from the
+//! exe, not compared with the running game. Missing: the arc of a flight over obstacles,
+//! the look of a teleport (the unit is simply there), blocking.
 
 use std::collections::{BTreeMap, VecDeque};
 
@@ -19,9 +19,13 @@ use h4_rules::battle::facing;
 use h4_rules::battle::melee_command::StrikeReport;
 use h4_rules::battle::move_command::{AttackOrder, MoveReport};
 use h4_rules::battle::state::{BattleState, BattleUnit, UnitId, UnitKind};
+use h4_rules::missiles::{self, Missile};
 
 /// The combat speed setting in percent: the game's default (VA `0xa75d9c`).
 const SPEED: u32 = 150;
+
+/// Seconds between two moves of a missile (`3a3bc0`): 5 s / speed in percent, whole ms.
+const MISSILE_TICK: f32 = (5000 / SPEED) as f32 / 1000.;
 
 /// What has to be known about an animation to play it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,6 +56,30 @@ pub trait Clips {
     /// `None` if the unit's model has no such animation; it is skipped then.
     fn clip(&mut self, unit: &BattleUnit, action: &'static str, facing: u8) -> Option<Clip>;
     fn walk_lengths(&mut self, unit: &BattleUnit) -> Option<WalkLengths>;
+    /// The animation of something that is not a unit: a missile, dust. `model` is the full
+    /// name after `combat_actor.`.
+    fn effect_clip(&mut self, model: &str, action: &'static str, facing: u8) -> Option<Clip>;
+    /// How far a missile flies in one move, in 1/16 of a cell.
+    fn missile_stride(&mut self, model: &str) -> Option<u32>;
+    /// Where a missile leaves the unit: from its footprint corner in 1/16 of a cell, and up
+    /// in pixels.
+    fn muzzle(&mut self, unit: &BattleUnit, facing: u8) -> Option<(i32, i32, i32)>;
+    /// The unit's height in pixels.
+    fn height(&mut self, unit: &BattleUnit) -> i32;
+}
+
+/// A missile or its impact as it looks now.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Effect {
+    /// The full name after `combat_actor.`.
+    pub model: String,
+    pub action: &'static str,
+    pub facing: u8,
+    pub frame: usize,
+    /// Its middle on the field, in cells.
+    pub at: (f32, f32),
+    /// Pixels above the ground.
+    pub height: f32,
 }
 
 /// How a unit looks now.
@@ -101,13 +129,86 @@ struct Act {
     action: &'static str,
     clip: Clip,
     clock: f32,
-    hit: Option<Hit>,
+    /// Whom it hits, until it lands: several with a breath or many heads.
+    hits: Vec<Hit>,
+    /// What carries the hit to the victim. `None` for a blow.
+    missile: Option<Missile>,
+}
+
+/// A missile on its way. Points are x and y in 1/16 of a cell and the height in pixels.
+#[derive(Debug)]
+struct Flight {
+    missile: Missile,
+    facing: u8,
+    from: (i32, i32, i32),
+    to: (i32, i32, i32),
+    /// The whole way, and what one move covers of it.
+    length: i32,
+    stride: i32,
+    clip: Clip,
+    clock: f32,
+    hit: Hit,
+}
+
+impl Flight {
+    fn moves(&self) -> i32 {
+        (self.length + self.stride - 1) / self.stride
+    }
+
+    /// Moves made so far. The missile hits on the move after its last one.
+    fn made(&self) -> i32 {
+        (self.clock / MISSILE_TICK) as i32
+    }
+
+    fn arrived(&self) -> bool {
+        self.made() > self.moves()
+    }
+
+    fn effect(&self) -> Effect {
+        let made = self.made().min(self.moves());
+        let share = (made * self.stride).min(self.length) as f32 / self.length.max(1) as f32;
+        let between = |a: i32, b: i32| a as f32 + (b - a) as f32 * share;
+        // The game adds 2·moves − 2 pixels on the first move and 4 less on each next one.
+        let arc = if self.missile.lobbed { 2 * made * (self.moves() - made) } else { 0 };
+        Effect {
+            model: format!("missile.{}", self.missile.name),
+            action: "walk",
+            facing: self.facing,
+            // Unlike the flight, the picture changes at its own pace, whatever the speed.
+            frame: (self.clock * self.clip.fps as f32) as usize % self.clip.frames.max(1),
+            at: (between(self.from.0, self.to.0) / 16., between(self.from.1, self.to.1) / 16.),
+            height: between(self.from.2, self.to.2) + arc as f32,
+        }
+    }
+}
+
+/// What is left to see where a missile hit.
+#[derive(Debug)]
+struct Impact {
+    effect: Effect,
+    clip: Clip,
+    clock: f32,
+}
+
+/// Animations played at the same time, the missiles between them, and who falls after them.
+#[derive(Debug, Default)]
+struct Scene {
+    acts: Vec<Act>,
+    flights: Vec<Flight>,
+    impacts: Vec<Impact>,
+    die_later: Vec<UnitId>,
+}
+
+impl Scene {
+    fn is_over(&self) -> bool {
+        self.acts.is_empty() && self.flights.is_empty() && self.impacts.is_empty()
+    }
 }
 
 #[derive(Debug)]
 enum Running {
     Walk { unit: UnitId, points: Vec<(i32, i32)>, frames: Vec<WalkFrame>, clock: f32 },
-    Acts { acts: Vec<Act>, die_later: Vec<UnitId> },
+    Acts(Scene),
 }
 
 #[derive(Default)]
@@ -131,6 +232,17 @@ impl Playback {
     /// How a unit looks now. `None` if it isn't on the field.
     pub fn shown(&self, unit: UnitId) -> Option<&Shown> {
         self.shown.get(&unit)
+    }
+
+    /// Missiles in the air and their impacts.
+    pub fn effects(&self) -> Vec<Effect> {
+        match &self.running {
+            Some(Running::Acts(scene)) => {
+                let flights = scene.flights.iter().map(Flight::effect);
+                flights.chain(scene.impacts.iter().map(|i| i.effect.clone())).collect()
+            }
+            _ => Vec::new(),
+        }
     }
 
     /// Show the battle as it is, dropping whatever was still to be played.
@@ -181,11 +293,11 @@ impl Playback {
                 }
                 !goes_on
             }
-            Some(Running::Acts { mut acts, mut die_later }) => {
-                self.update_acts(battle, clips, &mut acts, &mut die_later, dt);
-                let finished = acts.is_empty();
+            Some(Running::Acts(mut scene)) => {
+                self.update_scene(battle, clips, &mut scene, dt);
+                let finished = scene.is_over();
                 if !finished {
-                    self.running = Some(Running::Acts { acts, die_later });
+                    self.running = Some(Running::Acts(scene));
                 }
                 finished
             }
@@ -223,17 +335,24 @@ impl Playback {
                     {
                         shown.facing = facing;
                     }
-                    let number = match battle.unit(blow.victim).map(|u| &u.kind) {
-                        // A hero's number is its hit points, a stack's its creatures.
-                        Some(UnitKind::Hero { .. }) => {
-                            self.shown.get(&blow.victim).map_or(0, |s| (s.number - blow.losses.damage).max(0))
-                        }
-                        _ => blow.losses.count,
-                    };
-                    let hit = Hit { victim: blow.victim, number, died: blow.losses.died };
-                    acts.push(self.act(battle, clips, blow.striker, action, Some(hit)));
+                    let others = blow.others.iter().map(|o| (o.victim, &o.losses));
+                    let hits = std::iter::once((blow.victim, &blow.losses))
+                        .chain(others)
+                        .map(|(victim, losses)| {
+                            let number = match battle.unit(victim).map(|u| &u.kind) {
+                                // A hero's number is its hit points, a stack's its creatures.
+                                Some(UnitKind::Hero { .. }) => {
+                                    self.shown.get(&victim).map_or(0, |s| (s.number - losses.damage).max(0))
+                                }
+                                _ => losses.count,
+                            };
+                            Hit { victim, number, died: losses.died }
+                        })
+                        .collect();
+                    let missile = battle.unit(blow.striker).filter(|_| action == "ranged").and_then(missiles::of_unit);
+                    acts.push(Act { missile, ..self.act(battle, clips, blow.striker, action, hits) });
                 }
-                Running::Acts { acts, die_later: Vec::new() }
+                Running::Acts(Scene { acts, ..Default::default() })
             }
         }
     }
@@ -244,13 +363,13 @@ impl Playback {
         clips: &mut dyn Clips,
         unit: UnitId,
         action: &'static str,
-        hit: Option<Hit>,
+        hits: Vec<Hit>,
     ) -> Act {
         let facing = self.shown.get(&unit).map_or(0, |s| s.facing);
         let clip = battle.unit(unit).and_then(|u| clips.clip(u, action, facing));
         // Without an animation the act is over at once, its consequences still happen.
         let clip = clip.unwrap_or(Clip { frames: 0, fps: 10, key_frame: 0 });
-        Act { unit, action, clip, clock: 0., hit }
+        Act { unit, action, clip, clock: 0., hits, missile: None }
     }
 
     /// Put the walker where it is at `clock`. Returns whether the walk goes on.
@@ -267,22 +386,67 @@ impl Playback {
         now.is_some()
     }
 
-    fn update_acts(
-        &mut self,
+    /// Send a missile on its way. `None` if its model is missing: the shot hits at once then.
+    fn launch(
+        &self,
         battle: &BattleState,
         clips: &mut dyn Clips,
-        acts: &mut Vec<Act>,
-        die_later: &mut Vec<UnitId>,
-        dt: f32,
-    ) {
+        shooter: UnitId,
+        missile: Missile,
+        hit: Hit,
+    ) -> Option<Flight> {
+        let corner = |unit: &BattleUnit| unit.position.map(|p| (p.at.0 * 16, p.at.1 * 16, i32::from(p.size)));
+        let (shooter, victim) = (battle.unit(shooter)?, battle.unit(hit.victim)?);
+        let muzzle = clips.muzzle(shooter, self.shown.get(&shooter.id)?.facing)?;
+        let (x, y, _) = corner(shooter)?;
+        let from = (x + muzzle.0, y + muzzle.1, muzzle.2);
+        // It aims at the middle of the victim, half its height up (`168ae0`).
+        let (x, y, size) = corner(victim)?;
+        let to = (x + size * 8, y + size * 8, clips.height(victim) / 2);
+
+        let model = format!("missile.{}", missile.name);
+        let facing = facing::straight((from.0, from.1), (to.0, to.1));
+        let clip = clips.effect_clip(&model, "walk", facing)?;
+        let stride = clips.missile_stride(&model)?.max(1) as i32;
+        let (dx, dy, dz) = ((to.0 - from.0) as f32, (to.1 - from.1) as f32, (to.2 - from.2) as f32);
+        let length = (dx * dx + dy * dy + dz * dz).sqrt() as i32;
+        Some(Flight { missile, facing, from, to, length, stride, clip, clock: 0., hit })
+    }
+
+    fn update_scene(&mut self, battle: &BattleState, clips: &mut dyn Clips, scene: &mut Scene, dt: f32) {
+        let Scene { acts, flights, impacts, die_later } = scene;
         let mut landed = Vec::new();
+        for impact in impacts.iter_mut() {
+            impact.clock += dt;
+            impact.effect.frame = (impact.clock / impact.clip.frame_seconds()) as usize;
+        }
+        impacts.retain(|i| i.effect.frame < i.clip.frames);
+        for flight in flights.iter_mut() {
+            flight.clock += dt;
+            if !flight.arrived() {
+                continue;
+            }
+            landed.push(flight.hit);
+            let Some(model) = flight.missile.impact else { continue };
+            if let Some(clip) = clips.effect_clip(model, "cast_spell", 0) {
+                let at = (flight.to.0 as f32 / 16., flight.to.1 as f32 / 16.);
+                let effect = Effect { model: model.into(), action: "cast_spell", facing: 0, frame: 0, at, height: 0. };
+                impacts.push(Impact { effect, clip, clock: 0. });
+            }
+        }
+        flights.retain(|f| !f.arrived());
         for act in acts.iter_mut() {
             act.clock += dt;
             let frame = (act.clock / act.clip.frame_seconds()) as usize;
             let last = act.clip.frames.saturating_sub(1);
             // The blow lands on its frame, on the last one at the latest.
             if frame >= act.clip.key_frame.min(last) {
-                landed.extend(act.hit.take());
+                for hit in std::mem::take(&mut act.hits) {
+                    match act.missile.and_then(|m| self.launch(battle, clips, act.unit, m, hit)) {
+                        Some(flight) => flights.push(flight),
+                        None => landed.push(hit),
+                    }
+                }
             }
             if let Some(shown) = self.shown.get_mut(&act.unit) {
                 shown.action = Some((act.action, frame.min(last)));
@@ -304,7 +468,7 @@ impl Playback {
                 (true, true) => die_later.push(hit.victim),
                 (true, false) => {}
                 (false, true) => acts.push(self.fall(battle, clips, hit.victim)),
-                (false, false) => acts.push(self.act(battle, clips, hit.victim, "flinch", None)),
+                (false, false) => acts.push(self.act(battle, clips, hit.victim, "flinch", Vec::new())),
             }
         }
         let (ready, waiting) = die_later.iter().partition(|&&unit| !acts.iter().any(|a| a.unit == unit));
@@ -317,7 +481,7 @@ impl Playback {
         if let Some(shown) = self.shown.get_mut(&unit) {
             shown.alive = false;
         }
-        self.act(battle, clips, unit, "die", None)
+        self.act(battle, clips, unit, "die", Vec::new())
     }
 }
 

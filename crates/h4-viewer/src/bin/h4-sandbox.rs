@@ -16,11 +16,12 @@
 //!   of ours (`h4_rules::combat_ai`), not the game's. `H4_AI_LOG=1` prints its choices;
 //! - `H4_OBSTACLES=0` — no automatic obstacles;
 //! - `H4_ORDERS="50,40;w;d;52,61"` — orders for the active unit, one after another: a
-//!   cell (x,y) is a click, `w` waits, `d` defends; `H4_SCREENSHOT=out.png` saves a frame
+//!   cell (x,y) is a click, `x,y,melee` a click with Shift, `w` waits, `d` defends; `H4_SCREENSHOT=out.png` saves a frame
 //!   after the last order and quits (for checks without a person); `H4_SCREENSHOT_AT=0.8`
 //!   takes it that many seconds into the last order's animation.
 //!
-//! Keys: click — move to the cell, or attack the enemy stack in it (shooters shoot);
+//! Keys: click — move to the cell, or attack the enemy stack in it from the side the mouse points
+//! at (shooters shoot, with Shift they strike);
 //! W wait, D defend, G grid, Space skip the animation, Esc quit.
 //!
 //! What is the game's: the obstacles (the placer and the clearing of cut-off places, with
@@ -38,12 +39,12 @@
 //! draw order of units and scenery is our own (by the near corner), not the game's.
 
 use h4_battle_view::files::BattleData;
-use h4_battle_view::orders::{action_at, describe, name};
+use h4_battle_view::orders::{action_at, describe, name, preview, Click};
 use h4_battle_view::view::{BattleView, Layout, Marks};
 use h4_formats::archive::{data_dir, Resources};
 use h4_formats::table::Table;
 use h4_rules::abilities;
-use h4_rules::battle::action::{next_turn, options, perform, ActionReport};
+use h4_rules::battle::action::{next_turn, options, perform, ActionReport, Options};
 use h4_rules::battle::ground::{BattleGround, BattlePlace, RIVER};
 use h4_rules::battle::scenery::Scenery;
 use h4_rules::battle::start::{start, BattleFiles};
@@ -183,10 +184,17 @@ fn new_battle(res: &Resources, files: &BattleData, seed: u32) -> Result<(BattleS
     })
 }
 
-/// Carry out a click of the active unit on `cell`. The turn ends when something happened.
-fn click(battle: &mut BattleState, cell: (i32, i32)) -> Result<ActionReport, String> {
+/// What a click would be now. `None` over the text above the field.
+fn click_under_mouse(layout: &Layout) -> Option<Click> {
+    let mouse = Vec2::from(mouse_position());
+    let melee = is_key_down(KeyCode::LeftShift) || is_key_down(KeyCode::RightShift);
+    (mouse.y >= TOP).then(|| Click { cell: layout.cell_at(mouse), melee })
+}
+
+/// Carry out a click of the active unit. The turn ends when something happened.
+fn click(battle: &mut BattleState, click: Click) -> Result<ActionReport, String> {
     let options = options(battle)?;
-    let action = action_at(battle, &options, cell)?;
+    let action = action_at(battle, &options, click)?;
     perform(battle, &options, action)
 }
 
@@ -270,6 +278,9 @@ async fn main() {
     let mut clock = 0.;
     let mut frames_after_orders = 0;
     let mut ai_clock = 0.;
+    // What the active unit can do, for showing what a click would. Kept until something
+    // happens, as it takes a path search.
+    let mut can_do: Option<Options> = None;
     loop {
         if is_key_pressed(KeyCode::Escape) {
             break;
@@ -314,21 +325,23 @@ async fn main() {
             Some("w".into())
         } else if is_key_pressed(KeyCode::D) {
             Some("d".into())
-        } else if is_mouse_button_pressed(MouseButton::Left) && mouse_position().1 >= TOP {
-            let (x, y) = layout.cell_at(Vec2::from(mouse_position()));
-            Some(format!("{x},{y}"))
+        } else if let Some(Click { cell: (x, y), melee }) =
+            click_under_mouse(&layout).filter(|_| is_mouse_button_pressed(MouseButton::Left))
+        {
+            Some(format!("{x},{y}{}", if melee { ",melee" } else { "" }))
         } else {
             None
         };
         if let (Some(order), Some(active), None) = (order, active, &over) {
+            can_do = None;
             let who = name(&battle, active);
             let result = match order.as_str() {
                 "ai" => ai_turn(&mut battle),
                 "w" => battle.wait().map(|_| ActionReport::Waited),
                 "d" => battle.defend().map(|_| ActionReport::Defended),
-                cell => match cell.split_once(',').map(|(x, y)| (x.parse::<i32>(), y.parse::<i32>())) {
-                    Some((Ok(x), Ok(y))) => click(&mut battle, (x, y)),
-                    _ => Err(format!("unknown order {cell:?}")),
+                order => match Click::parse(order) {
+                    Some(order) => click(&mut battle, order),
+                    None => Err(format!("unknown order {order:?}")),
                 },
             };
             let line = match result {
@@ -353,7 +366,16 @@ async fn main() {
 
         // the turn may have ended above, but the picture still shows who just acted
         let marked = active.filter(|_| !view.is_playing());
-        view.draw(&res, &battle, &layout, &Marks { active: marked, grid, ..Default::default() }, clock);
+        let by_hand = marked.filter(|_| !ai_acts && battle.result().is_none() && battle.turns().active == active);
+        if by_hand.is_some() && can_do.is_none() {
+            can_do = options(&battle).ok();
+        }
+        let under_mouse = can_do
+            .as_ref()
+            .filter(|_| by_hand.is_some())
+            .and_then(|can_do| preview(&battle, can_do, click_under_mouse(&layout)?));
+        let place = under_mouse.as_ref().and_then(|p| p.place);
+        view.draw(&res, &battle, &layout, &Marks { active: marked, grid, place }, clock);
         // Text.
         let headline = match (&over, active) {
             _ if playing => "Space: skip the animation".into(),
@@ -362,15 +384,19 @@ async fn main() {
                 None => "Battle over: nobody is left.".into(),
             },
             (None, Some(a)) => format!(
-                "Round {} - {} ({:?}): click a cell to move, an enemy to attack{}; W wait, D defend, G grid",
+                "Round {} - {} ({:?}): click a cell to move, an enemy to attack from that side{}; W wait, D defend, G grid",
                 battle.turns().round,
                 name(&battle, a),
                 battle.unit(a).map(|u| u.side).unwrap_or(Side::Attacker),
-                if battle.unit(a).is_some_and(|u| u.body.shots > 0 && u.abilities().contains(&abilities::RANGED)) { " (shoots)" } else { "" }
+                if battle.unit(a).is_some_and(|u| u.body.shots > 0 && u.abilities().contains(&abilities::RANGED)) { " (shoots, Shift: strikes)" } else { "" }
             ),
             (None, None) => "No one can act.".into(),
         };
         draw_text(&headline, 10., 22., 20., WHITE);
+        if let Some(under_mouse) = &under_mouse {
+            let mouse = mouse_position();
+            draw_text(&under_mouse.text, mouse.0 + 16., mouse.1, 18., WHITE);
+        }
         for (i, line) in log_lines.iter().rev().take(5).enumerate() {
             draw_text(line, 10., 48. + 20. * i as f32, 18., LIGHTGRAY);
         }

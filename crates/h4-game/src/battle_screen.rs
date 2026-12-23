@@ -6,7 +6,7 @@
 //! game are #115; retreat and surrender are #73.
 
 use h4_battle_view::files::BattleData;
-use h4_battle_view::orders::{action_at, describe, name, preview, Preview};
+use h4_battle_view::orders::{action_at, describe, name, preview, Click, Preview};
 use h4_battle_view::view::{BattleView, Layout, Marks};
 use h4_formats::archive::Resources;
 use h4_rules::battle::action::{options, perform, Action, ActionReport, Options};
@@ -26,7 +26,7 @@ const LOG_LINES: usize = 4;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BattleOrder {
     /// A click on a cell of the field: walk there or attack who stands there.
-    Cell((i32, i32)),
+    Click(Click),
     Wait,
     Defend,
     /// Let the computer play for the player too, or take the units back.
@@ -126,7 +126,7 @@ impl BattleScreen {
         };
         let who = name(&battle.battle, options.unit);
         let action = match order {
-            BattleOrder::Cell(cell) => action_at(&battle.battle, &options, cell),
+            BattleOrder::Click(click) => action_at(&battle.battle, &options, click),
             BattleOrder::Wait => Ok(Action::Wait),
             _ => Ok(Action::Defend),
         };
@@ -176,8 +176,8 @@ impl BattleScreen {
             Some(BattleOrder::Wait)
         } else if is_key_pressed(KeyCode::D) {
             Some(BattleOrder::Defend)
-        } else if clicked && mouse_position().1 >= TOP {
-            Some(BattleOrder::Cell(layout().cell_at(Vec2::from(mouse_position()))))
+        } else if clicked {
+            click_under_mouse(&layout()).map(BattleOrder::Click)
         } else {
             None
         }
@@ -186,10 +186,7 @@ impl BattleScreen {
     pub fn draw(&mut self, res: &Resources, battle: &MapBattle) {
         let layout = layout();
         let state = &battle.battle;
-        let under_mouse = self.options.as_ref().and_then(|options| {
-            let mouse = Vec2::from(mouse_position());
-            (mouse.y >= TOP).then(|| preview(state, options, layout.cell_at(mouse))).flatten()
-        });
+        let under_mouse = self.options.as_ref().and_then(|options| preview(state, options, click_under_mouse(&layout)?));
         let place = under_mouse.as_ref().and_then(|p| p.place);
         let marks = Marks { active: state.turns().active, place, grid: self.grid };
         self.view.draw(res, state, &layout, &marks, self.clock);
@@ -201,7 +198,7 @@ impl BattleScreen {
         }
         draw_rectangle(0., screen_height() - BOTTOM, screen_width(), BOTTOM, Color::new(0., 0., 0., 0.55));
         let auto = if self.auto { "A: take command" } else { "A: let the computer play" };
-        let keys = format!("click: move / attack   W: wait   D: defend   {auto}   G: grid");
+        let keys = format!("click: move / attack   Shift+click: strike, don't shoot   W: wait   D: defend   {auto}   G: grid");
         draw_text(&keys, 12., screen_height() - 11., 18., LIGHTGRAY);
     }
 
@@ -227,6 +224,13 @@ impl BattleScreen {
             None => turn,
         }
     }
+}
+
+/// What a click would be now. `None` over the text above the field.
+fn click_under_mouse(layout: &Layout) -> Option<Click> {
+    let mouse = Vec2::from(mouse_position());
+    let melee = is_key_down(KeyCode::LeftShift) || is_key_down(KeyCode::RightShift);
+    (mouse.y >= TOP).then(|| Click { cell: layout.cell_at(mouse), melee })
 }
 
 fn layout() -> Layout {

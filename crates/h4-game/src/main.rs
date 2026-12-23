@@ -7,7 +7,8 @@
 //! mouse: left click — walk there / attack; right drag — scroll; wheel — zoom
 //! keys: arrows/WASD — scroll, -/= — zoom, Space — centre on the army, Tab — next army, U — surface/underground,
 //! Enter — end turn
-//! in a battle: left click — move there / attack; W — wait, D — defend, A — let the computer
+//! in a battle: left click — move there / attack from the side the mouse points at, with Shift —
+//! strike instead of shooting; W — wait, D — defend, A — let the computer
 //! play (and back), G — grid. `H4_AUTO_BATTLE=1`: the computer plays all battles unseen.
 
 mod actor_view;
@@ -24,6 +25,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use h4_battle_view::files::BattleData;
+use h4_battle_view::orders::Click;
 use h4_formats::archive::{data_dir, Resources};
 use h4_formats::table::Table;
 use h4_formats::adv_object::ObjectModel;
@@ -92,7 +94,7 @@ enum Order {
 }
 
 impl Order {
-    /// `col,row`, `end`, `tab` or `level`; in a battle `x,y`, `w`, `d` or `auto`; anything else is skipped.
+    /// `col,row`, `end`, `tab` or `level`; in a battle `x,y`, `x,y,melee`, `w`, `d` or `auto`; anything else is skipped.
     fn parse(s: &str) -> Option<Order> {
         match s.trim() {
             "end" => Some(Order::EndTurn),
@@ -101,10 +103,10 @@ impl Order {
             "w" => Some(Order::Battle(BattleOrder::Wait)),
             "d" => Some(Order::Battle(BattleOrder::Defend)),
             "auto" => Some(Order::Battle(BattleOrder::ToggleAuto)),
-            s => {
-                let (a, b) = s.split_once(',')?;
-                Some(Order::At(a.trim().parse().ok()?, b.trim().parse().ok()?))
-            }
+            s => match Click::parse(s)? {
+                Click { cell: (a, b), melee: false } => Some(Order::At(a, b)),
+                click => Some(Order::Battle(BattleOrder::Click(click))),
+            },
         }
     }
 }
@@ -434,7 +436,7 @@ async fn main() {
         if play.in_battle() {
             if play.battle_waits_for_order() {
                 match orders.pop() {
-                    Some(Order::At(x, y)) => play.battle_order(BattleOrder::Cell((x, y))),
+                    Some(Order::At(x, y)) => play.battle_order(BattleOrder::Click(Click { cell: (x, y), melee: false })),
                     Some(Order::Battle(order)) => play.battle_order(order),
                     Some(order) => log::warn!("order {order:?} skipped: there is a battle"),
                     None => {}

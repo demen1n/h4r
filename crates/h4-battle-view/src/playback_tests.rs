@@ -1,6 +1,6 @@
 //! The playback with made-up animations: no game data, no window.
 
-use h4_rules::battle::melee_command::{melee_attack, MeleeContext, MeleeReport};
+use h4_rules::battle::melee_command::{melee_attack, ranged_attack, MeleeContext, MeleeReport, RangedContext};
 use h4_rules::battle::state::UnitPosition;
 use h4_rules::battlefield::{BattlefieldGrid, CellSurface};
 use h4_rules::creatures::CreatureStats;
@@ -21,6 +21,18 @@ impl Clips for Fixture {
     fn walk_lengths(&mut self, _: &BattleUnit) -> Option<WalkLengths> {
         Some(LENGTHS)
     }
+    fn effect_clip(&mut self, _: &str, _: &'static str, _: u8) -> Option<Clip> {
+        Some(Clip { frames: 4, fps: 10, key_frame: 0 })
+    }
+    fn missile_stride(&mut self, _: &str) -> Option<u32> {
+        Some(64)
+    }
+    fn muzzle(&mut self, _: &BattleUnit, _: u8) -> Option<(i32, i32, i32)> {
+        Some((8, 8, 50))
+    }
+    fn height(&mut self, _: &BattleUnit) -> i32 {
+        100
+    }
 }
 
 fn battle(attackers: i32, defenders: i32) -> (BattleState, UnitId, UnitId) {
@@ -29,7 +41,11 @@ fn battle(attackers: i32, defenders: i32) -> (BattleState, UnitId, UnitId) {
         let own = abilities::of_creature(*id);
         !own.contains(&abilities::FLYING) && !own.contains(&abilities::TELEPORT)
     };
-    let creature = (0..74).find(walks).unwrap();
+    battle_of((0..74).find(walks).unwrap(), attackers, defenders, (49, 48))
+}
+
+/// Two stacks of one creature: the attackers at (48, 48), the defenders at `there`.
+fn battle_of(creature: usize, attackers: i32, defenders: i32, there: (i32, i32)) -> (BattleState, UnitId, UnitId) {
     let stats = vec![CreatureStats {
         keyword: "fixture".into(),
         name: "Fixture creature".into(),
@@ -58,7 +74,7 @@ fn battle(attackers: i32, defenders: i32) -> (BattleState, UnitId, UnitId) {
     let mut state = BattleState::from_armies(&army(10, attackers), &army(20, defenders), &stats, field, 4321).unwrap();
     let ids: Vec<_> = state.units().iter().map(|u| u.id).collect();
     state.deploy(ids[0], UnitPosition { at: (48, 48), size: 1 }).unwrap();
-    state.deploy(ids[1], UnitPosition { at: (49, 48), size: 1 }).unwrap();
+    state.deploy(ids[1], UnitPosition { at: there, size: 1 }).unwrap();
     (state, ids[0], ids[1])
 }
 
@@ -168,4 +184,57 @@ fn skipping_shows_the_battle_as_it_is() {
     playback.skip(&state);
     assert!(!playback.is_playing());
     assert_eq!(playback.shown(a).unwrap().number, state.unit(a).unwrap().body.count);
+}
+
+fn flight(name: &str, cells: i32) -> Flight {
+    let missile = (0..74).filter_map(missiles::of_creature).find(|m| m.name == name).unwrap();
+    let hit = Hit { victim: UnitId(1), number: 1, died: false };
+    let clip = Clip { frames: 4, fps: 10, key_frame: 0 };
+    let length = cells * 16;
+    Flight { missile, facing: 0, from: (0, 8, 50), to: (length, 8, 50), length, stride: 64, clip, clock: 0., hit }
+}
+
+#[test]
+fn a_lobbed_missile_rises_and_comes_down_on_its_target() {
+    // 40 cells are 10 moves of 4 cells.
+    let mut arrow = flight("arrow", 40);
+    let mut heights = Vec::new();
+    for made in 0..=10 {
+        arrow.clock = (made as f32 + 0.5) * MISSILE_TICK;
+        assert!(!arrow.arrived());
+        let effect = arrow.effect();
+        assert_eq!(effect.at.0, made as f32 * 4.);
+        heights.push(effect.height as i32 - 50);
+    }
+    // Each move changes the height by 2 · 10 − 2, then 4 less every time.
+    let steps: Vec<_> = heights.windows(2).map(|h| h[1] - h[0]).collect();
+    assert_eq!(steps, [18, 14, 10, 6, 2, -2, -6, -10, -14, -18]);
+    arrow.clock += MISSILE_TICK;
+    assert!(arrow.arrived());
+
+    let mut beam = flight("beam", 41);
+    beam.clock = 5.5 * MISSILE_TICK;
+    assert_eq!(beam.effect().height, 50.);
+    assert_eq!(beam.moves(), 11); // the last move is a short one
+}
+
+#[test]
+fn a_shot_hits_when_its_missile_arrives() {
+    let crossbowman = 11;
+    let (mut state, a, t) = battle_of(crossbowman, 50, 50, (72, 72));
+    let mut playback = Playback::new(&state);
+    let report = ranged_attack(&mut state, a, t, &RangedContext { penalty: 1, ..Default::default() }).unwrap();
+    playback.play(&ActionReport::Shot(report));
+    let mut flew = 0;
+    watch(&mut playback, &state, |p| {
+        let effects = p.effects();
+        if !effects.is_empty() {
+            flew += 1;
+            assert_eq!(effects[0].model, "missile.arrow");
+            assert_eq!(p.shown(t).unwrap().number, 50);
+        }
+    });
+    // 34 cells: 9 moves and the hit, 33 ms each; watched every 10 ms.
+    assert!((31..=35).contains(&flew), "{flew}");
+    assert!(state.unit(t).unwrap().body.count < 50);
 }
