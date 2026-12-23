@@ -550,3 +550,12 @@ the player's level limit isn't covered.
 `defense_stance.py`: the defense getter of a combat creature (`1f1a80`) executed whole, 400
 cases compared as float bits: defense against melee and shots, the defensive stance and
 effect 0x1f. The getter's other modifiers are absent from the fixture.
+
+```sh
+.venv/bin/python tools/testbench/area_strike.py --exe bin/heroes4.exe \
+  --out crates/h4-rules/tests/area_strike_vectors.tsv
+```
+
+`area_strike.py`: who a spreading melee blow hits (`decomp/area_strike.md`). 400 random blows of
+breath, arc breath, hydra and three-headed creatures through the original list builders `16cc40`,
+`16cf50` and `16d4c0`; the damage and the order of the whole strike are not executed.

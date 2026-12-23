@@ -327,7 +327,8 @@ Real maps, the state model, the vertical slice and the minimal testbench already
 **Done in addition to the game prototype (31 October):**
 
 - [x] `combat_actor` v5/v6: 158 resources, reference and decoding checks, the `--combat` viewer; derived animations aren't implemented yet
-- [x] Animations in battle (#58): walks, flights, blows, shots, flinches and deaths from the action's report, with the game's timing (`h4_battle_view::playback`, `decomp/combat_animation.md`); no missiles
+- [x] Animations in battle (#58): walks, flights, blows, shots, flinches and deaths from the action's report, with the game's timing (`h4_battle_view::playback`, `decomp/combat_animation.md`), with missiles (#243, `decomp/missiles.md`)
+- [x] Strikes at several targets (#220): breaths, hydra, three heads (`battle::area_strike`, `decomp/area_strike.md`), checked against the executed exe
 - [x] CI for macOS, Linux and Windows: build of all targets and tests without game data
 - [x] English and Russian READMEs, status table, map screenshots and a CI badge
 - [x] GPL-3.0-or-later, `LICENSING.md`, dependency check in `THIRD_PARTY.md`
