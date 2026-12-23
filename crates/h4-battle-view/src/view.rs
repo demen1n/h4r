@@ -20,7 +20,7 @@ use macroquad::prelude::*;
 
 use crate::files::BattleData;
 use crate::ground;
-use crate::playback::{Clip, Clips, Playback, Shown, WalkLengths};
+use crate::playback::{Clip, Clips, Effect, Playback, Shown, WalkLengths};
 use crate::scenery::{cell_corner, draw_part, load_scenery, texture, Scenery, SceneryPart};
 
 /// Size of the battlefield picture in its own pixels.
@@ -134,7 +134,7 @@ fn load_animation(res: &Resources, model: &CombatActorModel, action: &str, facin
     Some(Animation {
         frames,
         area,
-        offset: vec2(sequence.offset.0 as f32, sequence.offset.1 as f32),
+        offset: vec2((sequence.offset.0 + model.offset.0) as f32, (sequence.offset.1 + model.offset.1) as f32),
         fps: described.frames_per_second.max(1),
         key_frame: described.key_frame,
     })
@@ -148,7 +148,11 @@ struct SpriteClips<'a> {
 
 impl Clips for SpriteClips<'_> {
     fn clip(&mut self, unit: &BattleUnit, action: &'static str, facing: u8) -> Option<Clip> {
-        let animation = self.sprites.animation(self.res, &unit.model_name().ok()?, action, facing)?;
+        self.effect_clip(&unit.model_name().ok()?, action, facing)
+    }
+
+    fn effect_clip(&mut self, model: &str, action: &'static str, facing: u8) -> Option<Clip> {
+        let animation = self.sprites.animation(self.res, model, action, facing)?;
         Some(Clip {
             frames: animation.frames.len(),
             fps: animation.fps.into(),
@@ -163,6 +167,20 @@ impl Clips for SpriteClips<'_> {
             walk: model.walk_length.into(),
             postwalk: model.postwalk_length.into(),
         })
+    }
+
+    fn missile_stride(&mut self, model: &str) -> Option<u32> {
+        Some(self.sprites.model(self.res, model)?.walk_length.into())
+    }
+
+    fn muzzle(&mut self, unit: &BattleUnit, facing: u8) -> Option<(i32, i32, i32)> {
+        let model = self.sprites.model(self.res, &unit.model_name().ok()?)?;
+        Some(model.directional_points[usize::from(facing % 8)])
+    }
+
+    fn height(&mut self, unit: &BattleUnit) -> i32 {
+        let model = unit.model_name().ok().and_then(|name| self.sprites.model(self.res, &name));
+        model.map_or(0, |m| m.height().into())
     }
 }
 
@@ -211,6 +229,7 @@ impl UnitPicture<'_> {
 enum Upright<'a> {
     Unit(&'a UnitPicture<'a>),
     Part(&'a SceneryPart, Vec2),
+    Effect(&'a Effect),
 }
 
 impl BattleView {
@@ -321,11 +340,17 @@ impl BattleView {
                 upright.push((at.y + part.depth, Upright::Part(part, at)));
             }
         }
+        let effects = self.playback.effects();
+        for effect in &effects {
+            // Like a unit of size 1; an impact is in front of whoever was hit.
+            upright.push((field_point(effect.at.0 + 0.5, effect.at.1 + 0.5).y, Upright::Effect(effect)));
+        }
         upright.sort_by(|a, b| a.0.total_cmp(&b.0));
         for (_, picture) in &upright {
             match picture {
                 Upright::Part(part, at) => draw_part(part, *at, layout.origin, layout.scale, clock),
                 Upright::Unit(unit) => draw_unit(res, &mut self.sprites, unit, layout, clock),
+                Upright::Effect(effect) => draw_effect(res, &mut self.sprites, effect, layout),
             }
         }
 
@@ -363,7 +388,19 @@ fn draw_unit(res: &Resources, sprites: &mut Sprites, picture: &UnitPicture, layo
         Some(frame) => frame.min(anim.frames.len() - 1),
         None => (clock * f32::from(anim.fps)) as usize % anim.frames.len(),
     };
-    let at = layout.to_window(picture.feet() + anim.offset + vec2(anim.area.left as f32, anim.area.top as f32));
+    draw_frame(anim, frame, picture.feet(), layout);
+}
+
+/// A missile or its impact.
+fn draw_effect(res: &Resources, sprites: &mut Sprites, effect: &Effect, layout: &Layout) {
+    let Some(anim) = sprites.animation(res, &effect.model, effect.action, effect.facing) else { return };
+    let at = field_point(effect.at.0, effect.at.1) - vec2(0., effect.height);
+    draw_frame(anim, effect.frame.min(anim.frames.len() - 1), at, layout);
+}
+
+/// One frame of an animation, standing at a point of the battlefield picture.
+fn draw_frame(anim: &Animation, frame: usize, feet: Vec2, layout: &Layout) {
+    let at = layout.to_window(feet + anim.offset + vec2(anim.area.left as f32, anim.area.top as f32));
     draw_texture_ex(&anim.frames[frame], at.x, at.y, WHITE, DrawTextureParams {
         dest_size: Some(vec2(anim.area.width() as f32, anim.area.height() as f32) * layout.scale),
         ..Default::default()

@@ -32,6 +32,7 @@ pub mod effects;
 pub mod hero_stats;
 pub mod heroes;
 pub mod map_battle;
+pub mod missiles;
 pub mod movement;
 pub mod new_game;
 pub mod obstacle_placement;

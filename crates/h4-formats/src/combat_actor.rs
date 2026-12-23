@@ -32,16 +32,19 @@ impl CombatAction {
 #[derive(Debug, Clone)]
 pub struct CombatActorModel {
     pub version: u16,
-    /// Collision-footprint diameter in battlefield cells, then a second model property.
+    /// Collision-footprint diameter in battlefield cells, then the height in pixels
+    /// (missiles aim at half of it, `168ae0`).
     /// Native model offsets +0x18/+0x1c (reader RVA 1deb50).
     pub properties: [u8; 2],
     pub prewalk_length: u16,
     pub walk_length: u16,
     pub postwalk_length: u16,
-    /// Eight signed triples in direction order. Do not assume screen coordinates.
+    /// Where a missile leaves the actor, by direction: along the field's x and y from the
+    /// footprint corner in 1/16 of a cell, and the height in pixels (`1d56b0`).
     pub directional_points: [(i32, i32, i32); 8],
     /// Actions explicitly stored in the resource, without engine-generated fallbacks.
     pub actions: Vec<CombatAction>,
+    /// Added to the offset of every animation.
     pub offset: (i32, i32),
 }
 
@@ -49,6 +52,11 @@ impl CombatActorModel {
     /// Native collision diameter, read by actor getter RVA 1d5120.
     pub fn footprint_size(&self) -> u8 {
         self.properties[0]
+    }
+
+    /// Height in pixels.
+    pub fn height(&self) -> u8 {
+        self.properties[1]
     }
 
     pub fn read(data: &[u8]) -> Result<Self> {
