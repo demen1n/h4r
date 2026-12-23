@@ -232,7 +232,7 @@ impl Play {
             f.update(res, dt);
         }
         if self.battle.is_some() {
-            self.update_battle(actors, looks, dt);
+            self.update_battle(res, actors, looks, dt);
         } else if let Some((attacker, defender)) = self.pending_attack {
             if !self.figures.get(&attacker).is_some_and(Mover::is_moving) {
                 self.pending_attack = None;
@@ -312,10 +312,10 @@ impl Play {
     /// Go on with the battle, on its screen or behind the map. The computer thinks for a
     /// few hundredths of a second, so at most one turn a frame keeps the window alive.
     /// After the battle the result is written to the map.
-    fn update_battle(&mut self, actors: &Actors, looks: &ArmyLooks, dt: f32) {
+    fn update_battle(&mut self, res: &Resources, actors: &Actors, looks: &ArmyLooks, dt: f32) {
         let Some(fight) = &mut self.battle else { return };
         let done = match &mut fight.screen {
-            Some(screen) => screen.update(&mut fight.battle, dt),
+            Some(screen) => screen.update(res, &mut fight.battle, dt),
             None => fight.battle.play_turn().map(|_| fight.battle.is_over()),
         };
         let aftermath = match done {

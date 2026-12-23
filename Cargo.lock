@@ -151,6 +151,8 @@ version = "0.1.0"
 dependencies = [
  "h4-formats",
  "h4-rules",
+ "h4-state",
+ "log",
  "macroquad",
 ]
 

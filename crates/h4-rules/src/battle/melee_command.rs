@@ -55,7 +55,12 @@ pub struct MeleeContext {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StrikeReport {
     pub by: Striker,
+    /// The same two as units: whose blow it was and who took it.
+    pub striker: UnitId,
+    pub victim: UnitId,
     pub retaliation: bool,
+    /// The blow fell at the same moment as the one before it in the report.
+    pub simultaneous: bool,
     /// Damage the victim accepted (can be less than rolled).
     pub damage: i32,
     pub losses: Losses,
@@ -240,13 +245,19 @@ pub fn melee_attack(
         let on_attacker = state.apply_damage(attacker)?;
         report.strikes.push(StrikeReport {
             by: Striker::Attacker,
+            striker: attacker,
+            victim: target,
             retaliation: false,
+            simultaneous: false,
             damage: hit_target,
             losses: on_target,
         });
         report.strikes.push(StrikeReport {
             by: Striker::Defender,
+            striker: target,
+            victim: attacker,
             retaliation: true,
+            simultaneous: true,
             damage: hit_attacker,
             losses: on_attacker,
         });
@@ -306,7 +317,15 @@ fn strike(
     let damage = roll_strike(state, &f, &t, moved);
     let accepted = state.add_damage(t.id, damage, false)?;
     let losses = state.apply_damage(t.id)?;
-    report.strikes.push(StrikeReport { by, retaliation, damage: accepted, losses });
+    report.strikes.push(StrikeReport {
+        by,
+        striker: from,
+        victim: to,
+        retaliation,
+        simultaneous: false,
+        damage: accepted,
+        losses,
+    });
     Ok(())
 }
 
@@ -386,7 +405,16 @@ pub fn shoot(
     check_shot(state, attacker, target, ctx.penalty)?;
     let (damage, luck) = fire(state, attacker, target, &ctx.attacker, &ctx.target, ctx.penalty, ctx.target_luck)?;
     let losses = state.apply_damage(target)?;
-    Ok(ShotReport { strike: StrikeReport { by: Striker::Attacker, retaliation: false, damage, losses }, luck })
+    let strike = StrikeReport {
+        by: Striker::Attacker,
+        striker: attacker,
+        victim: target,
+        retaliation: false,
+        simultaneous: false,
+        damage,
+        losses,
+    };
+    Ok(ShotReport { strike, luck })
 }
 
 fn check_shot(state: &BattleState, attacker: UnitId, target: UnitId, penalty: i32) -> Result<(), String> {
@@ -508,9 +536,14 @@ pub fn ranged_attack(
         target_abilities: &ctx.target.abilities,
     });
     let keep_flag = !ctx.target.abilities.contains(&melee_abilities::UNLIMITED_RETALIATION);
-    let shot = |by, retaliation, damage, losses, luck| ShotReport {
-        strike: StrikeReport { by, retaliation, damage, losses },
-        luck,
+    let shot = |by, retaliation, damage, losses, luck| {
+        let (striker, victim) = match by {
+            Striker::Attacker => (attacker, target),
+            Striker::Defender => (target, attacker),
+        };
+        // Only the shot back can fall together with another one.
+        let simultaneous = retaliation && plan == ReturnFire::Simultaneous;
+        ShotReport { strike: StrikeReport { by, striker, victim, retaliation, simultaneous, damage, losses }, luck }
     };
 
     let mut report = RangedReport::default();

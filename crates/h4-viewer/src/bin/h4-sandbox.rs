@@ -18,10 +18,11 @@
 //! - `H4_OBSTACLES=0` — no automatic obstacles;
 //! - `H4_ORDERS="50,40;w;d;52,61"` — orders for the active unit, one after another: a
 //!   cell (x,y) is a click, `w` waits, `d` defends; `H4_SCREENSHOT=out.png` saves a frame
-//!   after the last order and quits (for checks without a person).
+//!   after the last order and quits (for checks without a person); `H4_SCREENSHOT_AT=0.8`
+//!   takes it that many seconds into the last order's animation.
 //!
 //! Keys: click — move to the cell, or attack the enemy stack in it (shooters shoot);
-//! W wait, D defend, G grid, Esc quit.
+//! W wait, D defend, G grid, Space skip the animation, Esc quit.
 //!
 //! What is the game's: the obstacles (the placer and the clearing of cut-off places, with
 //! the battle's own dice), deployment, initiative and turn order, movement points, the
@@ -43,7 +44,7 @@ use h4_battle_view::view::{BattleView, Layout, Marks};
 use h4_formats::archive::{data_dir, Resources};
 use h4_formats::table::Table;
 use h4_rules::abilities;
-use h4_rules::battle::action::{next_turn, options, perform};
+use h4_rules::battle::action::{next_turn, options, perform, ActionReport};
 use h4_rules::battle::scenery::Scenery;
 use h4_rules::battle::start::{start, BattleFiles};
 use h4_rules::battle::state::{BattleState, CombatEvent};
@@ -58,8 +59,8 @@ use h4_state::Pos;
 use macroquad::prelude::*;
 
 const DEFAULT_ARMIES: &str = "orc:30,troll:4 vs skeleton:40,ghost:8";
-/// Seconds between the computer's actions.
-const AI_PAUSE: f32 = 0.7;
+/// Seconds between one action's end and the computer's next one.
+const AI_PAUSE: f32 = 0.3;
 /// Room for the text above the field.
 const TOP: f32 = 150.;
 
@@ -154,14 +155,14 @@ fn new_battle(res: &Resources, files: &BattleData, seed: u32) -> Result<(BattleS
 }
 
 /// Carry out a click of the active unit on `cell`. The turn ends when something happened.
-fn click(battle: &mut BattleState, cell: (i32, i32)) -> Result<String, String> {
+fn click(battle: &mut BattleState, cell: (i32, i32)) -> Result<ActionReport, String> {
     let options = options(battle)?;
     let action = action_at(battle, &options, cell)?;
-    perform(battle, &options, action).map(|report| describe(&report))
+    perform(battle, &options, action)
 }
 
 /// Let the AI act for the active unit.
-fn ai_turn(battle: &mut BattleState) -> Result<String, String> {
+fn ai_turn(battle: &mut BattleState) -> Result<ActionReport, String> {
     let options = options(battle)?;
     let decision = decide_with(battle, &options)?;
     // What it chose from, to see why: `H4_AI_LOG=1`.
@@ -170,7 +171,7 @@ fn ai_turn(battle: &mut BattleState) -> Result<String, String> {
             println!("    {:?} {:.1} {:?}", c.rank, c.score, c.action);
         }
     }
-    perform(battle, &options, decision.action).map(|report| describe(&report))
+    perform(battle, &options, decision.action)
 }
 
 /// `H4_AI`: which sides the computer plays.
@@ -231,6 +232,9 @@ async fn main() {
         .unwrap_or_default();
     orders.reverse(); // popped from the end
     let screenshot = std::env::var("H4_SCREENSHOT").ok();
+    let screenshot_at: Option<f32> = std::env::var("H4_SCREENSHOT_AT").ok().and_then(|v| v.parse().ok());
+    // Seconds of animation shown so far.
+    let mut played = 0.;
     let mut grid = false;
     let mut log_lines: Vec<String> = Vec::new();
     let mut seen_events = 0;
@@ -254,10 +258,21 @@ async fn main() {
             }
         }
         let active = battle.turns().active;
+        // The next turn waits until the last action has been shown.
+        let playing = view.is_playing();
+        if playing {
+            view.update(&res, &battle, get_frame_time());
+            played += get_frame_time();
+            if is_key_pressed(KeyCode::Space) {
+                view.skip(&battle);
+            }
+        }
         // One order per frame: from H4_ORDERS, the keyboard or the mouse.
         let ai_acts = over.is_none()
             && active.and_then(|a| battle.unit(a)).is_some_and(|u| ai_sides.contains(&u.side));
-        let order = if ai_acts {
+        let order = if playing {
+            None
+        } else if ai_acts {
             // A pause to see what it did; none when making a screenshot.
             ai_clock += get_frame_time();
             (screenshot.is_some() || ai_clock > AI_PAUSE).then(|| {
@@ -280,15 +295,21 @@ async fn main() {
             let who = name(&battle, active);
             let result = match order.as_str() {
                 "ai" => ai_turn(&mut battle),
-                "w" => battle.wait().map(|_| "waits".to_string()),
-                "d" => battle.defend().map(|_| "defends".to_string()),
+                "w" => battle.wait().map(|_| ActionReport::Waited),
+                "d" => battle.defend().map(|_| ActionReport::Defended),
                 cell => match cell.split_once(',').map(|(x, y)| (x.parse::<i32>(), y.parse::<i32>())) {
                     Some((Ok(x), Ok(y))) => click(&mut battle, (x, y)),
                     _ => Err(format!("unknown order {cell:?}")),
                 },
             };
             let line = match result {
-                Ok(text) => format!("{who}: {text}"),
+                Ok(report) => {
+                    view.play(&report);
+                    if screenshot.is_some() && (screenshot_at.is_none() || !orders.is_empty()) {
+                        view.skip(&battle);
+                    }
+                    format!("{who}: {}", describe(&report))
+                }
                 Err(e) => format!("{who}: {e}"),
             };
             println!("{line}");
@@ -302,9 +323,11 @@ async fn main() {
         seen_events = battle.events().len();
 
         // the turn may have ended above, but the picture still shows who just acted
-        view.draw(&res, &battle, &layout, &Marks { active, grid, ..Default::default() }, clock);
+        let marked = active.filter(|_| !view.is_playing());
+        view.draw(&res, &battle, &layout, &Marks { active: marked, grid, ..Default::default() }, clock);
         // Text.
         let headline = match (&over, active) {
+            _ if playing => "Space: skip the animation".into(),
             (Some(result), _) => match result.winner {
                 Some(side) => format!("Battle over: the {side:?} side won."),
                 None => "Battle over: nobody is left.".into(),
@@ -322,7 +345,13 @@ async fn main() {
         for (i, line) in log_lines.iter().rev().take(5).enumerate() {
             draw_text(line, 10., 48. + 20. * i as f32, 18., LIGHTGRAY);
         }
-        if orders.is_empty() && !ai_acts {
+        if let (Some(path), Some(at)) = (&screenshot, screenshot_at) {
+            if orders.is_empty() && playing && played >= at {
+                get_screen_data().export_png(path);
+                break;
+            }
+        }
+        if orders.is_empty() && !ai_acts && !playing {
             frames_after_orders += 1;
             if frames_after_orders == 5 {
                 if let Some(path) = &screenshot {

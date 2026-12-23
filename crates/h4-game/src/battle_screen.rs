@@ -9,13 +9,13 @@ use h4_battle_view::files::BattleData;
 use h4_battle_view::orders::{action_at, describe, name, preview, Preview};
 use h4_battle_view::view::{BattleView, Layout, Marks};
 use h4_formats::archive::Resources;
-use h4_rules::battle::action::{options, perform, Action, Options};
+use h4_rules::battle::action::{options, perform, Action, ActionReport, Options};
 use h4_rules::battle::Side;
 use h4_rules::map_battle::MapBattle;
 use macroquad::prelude::*;
 
-/// Seconds between the computer's actions, to see what each did.
-const AI_PAUSE: f32 = 0.7;
+/// Seconds between one action's end and the computer's next one.
+const AI_PAUSE: f32 = 0.3;
 /// Room for the text above the field.
 const TOP: f32 = 130.;
 /// The line with the keys below the field.
@@ -83,8 +83,12 @@ impl BattleScreen {
 
     /// Go on by `dt` seconds: start the next turn, let the computer act if it's its turn.
     /// Returns whether the screen can be closed. An error means the battle can't go on.
-    pub fn update(&mut self, battle: &mut MapBattle, dt: f32) -> Result<bool, String> {
+    pub fn update(&mut self, res: &Resources, battle: &mut MapBattle, dt: f32) -> Result<bool, String> {
         self.clock += dt;
+        if self.view.is_playing() {
+            self.view.update(res, &battle.battle, dt);
+            return Ok(false);
+        }
         self.since_action += dt;
         let Some(unit) = battle.begin_turn()? else { return Ok(self.left || self.unattended) };
         if self.options.is_some() {
@@ -96,9 +100,8 @@ impl BattleScreen {
         } else if self.auto || self.unattended || self.since_action > AI_PAUSE {
             let who = name(&battle.battle, unit);
             if let Some(report) = battle.play_turn()? {
-                self.say(format!("{who} {}", describe(&report)));
+                self.show(battle, &who, &report);
             }
-            self.since_action = 0.;
         }
         Ok(false)
     }
@@ -129,13 +132,22 @@ impl BattleScreen {
         };
         match action.and_then(|action| perform(&mut battle.battle, &options, action)) {
             Ok(report) => {
-                self.say(format!("{who} {}", describe(&report)));
-                self.since_action = 0.;
+                self.show(battle, &who, &report);
             }
             Err(e) => {
                 self.say(format!("{who}: {e}"));
                 self.options = Some(options); // still this unit's turn
             }
+        }
+    }
+
+    /// Tell what an action did and start playing it.
+    fn show(&mut self, battle: &MapBattle, who: &str, report: &ActionReport) {
+        self.say(format!("{who} {}", describe(report)));
+        self.since_action = 0.;
+        self.view.play(report);
+        if self.unattended {
+            self.view.skip(&battle.battle);
         }
     }
 
@@ -150,7 +162,11 @@ impl BattleScreen {
             self.grid = !self.grid;
         }
         let clicked = is_mouse_button_pressed(MouseButton::Left);
-        if battle.is_over() {
+        if self.view.is_playing() && (clicked || is_key_pressed(KeyCode::Space)) {
+            self.view.skip(&battle.battle);
+            return None;
+        }
+        if battle.is_over() && !self.view.is_playing() {
             let close = clicked || is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::Space);
             return close.then_some(BattleOrder::Leave);
         }
@@ -191,6 +207,9 @@ impl BattleScreen {
 
     fn headline(&self, battle: &MapBattle, under_mouse: Option<&Preview>) -> String {
         let state = &battle.battle;
+        if self.view.is_playing() {
+            return "Click or Space to skip.".into();
+        }
         if let Some(result) = state.result() {
             let who = match result.winner {
                 Some(side) if self.by_hand == [side] => "Victory!",

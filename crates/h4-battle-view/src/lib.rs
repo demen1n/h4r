@@ -5,9 +5,11 @@
 //! - [`files`] — what a battle needs from the game's archives;
 //! - [`scenery`] — pictures of backdrops and obstacles;
 //! - [`view`] — the field with its scenery and units;
+//! - [`playback`] — an action's report as walks, blows and deaths over time;
 //! - [`orders`] — what a click on the field means, and an action's result in words.
 
 pub mod files;
 pub mod orders;
+pub mod playback;
 pub mod scenery;
 pub mod view;
