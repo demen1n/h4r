@@ -10,9 +10,8 @@
 //!   `hero.archer:5+archery=4+toughness=2`;
 //! - `H4_SEED` — the battle's random seed (default 1); it also decides the obstacles;
 //! - `H4_GROUND=grass` — the ground under the field: grass, rough, swamp, volcanic, snow,
-//!   sand, dirt, subterranean (the game takes it from the map around the battle; that
-//!   generator isn't ported, so the field has no backdrop picture; preset backdrops
-//!   are sieges and bridges, which the battle state can't deploy yet);
+//!   sand, dirt, subterranean. Several joined by `+` make a small map with a battle where
+//!   they meet, also with a river: `grass+snow`, `sand+river+dirt`;
 //! - `H4_AI=defender` (or `attacker`, `both`) — the sides the computer plays; a simple AI
 //!   of ours (`h4_rules::combat_ai`), not the game's. `H4_AI_LOG=1` prints its choices;
 //! - `H4_OBSTACLES=0` — no automatic obstacles;
@@ -45,6 +44,7 @@ use h4_formats::archive::{data_dir, Resources};
 use h4_formats::table::Table;
 use h4_rules::abilities;
 use h4_rules::battle::action::{next_turn, options, perform, ActionReport};
+use h4_rules::battle::ground::{BattleGround, BattlePlace, RIVER};
 use h4_rules::battle::scenery::Scenery;
 use h4_rules::battle::start::{start, BattleFiles};
 use h4_rules::battle::state::{BattleState, CombatEvent};
@@ -55,6 +55,7 @@ use h4_rules::creatures::{self, CreatureStats};
 use h4_rules::hero_stats::{starting_skills, SKILLS};
 use h4_rules::heroes::BASE_CLASSES;
 use h4_state::army::{Army, ArmyId, Hero, MapArmy, Slot, Stack, SLOTS};
+use h4_state::map::AdventureMap;
 use h4_state::Pos;
 use macroquad::prelude::*;
 
@@ -132,6 +133,38 @@ fn map_army(id: u32, owner: u8, stacks: &[Slot]) -> MapArmy {
     }
 }
 
+/// The ground of `H4_GROUND`: one name for the whole field, or several joined by `+` for a
+/// battle at a place of the map where they meet (`grass+snow`, `sand+river+dirt`).
+fn parse_ground(names: &str, seed: u32) -> Result<BattleGround, String> {
+    let mut lands = Vec::new();
+    let mut river = false;
+    for name in names.split('+') {
+        match GROUNDS.iter().position(|known| known.eq_ignore_ascii_case(name)) {
+            Some(terrain) => lands.push(terrain as u8),
+            None if name.eq_ignore_ascii_case("river") => river = true,
+            None => return Err(format!("H4_GROUND: unknown ground {name:?}")),
+        }
+    }
+    if lands.is_empty() {
+        return Err("H4_GROUND: a river needs land around it".into());
+    }
+    if lands.len() == 1 && !river {
+        return Ok(BattleGround::plain(lands[0]));
+    }
+    // A small map with the grounds side by side, the battle in the middle of it.
+    const SIZE: i32 = 9;
+    const MIDDLE: i32 = SIZE / 2;
+    let mut map = AdventureMap::new(SIZE, 1);
+    for (row, col) in (0..SIZE).flat_map(|row| (0..SIZE).map(move |col| (row, col))) {
+        let terrain = if river && col == MIDDLE { RIVER } else { lands[col as usize * lands.len() / SIZE as usize] };
+        if let Some(tile) = map.tile_mut(Pos { level: 0, row, col }) {
+            tile.terrain = terrain;
+        }
+    }
+    let at = Pos { level: 0, row: MIDDLE, col: MIDDLE };
+    Ok(BattleGround::from_map(&map, BattlePlace { at, on_bridge: false, siege: false }, seed))
+}
+
 /// The battle with its scenery placed and its stacks deployed as in a normal battle.
 fn new_battle(res: &Resources, files: &BattleData, seed: u32) -> Result<(BattleState, Scenery), String> {
     let data = res.read("table.creatures.h4d").map_err(|e| e.to_string())?;
@@ -141,16 +174,12 @@ fn new_battle(res: &Resources, files: &BattleData, seed: u32) -> Result<(BattleS
     let (a, d) = spec.split_once(" vs ").ok_or("H4_ARMIES: expected \"<army> vs <army>\"")?;
     let (a, d) = (parse_army(a, &creatures)?, parse_army(d, &creatures)?);
 
-    let ground_name = std::env::var("H4_GROUND").unwrap_or_else(|_| "grass".into());
-    let terrain = GROUNDS
-        .iter()
-        .position(|name| name.eq_ignore_ascii_case(&ground_name))
-        .ok_or(format!("H4_GROUND: unknown ground {ground_name:?}"))?;
+    let ground = parse_ground(&std::env::var("H4_GROUND").unwrap_or_else(|_| "grass".into()), seed)?;
 
     let with_scenery = std::env::var("H4_OBSTACLES").map_or(true, |v| v != "0");
     files.with_files(res, |files| {
         let files = BattleFiles { scenery: files.scenery.clone().filter(|_| with_scenery), footprint: files.footprint };
-        start(&map_army(1, 0, &a), &map_army(2, 1, &d), &creatures, terrain as u8, seed, &files)
+        start(&map_army(1, 0, &a), &map_army(2, 1, &d), &creatures, &ground, seed, &files)
     })
 }
 

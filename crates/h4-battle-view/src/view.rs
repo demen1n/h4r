@@ -1,8 +1,7 @@
 //! The battlefield picture: ground, scenery, units.
 //!
-//! Not the game's battle screen yet: there is no backdrop (#202), so the ground is a plain
-//! color; units and scenery are drawn in our own order (by the near corner), not the
-//! game's. What an action did is played by [`crate::playback`]; until it's over the
+//! Not the game's battle screen yet: the ground is flat, and units and scenery are drawn in
+//! our own order (by the near corner), not the game's. What an action did is played by [`crate::playback`]; until it's over the
 //! picture is behind the battle.
 
 use std::collections::hash_map::Entry;
@@ -14,31 +13,18 @@ use h4_formats::combat_actor::CombatActorModel;
 use h4_formats::sprite::{ActorSequence, Rect};
 use h4_rules::battle::action::ActionReport;
 use h4_rules::battle::scenery::Scenery as PlacedScenery;
-use h4_rules::battle::state::{BattleState, BattleUnit, UnitId};
+use h4_rules::battle::state::{BattleState, BattleUnit, CombatEvent, UnitId};
 use h4_rules::battle::Side;
 use h4_rules::battlefield::CombatFootprint;
 use macroquad::prelude::*;
 
 use crate::files::BattleData;
+use crate::ground;
 use crate::playback::{Clip, Clips, Playback, Shown, WalkLengths};
 use crate::scenery::{cell_corner, draw_part, load_scenery, texture, Scenery, SceneryPart};
 
 /// Size of the battlefield picture in its own pixels.
-const FIELD: Vec2 = vec2(1180., 1024.);
-
-/// A color for each ground a battlefield can have (terrain ids 0..=8, see
-/// `h4_rules::battle::terrain_costs`), to paint the field without a backdrop.
-const GROUND_COLORS: [[u8; 3]; 9] = [
-    [40, 70, 110],   // water
-    [52, 70, 44],    // grass
-    [84, 72, 50],    // rough
-    [46, 58, 48],    // swamp
-    [56, 42, 40],    // volcanic
-    [150, 156, 166], // snow
-    [150, 130, 90],  // sand
-    [90, 70, 48],    // dirt
-    [56, 50, 58],    // subterranean
-];
+const FIELD: Vec2 = vec2(ground::WIDTH as f32, ground::HEIGHT as f32);
 
 /// Where the battlefield picture is in the window.
 #[derive(Debug, Clone, Copy)]
@@ -193,7 +179,7 @@ pub struct Marks {
 
 /// Everything needed to draw one battle.
 pub struct BattleView {
-    ground: Color,
+    ground: Texture2D,
     scenery: PlacedScenery,
     /// Pictures of the placed models, by model index.
     pictures: HashMap<usize, Scenery>,
@@ -237,11 +223,14 @@ impl BattleView {
                 slot.insert(load_scenery(res, &data.scenery_name(p.model), true)?);
             }
         }
-        // the whole field has one ground so far, any cell tells it
-        let terrain = battle.field().cell(50, 50).map_or(0, |c| usize::from(c.surface.terrain));
-        let [r, g, b] = GROUND_COLORS.get(terrain).copied().unwrap_or(GROUND_COLORS[1]);
+        // The battle's own seed, so that the same battle always looks the same.
+        let seed = match battle.events().first() {
+            Some(CombatEvent::Created { seed }) => *seed,
+            _ => 0,
+        };
+        let ground = ground::paint(res, battle.field(), seed)?;
         Ok(BattleView {
-            ground: Color::from_rgba(r, g, b, 255),
+            ground: texture(ground::WIDTH as i32, ground::HEIGHT as i32, &ground)?,
             scenery,
             pictures,
             sprites: Sprites::default(),
@@ -273,8 +262,15 @@ impl BattleView {
 
     /// Fill the window with the battle. `clock` is the time in seconds, for animations.
     pub fn draw(&mut self, res: &Resources, battle: &BattleState, layout: &Layout, marks: &Marks, clock: f32) {
-        clear_background(self.ground);
-        draw_field(battle, layout, marks.grid);
+        clear_background(BLACK);
+        let corner = layout.to_window(Vec2::ZERO);
+        draw_texture_ex(&self.ground, corner.x, corner.y, WHITE, DrawTextureParams {
+            dest_size: Some(FIELD * layout.scale),
+            ..Default::default()
+        });
+        if marks.grid {
+            draw_grid(battle, layout);
+        }
 
         let (standing, fallen): (Vec<_>, Vec<_>) = battle
             .units()
@@ -340,19 +336,15 @@ impl BattleView {
     }
 }
 
-/// The diamond of cells. Without the grid only the blocked ground shows (the field's
-/// edges); cells under scenery are left to its pictures.
-fn draw_field(battle: &BattleState, layout: &Layout, grid: bool) {
+/// The grid: outlines of the free cells, the blocked ones darkened.
+fn draw_grid(battle: &BattleState, layout: &Layout) {
     let field = battle.field();
     for x in 0..field.row_count() as i32 {
         let Some((start, end)) = field.row_bounds(x) else { continue };
         for y in start..end {
-            let under_scenery = field.cell(x, y).is_some_and(|c| !c.occupants.is_empty());
             if field.is_blocked(x, y, None) {
-                if grid || !under_scenery {
-                    layout.fill_cell(x, y, Color::new(0., 0., 0., 0.35));
-                }
-            } else if grid {
+                layout.fill_cell(x, y, Color::new(0., 0., 0., 0.35));
+            } else {
                 layout.outline_cell(x, y, Color::new(1., 1., 1., 0.12));
             }
         }

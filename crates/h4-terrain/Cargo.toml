@@ -1,0 +1,9 @@
+[package]
+name = "h4-terrain"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+description = "Ground pictures of Heroes of Might and Magic IV from metatiles, shared by the adventure map and the battlefield"
+
+[dependencies]
+h4-formats = { path = "../h4-formats" }

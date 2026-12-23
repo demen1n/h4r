@@ -86,18 +86,7 @@ impl Road {
         }
     }
 
-    /// Road type as stored in maps: 1 gravel, 2 dirt, 3 cobblestone (the order of the exe's
-    /// road texture array at rva `58ca68`); 0 is no road.
-    pub fn from_map(road: u8) -> Option<Road> {
-        match road {
-            1 => Some(Road::Gravel),
-            2 => Some(Road::Dirt),
-            3 => Some(Road::Cobblestone),
-            _ => None,
-        }
-    }
-
-    /// The other way round: the number maps and the rules use.
+    /// The number maps and the rules use, see `h4_terrain::ROAD_NAMES`.
     pub fn game_id(self) -> u8 {
         match self {
             Road::Gravel => 1,

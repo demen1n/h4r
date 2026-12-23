@@ -23,7 +23,7 @@ The goal is to preserve the original rules and appearance. Convenience features 
 
 ![A battle in the h4r sandbox: a champion, griffins and crusaders against a bone dragon, skeletons and vampires](docs/screenshots/battle-sandbox.jpg)
 
-The [battle sandbox](#battle-sandbox): creatures and obstacles from the original game on a plain ground, as there is no backdrop yet.
+The [battle sandbox](#battle-sandbox): creatures, obstacles and ground from the original game.
 
 The screenshots show original game data rendered by h4r. The data is read from a local installation and is not part of this repository.
 
@@ -76,7 +76,7 @@ The project still needs experienced eyes. Independent review of the code and res
 - Reads combat animation definitions and provides a viewer using their direction mappings and frame rates.
 - Includes more than 280 tests covering formats, malformed input, rules, and integration with locally installed game data. Many rules are checked against answers recorded by running the original executable's own code.
 
-**An attack on the adventure map opens a battle.** You give orders to your units, heroes included, and the computer moves the monsters; it can also finish the battle for you (`A`). The screen is a simple one of ours: units walk, strike, shoot, flinch and fall with the original animations (a click or `Space` skips them), but missiles aren't drawn and there is no combat panel, results window, retreat, or surrender. There are no spells, sieges, or battle backdrop, and many creature abilities do nothing yet.
+**An attack on the adventure map opens a battle.** You give orders to your units, heroes included, and the computer moves the monsters; it can also finish the battle for you (`A`). The screen is a simple one of ours: units walk, strike, shoot, flinch and fall with the original animations (a click or `Space` skips them), but missiles aren't drawn and there is no combat panel, results window, retreat, or surrender. The ground is made from the map around the battle as in the original. There are no spells or sieges, and many creature abilities do nothing yet.
 
 There is no original AI, full town or adventure-object interaction, playable campaign progression, saving/loading, or sound playback in the prototype yet. Multiplayer and a map editor are outside the initial release scope.
 
@@ -189,7 +189,7 @@ Left/right selects a backdrop, up/down selects scenery, and clicking places its 
 H4_AI=defender H4_ARMIES="orc:30,troll:4 vs skeleton:40,ghost:8" cargo run --release -p h4-viewer --bin h4-sandbox -- "/path/to/Heroes IV/data"
 ```
 
-Two armies (creature keyword:count, up to 7 stacks each) fight on an ordinary battlefield. `H4_AI=defender` lets the computer play that side (also `attacker` or `both`); without it both sides are played by hand. The computer player is a simple one of ours, not the original's AI. The obstacles (placed with the battle's own dice, with the ways to closed-off areas cleared), deployment, initiative and turns, movement points, the path search, terrain costs (shrubs are rough ground), zones of control, the attack position and approach, damage, retaliation, shots with the range and obstacle penalty, shooting back and facing come from the rules ported from the original (`h4_rules::battle`). Click a cell to move the active stack, an enemy to attack it (stacks with shots shoot), `W` waits, `D` defends, `G` toggles the grid, `Space` skips the animation, `Esc` exits. A hero is its class and level, with extra skills if wanted: `hero.archer:5`, `hero.mage.female:3+combat=2` (0 basic to 4 grandmaster). `H4_SEED` sets the battle seed (and so the obstacles), `H4_GROUND=snow` the ground (grass, rough, swamp, volcanic, snow, sand, dirt, subterranean), `H4_OBSTACLES=0` leaves the field empty; `H4_ORDERS="50,40;w;d"` runs orders (cells, `w`, `d`) and `H4_SCREENSHOT=out.png` saves a frame after them. Stacks have their creatures' abilities as the original lists them (fliers fly, devils teleport, shooters are the `ranged` ones). Not there yet: the battle backdrop (the ground is a plain color), sieges and bridges, the rules of many abilities (breath, area attacks, poison, regeneration, spellcasting do nothing yet), morale beyond alignments and losses, hero artifacts and what heroes give their army, spells, the original AI; units and scenery are drawn in our own depth order.
+Two armies (creature keyword:count, up to 7 stacks each) fight on an ordinary battlefield. `H4_AI=defender` lets the computer play that side (also `attacker` or `both`); without it both sides are played by hand. The computer player is a simple one of ours, not the original's AI. The obstacles (placed with the battle's own dice, with the ways to closed-off areas cleared), deployment, initiative and turns, movement points, the path search, terrain costs (shrubs are rough ground), zones of control, the attack position and approach, damage, retaliation, shots with the range and obstacle penalty, shooting back and facing come from the rules ported from the original (`h4_rules::battle`). Click a cell to move the active stack, an enemy to attack it (stacks with shots shoot), `W` waits, `D` defends, `G` toggles the grid, `Space` skips the animation, `Esc` exits. A hero is its class and level, with extra skills if wanted: `hero.archer:5`, `hero.mage.female:3+combat=2` (0 basic to 4 grandmaster). `H4_SEED` sets the battle seed (and so the obstacles), `H4_GROUND=snow` the ground (grass, rough, swamp, volcanic, snow, sand, dirt, subterranean; `grass+snow` or `sand+river+dirt` for a place where they meet), `H4_OBSTACLES=0` leaves the field empty; `H4_ORDERS="50,40;w;d"` runs orders (cells, `w`, `d`) and `H4_SCREENSHOT=out.png` saves a frame after them. Stacks have their creatures' abilities as the original lists them (fliers fly, devils teleport, shooters are the `ranged` ones). Not there yet: the ground's relief, sieges and bridges, the rules of many abilities (breath, area attacks, poison, regeneration, spellcasting do nothing yet), morale beyond alignments and losses, hero artifacts and what heroes give their army, spells, the original AI; units and scenery are drawn in our own depth order.
 
 ### Animation viewer
 
@@ -237,6 +237,7 @@ cargo run -p h4-formats --example check_combat_actors -- "/path/to/Heroes IV/dat
 | `h4-formats` | Read and decode original game files |
 | `h4-state` | Game state as plain data, without graphics or rules |
 | `h4-rules` | Game rules and state transitions, without graphics |
+| `h4-terrain` | Ground pictures from the game's metatiles, shared by the map and the battlefield |
 | `h4-battle-view` | Battlefield drawing and clicks, shared by the game and the viewers |
 | `h4-game` | Adventure map prototype with the battle screen, rendering, and input |
 | `h4-viewer` | Animation and battlefield viewers, the battle sandbox, and PNG export |

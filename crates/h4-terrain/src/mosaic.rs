@@ -1,8 +1,9 @@
-//! Which metatile pictures make up each tile of a real map, as the game lays them out
+//! Which metatile pictures make up each tile of a map or a battlefield, as the game lays them out
 //! (`t_metatile_map`, rva `395400`).
 //!
 //! A metatile is a 10x10 tile picture. The map is cut into blocks of 4x4 tiles and every
-//! block gets, from a generator seeded with a number stored in the map header:
+//! block gets, from a generator seeded with a number (a map stores it in its header, a
+//! battlefield gets a random one):
 //!
 //! - a rank (the blocks are shuffled),
 //! - for each terrain type and subtype, which of its metatiles it shows,
@@ -13,7 +14,6 @@
 //! own block and by every neighbouring block of higher rank that reaches it; the highest of
 //! those whose picture fully covers the tile (its "window") hides the ones below it.
 
-use h4_formats::map::{row_ranges, MapFile};
 
 const BLOCK: i32 = 4;
 /// Terrain types (`h4_formats::map::TERRAIN_NAMES`).
@@ -70,9 +70,9 @@ fn roll(state: &mut u32) -> u32 {
 }
 
 impl Mosaic {
-    pub fn new(map: &MapFile) -> Mosaic {
-        let rows = row_ranges(map.header.size as usize);
-        let levels = map.header.levels.max(1) as i32;
+    /// `rows` are the columns `start..end` of every row of tiles.
+    pub fn new(rows: &[(usize, usize)], levels: u8, seed: u32) -> Mosaic {
+        let levels = i32::from(levels.max(1));
         // Block rows cover four tile rows; a block row has the block columns any of its
         // tile rows touches.
         let mut spans = Vec::new();
@@ -88,7 +88,7 @@ impl Mosaic {
         }
         let count = (stride * levels) as usize;
 
-        let mut state = map.header.terrain_seed;
+        let mut state = seed;
         // the ranks: 0..count shuffled, element i swapped with a random one before it
         // (rva `396f10`)
         let mut ranks: Vec<u32> = (0..count as u32).collect();

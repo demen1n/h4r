@@ -13,6 +13,7 @@
 //! `tests/terrain_costs_vectors.rs`).
 
 use crate::battlefield::{BattlefieldGrid, CellSurface, CombatFootprint};
+use crate::obstacle_placement::TERRAIN_CLASS;
 
 /// Terrain bits of a cell for terrain type `t` (1..=8, grass … subterranean): the plain
 /// kind (`0x984158`: `1 << t`).
@@ -50,8 +51,8 @@ pub const CELL_AS_GRASS: u8 = 0x40;
 /// (`t_battlefield_cell::get_creature`): then the half-movement bit (and the water bit
 /// of terrain 9) of its own cells don't count.
 ///
-/// Terrain types 9 and above (river, lava, ice, special ones) take their bits through a
-/// runtime table (`484a10`) that isn't ported: they are an error.
+/// Terrain types 9 and above (river, lava, ice, special ones) take the bits of the type
+/// they count as (`484a10`): a river those of water.
 pub fn cell_terrain_bits(surface: CellSurface, special: bool) -> Result<u32, String> {
     let mut terrain = u32::from(surface.terrain & 0x1f);
     let mut bits = 0;
@@ -65,9 +66,8 @@ pub fn cell_terrain_bits(surface: CellSurface, special: bool) -> Result<u32, Str
             bits |= HALF_MOVEMENT;
         }
     }
-    if terrain > 8 {
-        return Err(format!("terrain type {terrain} has no ported terrain bits"));
-    }
+    let class = TERRAIN_CLASS.get(terrain as usize).ok_or_else(|| format!("unknown terrain type {terrain}"))?;
+    let terrain = *class as u32;
     bits |= if surface.flags & CELL_ROUGH == 0 {
         plain_bits(terrain)
     } else if terrain == 0 {

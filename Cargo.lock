@@ -152,6 +152,7 @@ dependencies = [
  "h4-formats",
  "h4-rules",
  "h4-state",
+ "h4-terrain",
  "log",
  "macroquad",
 ]
@@ -174,6 +175,7 @@ dependencies = [
  "h4-formats",
  "h4-rules",
  "h4-state",
+ "h4-terrain",
  "log",
  "macroquad",
 ]
@@ -195,6 +197,13 @@ name = "h4-state"
 version = "0.1.0"
 dependencies = [
  "serde",
+]
+
+[[package]]
+name = "h4-terrain"
+version = "0.1.0"
+dependencies = [
+ "h4-formats",
 ]
 
 [[package]]

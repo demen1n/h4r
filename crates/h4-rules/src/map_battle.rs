@@ -9,11 +9,11 @@
 //!
 //! The turns are played one at a time so that a program can keep drawing in between.
 
-use h4_state::army::{ArmyId, MapArmy};
-use h4_state::map::terrain;
+use h4_state::army::ArmyId;
 use h4_state::GameState;
 
 use crate::battle::action::{next_turn, options, perform, ActionReport};
+use crate::battle::ground::{BattleGround, BattlePlace};
 use crate::battle::scenery::Scenery;
 use crate::battle::start::{start, BattleFiles};
 use crate::battle::state::UnitId;
@@ -25,11 +25,6 @@ use crate::random::GlobalRandom;
 /// A guard against two sides that can't reach each other: far more rounds than a real
 /// battle takes.
 const MAX_ROUNDS: u32 = 200;
-
-/// The last ground of the map that a battlefield cell can have too (subterranean). Rivers,
-/// lava, ice and the magic grounds come after it in the list.
-const LAST_FIELD_TERRAIN: u8 = 8;
-const GRASS: u8 = 1;
 
 pub struct MapBattle {
     pub battle: BattleState,
@@ -52,7 +47,13 @@ impl MapBattle {
     ) -> Result<MapBattle, String> {
         let army = |id| state.army(id).ok_or("no such army on the map");
         let (a, d) = (army(attacker)?, army(defender)?);
-        let (battle, scenery) = start(a, d, creatures, ground(state, a, d), rng.next(), files)?;
+        let seed = rng.next();
+        // That the battle is on the defender's tile is our reading, not found in the exe. On
+        // a bridge the game fights on a deck over a river from a backdrop we don't use yet
+        // (#222), so for now it's the ground of the banks.
+        let place = BattlePlace { at: d.at, on_bridge: false, siege: false };
+        let ground = BattleGround::from_map(&state.map, place, seed);
+        let (battle, scenery) = start(a, d, creatures, &ground, seed, files)?;
         Ok(MapBattle { battle, scenery, attacker, defender })
     }
 
@@ -94,16 +95,4 @@ impl MapBattle {
         let result = self.battle.result().ok_or("the battle isn't over")?;
         settle(state, self.attacker, self.defender, &result, creatures)
     }
-}
-
-/// The ground of the field: that of the defender's tile, or of the attacker's if the
-/// defender's is none a field can have (a bridge over water, magic ground). This is ours:
-/// the game mixes the ground from the tiles around (#202).
-fn ground(state: &GameState, attacker: &MapArmy, defender: &MapArmy) -> u8 {
-    [defender, attacker]
-        .iter()
-        .filter_map(|army| state.map.tile(army.at))
-        .map(|tile| tile.terrain)
-        .find(|&t| t != terrain::WATER && t <= LAST_FIELD_TERRAIN)
-        .unwrap_or(GRASS)
 }
