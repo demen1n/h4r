@@ -132,10 +132,10 @@ strike(retaliator, attacker, true, true)
 Анимация, затем:
 
 - `arc_breath_attack` (0x54), `hydra_strike` (0x1d) или `3_headed_attack` (0x00) —
-  ветвь `16cfa0` (несколько целей, не разобрано);
+  ветвь `16cfa0` (несколько целей, `area_strike.md`);
 - иначе: вздрагивание цели (`t_combat_flinch`, `1fc170`, с флагом `!sequential`),
   затем `hit(attacker, target, ranged = false, message)`; при `breath_attack` (0x09) —
-  ещё `16da90` (клетки за целью, не разобрано).
+  ещё `16da90` (существа за целью, `area_strike.md`).
 
 `retaliation` выбирает только текст сообщения.
 

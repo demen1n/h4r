@@ -129,7 +129,8 @@ struct Act {
     action: &'static str,
     clip: Clip,
     clock: f32,
-    hit: Option<Hit>,
+    /// Whom it hits, until it lands: several with a breath or many heads.
+    hits: Vec<Hit>,
     /// What carries the hit to the victim. `None` for a blow.
     missile: Option<Missile>,
 }
@@ -334,16 +335,22 @@ impl Playback {
                     {
                         shown.facing = facing;
                     }
-                    let number = match battle.unit(blow.victim).map(|u| &u.kind) {
-                        // A hero's number is its hit points, a stack's its creatures.
-                        Some(UnitKind::Hero { .. }) => {
-                            self.shown.get(&blow.victim).map_or(0, |s| (s.number - blow.losses.damage).max(0))
-                        }
-                        _ => blow.losses.count,
-                    };
-                    let hit = Hit { victim: blow.victim, number, died: blow.losses.died };
+                    let others = blow.others.iter().map(|o| (o.victim, &o.losses));
+                    let hits = std::iter::once((blow.victim, &blow.losses))
+                        .chain(others)
+                        .map(|(victim, losses)| {
+                            let number = match battle.unit(victim).map(|u| &u.kind) {
+                                // A hero's number is its hit points, a stack's its creatures.
+                                Some(UnitKind::Hero { .. }) => {
+                                    self.shown.get(&victim).map_or(0, |s| (s.number - losses.damage).max(0))
+                                }
+                                _ => losses.count,
+                            };
+                            Hit { victim, number, died: losses.died }
+                        })
+                        .collect();
                     let missile = battle.unit(blow.striker).filter(|_| action == "ranged").and_then(missiles::of_unit);
-                    acts.push(Act { missile, ..self.act(battle, clips, blow.striker, action, Some(hit)) });
+                    acts.push(Act { missile, ..self.act(battle, clips, blow.striker, action, hits) });
                 }
                 Running::Acts(Scene { acts, ..Default::default() })
             }
@@ -356,13 +363,13 @@ impl Playback {
         clips: &mut dyn Clips,
         unit: UnitId,
         action: &'static str,
-        hit: Option<Hit>,
+        hits: Vec<Hit>,
     ) -> Act {
         let facing = self.shown.get(&unit).map_or(0, |s| s.facing);
         let clip = battle.unit(unit).and_then(|u| clips.clip(u, action, facing));
         // Without an animation the act is over at once, its consequences still happen.
         let clip = clip.unwrap_or(Clip { frames: 0, fps: 10, key_frame: 0 });
-        Act { unit, action, clip, clock: 0., hit, missile: None }
+        Act { unit, action, clip, clock: 0., hits, missile: None }
     }
 
     /// Put the walker where it is at `clock`. Returns whether the walk goes on.
@@ -434,7 +441,7 @@ impl Playback {
             let last = act.clip.frames.saturating_sub(1);
             // The blow lands on its frame, on the last one at the latest.
             if frame >= act.clip.key_frame.min(last) {
-                if let Some(hit) = act.hit.take() {
+                for hit in std::mem::take(&mut act.hits) {
                     match act.missile.and_then(|m| self.launch(battle, clips, act.unit, m, hit)) {
                         Some(flight) => flights.push(flight),
                         None => landed.push(hit),
@@ -461,7 +468,7 @@ impl Playback {
                 (true, true) => die_later.push(hit.victim),
                 (true, false) => {}
                 (false, true) => acts.push(self.fall(battle, clips, hit.victim)),
-                (false, false) => acts.push(self.act(battle, clips, hit.victim, "flinch", None)),
+                (false, false) => acts.push(self.act(battle, clips, hit.victim, "flinch", Vec::new())),
             }
         }
         let (ready, waiting) = die_later.iter().partition(|&&unit| !acts.iter().any(|a| a.unit == unit));
@@ -474,7 +481,7 @@ impl Playback {
         if let Some(shown) = self.shown.get_mut(&unit) {
             shown.alive = false;
         }
-        self.act(battle, clips, unit, "die", None)
+        self.act(battle, clips, unit, "die", Vec::new())
     }
 }
 

@@ -6,6 +6,7 @@
 //! adventure map uses all this is in [`crate::map_battle`].
 
 pub mod action;
+pub mod area_strike;
 pub mod attack_angles;
 pub mod deployment;
 pub mod facing;

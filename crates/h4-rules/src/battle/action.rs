@@ -23,7 +23,6 @@ use super::state::{BattleState, MoraleSources, UnitId};
 use super::terrain_costs::{as_entry_costs, terrain_costs, TerrainCostInput};
 use super::zone_of_control::{zones_for, ZoneTraits};
 use crate::abilities;
-use crate::damage::School;
 
 /// One order to the active unit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -141,20 +140,6 @@ fn no_effects(_: UnitId) -> Vec<u16> {
     Vec::new()
 }
 
-/// What the attack rules need to know about a stack: its abilities and its school (the
-/// creature's alignment, for wards).
-fn stack_rules(battle: &BattleState, id: UnitId) -> StackRules {
-    let school = match battle.unit(id).map(|u| u.alignment()) {
-        Some(0) => School::Life,
-        Some(1) => School::Order,
-        Some(2) => School::Death,
-        Some(3) => School::Chaos,
-        Some(4) => School::Nature,
-        _ => School::Might,
-    };
-    StackRules { abilities: abilities_of(battle, id), effects: Vec::new(), school }
-}
-
 /// The zones of control around the active unit.
 fn zones(battle: &BattleState, id: UnitId) -> Result<impl Fn((i32, i32)) -> [bool; 8], String> {
     let traits: BTreeMap<UnitId, ZoneTraits> = battle
@@ -258,8 +243,8 @@ fn perform_unchecked(battle: &mut BattleState, options: &Options, action: Action
         }
         Action::Strike { target, stand_at } => {
             let context = MeleeContext {
-                attacker: stack_rules(battle, unit),
-                target: stack_rules(battle, target),
+                attacker: StackRules::of_unit(battle, unit),
+                target: StackRules::of_unit(battle, target),
                 ..Default::default()
             };
             let zone = zones(battle, unit)?;
@@ -271,8 +256,8 @@ fn perform_unchecked(battle: &mut BattleState, options: &Options, action: Action
             let shot_rules = ShotRules { abilities: &abilities, effects: &no_effects };
             let threats = battle.threats_against(target, &abilities, &no_effects)?.len();
             let context = RangedContext {
-                attacker: stack_rules(battle, unit),
-                target: stack_rules(battle, target),
+                attacker: StackRules::of_unit(battle, unit),
+                target: StackRules::of_unit(battle, target),
                 penalty: shot.penalty,
                 return_penalty: battle.shot_penalty(target, unit, &shot_rules)?,
                 target_threats: i32::try_from(threats).expect("a battle has few units"),

@@ -469,3 +469,45 @@ fn defending_reduces_damage_from_strikes_and_shots() {
     };
     assert_eq!(shot(true), (f64::from(shot(false)) / 1.25) as i32);
 }
+
+/// An attacker, the target next to it, another defender right behind the target, and beside
+/// the target a friend of the attacker.
+fn crowd() -> (BattleState, [UnitId; 4]) {
+    let two = |id| MapArmy { army: Army::of(&[Stack { creature: 0, count: 50 }; 2]), ..army(id, 1) };
+    let field = BattlefieldGrid::standard(CellSurface::default());
+    let mut state = BattleState::from_armies(&two(10), &two(20), &stats(), field, 4321).unwrap();
+    let ids: Vec<_> = state.units().iter().map(|u| u.id).collect();
+    for (id, at) in ids.iter().zip([(48, 48), (49, 49), (49, 48), (50, 48)]) {
+        state.deploy(*id, UnitPosition { at, size: 1 }).unwrap();
+    }
+    (state, [ids[0], ids[1], ids[2], ids[3]])
+}
+
+fn attack_with(ability: u8) -> (BattleState, [UnitId; 4], Vec<Vec<UnitId>>) {
+    let (mut state, ids) = crowd();
+    let attacker = StackRules { abilities: vec![ability], ..Default::default() };
+    let ctx = MeleeContext { moved: 10, attacker, ..Default::default() };
+    let report = melee_attack(&mut state, ids[0], ids[2], &ctx).unwrap();
+    let others = report.strikes.iter().map(|s| s.others.iter().map(|o| o.victim).collect()).collect();
+    (state, ids, others)
+}
+
+#[test]
+fn a_breath_goes_through_the_target_and_only_the_target_answers() {
+    let (state, [_, friend, _, behind], others) = attack_with(0x09);
+    assert_eq!(others, [vec![behind], vec![]]); // the blow, then the answer
+    assert!(state.unit(behind).unwrap().total_hits().unwrap() < 500);
+    assert_eq!(state.unit(friend).unwrap().total_hits(), Some(500));
+}
+
+#[test]
+fn a_hydra_strikes_the_enemies_around_and_an_arc_breath_friends_too() {
+    let (_, [_, _, _, behind], others) = attack_with(0x1d);
+    assert_eq!(others[0], [behind]);
+    let (state, [_, friend, target, behind], others) = attack_with(0x54);
+    // Row by row: the friend stands a row nearer than the one behind.
+    assert_eq!(others[0], [friend, behind]);
+    for id in [friend, target, behind] {
+        assert!(state.unit(id).unwrap().total_hits().unwrap() < 500);
+    }
+}

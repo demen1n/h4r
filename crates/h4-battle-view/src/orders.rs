@@ -167,7 +167,12 @@ fn strike(s: &StrikeReport, verb: &str) -> String {
         Striker::Defender => "the target ",
     };
     let answer = if s.retaliation { " back" } else { "" };
-    format!("{who}{verb}{answer}: {} damage, {} killed", s.damage, s.losses.killed)
+    let others = match s.others.len() {
+        0 => String::new(),
+        1 => format!(", and one more: {} killed", s.others[0].losses.killed),
+        n => format!(", and {n} more: {} killed", s.others.iter().map(|o| o.losses.killed).sum::<i32>()),
+    };
+    format!("{who}{verb}{answer}: {} damage, {} killed{others}", s.damage, s.losses.killed)
 }
 
 #[cfg(test)]
