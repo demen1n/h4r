@@ -445,6 +445,28 @@ fn archive_with_entry_past_the_end_fails() {
 }
 
 #[test]
+fn entry_unpacking_to_more_than_it_says_fails() {
+    let mut data = archive_bytes();
+    let dir_offset = u32::from_le_bytes(data[4..8].try_into().unwrap()) as usize;
+    // the first entry's unpacked size: "hello" takes 5 bytes, not 4
+    let size_at = dir_offset + 4 + 8;
+    data[size_at..size_at + 4].copy_from_slice(&4u32.to_le_bytes());
+    let archive = Archive::open(temp_archive("entry_too_big", &data)).expect("the directory is fine");
+    assert!(archive.read(&archive.entries[0]).is_err());
+}
+
+#[test]
+fn map_unpacking_to_too_much_fails() {
+    // 65 MB of zeros pack into some 60 KB
+    let mut file = b"H4CAMPAIGN".to_vec();
+    u32le(&mut file, 0x16);
+    file.push(0);
+    file.extend(gzip(&vec![0; 65 << 20]));
+    let error = h4_formats::map::unpack(&file).unwrap_err();
+    assert!(error.to_string().contains("unpacks to more"), "{error}");
+}
+
+#[test]
 fn archive_with_bad_magic_or_directory_offset_fails() {
     let mut data = archive_bytes();
     data[3] = 4;

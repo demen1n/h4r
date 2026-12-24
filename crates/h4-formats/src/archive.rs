@@ -10,9 +10,7 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use flate2::read::GzDecoder;
-
-use crate::reader::{bad, Reader};
+use crate::reader::{bad, gunzip, Reader};
 use crate::Result;
 
 /// Archives in the order heroes4.exe opens them (observed with lsof); the first hit wins.
@@ -26,6 +24,9 @@ pub const LOAD_ORDER: &[&str] = &[
     "storm.h4r",
     "heroes4.h4r",
 ];
+
+/// The largest unpacked entry we accept; the largest one of the game takes 14 MB.
+const MAX_UNPACKED: usize = 256 << 20;
 
 #[derive(Debug, Clone)]
 pub struct Entry {
@@ -79,11 +80,9 @@ impl Archive {
             f.seek(SeekFrom::Start(e.offset as u64))?;
             f.read_exact(&mut blob)?;
         }
-        // The size is only a hint for the allocation; cap it so a corrupt value can't
-        // reserve gigabytes up front (the vector still grows if the data really is bigger).
-        let mut out = Vec::with_capacity((e.size as usize).min(64 << 20));
-        GzDecoder::new(&blob[..]).read_to_end(&mut out)?;
-        Ok(out)
+        // The directory gives the unpacked size, and it is right for all 17 thousand packed
+        // entries of the installation. A corrupt one doesn't get to ask for gigabytes.
+        gunzip(&blob, (e.size as usize).min(MAX_UNPACKED))
     }
 }
 

@@ -43,6 +43,24 @@ fn owner(color: u8) -> Option<Color> {
     (color < 6).then_some(color)
 }
 
+/// Why a map can't be played.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NewGameError {
+    /// The events and objects of the file couldn't be read. Its ground may still be there to
+    /// look at, but a world without towns and armies is not the map's game.
+    UnreadObjects(String),
+}
+
+impl std::fmt::Display for NewGameError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            NewGameError::UnreadObjects(why) => write!(f, "the objects of the map could not be read: {why}"),
+        }
+    }
+}
+
+impl std::error::Error for NewGameError {}
+
 /// The state at the start of `map`.
 ///
 /// - `placements`: what [`crate::placement::place_random_objects`] chose, one entry per
@@ -57,7 +75,8 @@ pub fn from_map(
     map: &MapFile,
     placements: &[Option<Placement>],
     mut footprint: impl FnMut(&str) -> Option<Footprint>,
-) -> GameState {
+) -> Result<GameState, NewGameError> {
+    let body = map.body.as_ref().map_err(|e| NewGameError::UnreadObjects(e.clone()))?;
     let players = map
         .header
         .players
@@ -66,7 +85,6 @@ pub fn from_map(
         .collect();
     let mut state = GameState::new(ground(map), players);
 
-    let Ok(body) = &map.body else { return state };
     for (i, o) in body.objects.iter().enumerate() {
         let at = Pos { level: o.level.clamp(0, u8::MAX as i32) as u8, row: o.x, col: o.y };
         let placement = placements.get(i).and_then(Option::as_ref);
@@ -108,7 +126,7 @@ pub fn from_map(
             }
         }
     }
-    state
+    Ok(state)
 }
 
 /// Terrain and roads of all levels. Tiles outside the map's diamond are marked as such.

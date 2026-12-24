@@ -354,7 +354,10 @@ async fn main() {
             // what the random objects become, as the game decides at the start
             let setup = Setup::from_header(&map.header, DIFFICULTY);
             let placements = place_random_objects(map, &stats, &arts, &setup, &mut rng);
-            let mut state = new_game::from_map(map, &placements, footprints(&res));
+            let mut state = new_game::from_map(map, &placements, footprints(&res)).unwrap_or_else(|e| {
+                log::error!("{}: {e}", map.header.name);
+                std::process::exit(1);
+            });
             state.difficulty = DIFFICULTY;
             let level = chosen_level.min(map.header.levels.saturating_sub(1));
             let relief = Relief::from_map(map, level as usize);
@@ -571,6 +574,12 @@ async fn main() {
             if let Some(f) = play.selected_figure() {
                 camera.center_on(shown_at(f, &iso, &relief));
             }
+        }
+        if is_key_pressed(KeyCode::Y) {
+            play.accept_auto_battle();
+        }
+        if is_key_pressed(KeyCode::R) {
+            play.retry_battle_screen(&res);
         }
         if is_key_pressed(KeyCode::Tab) {
             play.select_next();

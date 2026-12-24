@@ -10,7 +10,7 @@ use h4_formats::map_army::Stack;
 use h4_formats::map_body::ObjectKind;
 use h4_formats::table::Table;
 use h4_rules::movement;
-use h4_rules::new_game::{self, Footprint};
+use h4_rules::new_game::{self, Footprint, NewGameError};
 use h4_rules::placement::{place_random_objects, Setup};
 use h4_rules::random::GlobalRandom;
 use h4_rules::{artifacts, creatures, turns};
@@ -24,6 +24,21 @@ fn collect(dir: &Path, out: &mut Vec<PathBuf>) {
             out.push(p);
         }
     }
+}
+
+#[test]
+fn a_map_without_its_objects_is_not_a_game() {
+    let dir = data_dir(None);
+    if !dir.is_dir() {
+        println!("skipped: no game data at {}", dir.display());
+        return;
+    }
+    let mut files = Vec::new();
+    collect(&dir.parent().unwrap().join("maps"), &mut files);
+    let mut map = MapFile::read(&std::fs::read(&files[0]).unwrap(), "map").unwrap();
+    map.body = Err("a new object type".into());
+    let error = new_game::from_map(&map, &[], |_| None).unwrap_err();
+    assert_eq!(error, NewGameError::UnreadObjects("a new object type".into()));
 }
 
 #[test]
@@ -59,7 +74,8 @@ fn states_of_all_maps() {
                 Some((m.width as i32, m.height as i32, m.impassable))
             });
             entry.as_ref().map(|(w, h, imp)| Footprint { width: *w, height: *h, impassable: imp.clone() })
-        });
+        })
+        .unwrap();
 
         // Every army of the file is there, plus the random monsters that got creatures.
         // 108 armies on the installed maps are empty (seven empty slots, neutral, no events);

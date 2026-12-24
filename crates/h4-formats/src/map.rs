@@ -24,7 +24,7 @@
 
 use crate::cp1251;
 use crate::map_body::{self, MapBody};
-use crate::reader::{bad, Reader};
+use crate::reader::{bad, gunzip, Reader};
 use crate::{Error, Result};
 
 /// The terrain enum of the game (names from the table at rva `5958d8`).
@@ -57,6 +57,10 @@ const TERRAIN_SUBTYPES: [u8; 19] = [2, 2, 2, 2, 2, 2, 2, 2, 2, 1, 1, 1, 1, 1, 1,
 /// Map versions the header reader of our exe accepts (it rejects anything else).
 const MIN_VERSION: u16 = 20;
 const MAX_VERSION: u16 = 29;
+
+/// The largest unpacked map we accept. The largest one of the installation takes 2 MB; a
+/// damaged or hostile file could otherwise unpack into all the memory there is.
+const MAX_UNPACKED: usize = 64 << 20;
 
 /// The header at the start of the decompressed map.
 #[derive(Debug, Clone)]
@@ -173,6 +177,36 @@ pub struct MapFile {
     pub tiles: Vec<Tile>,
     /// One byte per vertex, same layout as tiles but with [`vertex_row_ranges`].
     pub heights: Vec<u8>,
+    tile_rows: Rows,
+    vertex_rows: Rows,
+}
+
+/// Where each row of the diamond starts in a list that holds only the tiles (or vertices)
+/// inside it. Worked out once per map: the tiles are asked for one by one.
+struct Rows {
+    /// First column, column after the last, and the index of the first column in the list.
+    rows: Vec<(usize, usize, usize)>,
+    per_level: usize,
+}
+
+impl Rows {
+    fn new(ranges: &[(usize, usize)]) -> Rows {
+        let mut per_level = 0;
+        let rows = ranges
+            .iter()
+            .map(|&(start, end)| {
+                let first = per_level;
+                per_level += end - start;
+                (start, end, first)
+            })
+            .collect();
+        Rows { rows, per_level }
+    }
+
+    fn index(&self, level: usize, row: usize, column: usize) -> Option<usize> {
+        let &(start, end, first) = self.rows.get(row)?;
+        (start..end).contains(&column).then(|| level * self.per_level + first + column - start)
+    }
 }
 
 impl MapFile {
@@ -188,32 +222,22 @@ impl MapFile {
             Err(_) => find_tiles(&data, &header, header_end),
         }
         .map_err(|e| context(e, name))?;
-        Ok(MapFile { header, body, data, header_end, tiles_start, tiles, heights })
+        // the size was checked while reading the tiles
+        let size = header.size as usize;
+        let tile_rows = Rows::new(&row_ranges(size));
+        let vertex_rows = Rows::new(&vertex_row_ranges(size));
+        Ok(MapFile { header, body, data, header_end, tiles_start, tiles, heights, tile_rows, vertex_rows })
     }
 
     /// The tile at (`row`, `column`) of `level`, if it lies inside the map diamond.
     pub fn tile(&self, level: usize, row: usize, column: usize) -> Option<&Tile> {
-        let ranges = row_ranges(self.header.size as usize);
-        let per_level: usize = ranges.iter().map(|(s, e)| e - s).sum();
-        let (start, end) = *ranges.get(row)?;
-        if column < start || column >= end {
-            return None;
-        }
-        let before: usize = ranges[..row].iter().map(|(s, e)| e - s).sum();
-        self.tiles.get(level * per_level + before + column - start)
+        self.tiles.get(self.tile_rows.index(level, row, column)?)
     }
 
     /// The height of vertex (`row`, `column`) of `level`: the top corner of tile
     /// (`row`, `column`). `None` outside the map.
     pub fn height(&self, level: usize, row: usize, column: usize) -> Option<u8> {
-        let ranges = vertex_row_ranges(self.header.size as usize);
-        let per_level: usize = ranges.iter().map(|(s, e)| e - s).sum();
-        let (start, end) = *ranges.get(row)?;
-        if column < start || column >= end {
-            return None;
-        }
-        let before: usize = ranges[..row].iter().map(|(s, e)| e - s).sum();
-        self.heights.get(level * per_level + before + column - start).copied()
+        self.heights.get(self.vertex_rows.index(level, row, column)?).copied()
     }
 }
 
@@ -239,10 +263,7 @@ pub fn unpack(file: &[u8]) -> Result<Vec<u8>> {
         // Campaigns hold several maps behind a list of map infos; not decoded yet.
         return bad("multi-scenario campaign files are not supported yet");
     }
-    let mut out = Vec::new();
-    use std::io::Read;
-    flate2::read::GzDecoder::new(&file[r.pos..]).read_to_end(&mut out)?;
-    Ok(out)
+    gunzip(&file[r.pos..], MAX_UNPACKED)
 }
 
 impl MapHeader {
@@ -588,6 +609,24 @@ mod tests {
         let vertices = vertex_row_ranges(76);
         assert_eq!(vertices.len(), 77);
         assert_eq!(vertices.iter().map(|(s, e)| e - s).sum::<usize>(), 3117);
+    }
+
+    #[test]
+    fn rows_give_the_index_of_a_tile() {
+        let ranges = row_ranges(76);
+        let rows = Rows::new(&ranges);
+        let mut next = 0;
+        for level in 0..2 {
+            for (row, &(start, end)) in ranges.iter().enumerate() {
+                assert_eq!(rows.index(level, row, end), None);
+                for column in start..end {
+                    assert_eq!(rows.index(level, row, column), Some(next));
+                    next += 1;
+                }
+            }
+        }
+        assert_eq!(rows.index(0, 0, 0), None, "a corner cut off");
+        assert_eq!(rows.index(0, 76, 0), None);
     }
 
     #[test]

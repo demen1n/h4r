@@ -363,7 +363,7 @@ Real maps, the state model, the vertical slice and the minimal testbench already
 - [x] Port the immunity filters `1b3540`/`1b3a10`, the 0x98 branch in `1b4770` and the ban at resistance ≥100 (`1b5750`): 7088 scenarios, 0 discrepancies, exe answers in CI. Effect flags, abilities/effects and virtual resistance are inputs; these are separate filters for now, not full eligibility
 - [x] Build `Ability42Target` through `StoneGazeContext`: a shared context for filters and effectiveness, an explicit result of the other checks (unknown → `None`); 896 connected eligibility → effectiveness → final damage scenarios verified against the exe. The battle still provides no spell inputs
 - [ ] Connect the real rules for effect 0x98 eligibility, immunities and resistance resolution; numeric verification doesn't substitute for this
-- [ ] Full battlefield attack command: luck roll, shooting penalties, applying losses, effects and retaliation
+- [x] Full battlefield attack command: luck roll, shooting penalties, applying losses, effects and retaliation (`battle::melee_command`); not verified against the exe as a whole, see #70
 - [x] Minimal state model: the `h4-state` crate (players, day, map with passability, objects, armies), built from `.h4c` by `h4_rules::new_game`, tested on all 106 maps
 - [x] Army movement by the exe's rules (`h4_rules::movement`, `decomp/movement.md`): step cost, movement points, pathfinding, stopping at an enemy
 - [x] Battle stub (`h4_rules::battle`): damage and dice as in the game, the rest simplified; the outcome (losses, experience, the army gone) is written to the state, with an end-to-end "walked, attacked, won" test
@@ -378,7 +378,7 @@ Real maps, the state model, the vertical slice and the minimal testbench already
 - [x] Random heroes: class and gender as in `t_hero::derandomize`
 - [x] "Random" creature count (0 in the file): `t_creature::read` → `7f4500`
 - [ ] Heroes in prisons, army facing
-- [ ] Can you attack when out of movement points: `move_army` currently checks for an enemy before checking points, so attacking a neighbor works with zero; verify against the exe
+- [x] Can you attack when out of movement points: no, just as you can't step; `move_army` checks the points first, like the exe (`decomp/movement.md`)
 
 **P2 — prototype improvements**
 

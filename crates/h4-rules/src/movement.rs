@@ -350,6 +350,19 @@ pub enum MoveError {
     NotAdjacent { from: Pos, to: Pos },
 }
 
+/// Every tile of a path has to touch the one before it.
+fn check_path(start: Pos, path: &[Pos]) -> Result<(), MoveError> {
+    let mut from = start;
+    for &to in path {
+        let far = (to.row - from.row).abs().max((to.col - from.col).abs());
+        if to.level != from.level || far != 1 {
+            return Err(MoveError::NotAdjacent { from, to });
+        }
+        from = to;
+    }
+    Ok(())
+}
+
 /// Walk army `id` along `path` as far as its movement goes.
 ///
 /// A step is made only if it costs no more than the movement left, and attacking an
@@ -357,17 +370,18 @@ pub enum MoveError {
 /// and with nothing left there is no attack (`decomp/movement.md`, "Ходьба"). This is
 /// the rule for players' (and the AI's) armies; the original lets neutral monsters that
 /// chase someone ignore it, which isn't modelled yet. The walk ends early at an enemy
-/// army ([`MoveEvent::Attack`]), at something in the way, or when movement runs out.
+/// army ([`MoveEvent::Attack`]), at something in the way, or when movement runs out; the
+/// steps made until then count. An error means the path makes no sense, and then the army
+/// hasn't moved at all.
 pub fn move_army(state: &mut GameState, id: ArmyId, path: &[Pos], creatures: &[CreatureStats]) -> Result<Vec<MoveEvent>, MoveError> {
     let mut events = Vec::new();
-    let costs = army_costs(&state.army(id).ok_or(MoveError::NoSuchArmy(id))?.army, creatures);
+    let army = state.army(id).ok_or(MoveError::NoSuchArmy(id))?;
+    check_path(army.at, path)?;
+    let costs = army_costs(&army.army, creatures);
     for &next in path {
         let army = state.army(id).ok_or(MoveError::NoSuchArmy(id))?;
         let here = army.at;
         let (dr, dc) = (next.row - here.row, next.col - here.col);
-        if next.level != here.level || dr.abs() > 1 || dc.abs() > 1 || (dr, dc) == (0, 0) {
-            return Err(MoveError::NotAdjacent { from: here, to: next });
-        }
         let what = obstacle(state, army, next);
         if matches!(what, Obstacle::Impassable | Obstacle::Friend(_)) {
             events.push(MoveEvent::Blocked { at: next });
@@ -521,6 +535,20 @@ mod tests {
         let events = move_army(&mut g, id, &two, &stats).unwrap();
         assert_eq!(events, [MoveEvent::Stepped { to: two[0], cost: 100 }, MoveEvent::OutOfMovement { at: two[1] }]);
         assert_eq!(movement_left(g.army(id).unwrap(), &stats), 50);
+    }
+
+    #[test]
+    fn a_broken_path_moves_nobody() {
+        let stats = vec![creature(0, 3)];
+        let (mut g, id) = game_with(Army::of(&[Stack { creature: 0, count: 1 }]));
+        refresh_movement(g.army_mut(id).unwrap(), &stats);
+        let before = g.clone();
+        let here = g.army(id).unwrap().at;
+        let (next, far) = (Pos { col: here.col + 1, ..here }, Pos { col: here.col + 4, ..here });
+        // the first step is fine, the second isn't
+        assert_eq!(move_army(&mut g, id, &[next, far], &stats), Err(MoveError::NotAdjacent { from: next, to: far }));
+        assert_eq!(move_army(&mut g, id, &[here], &stats), Err(MoveError::NotAdjacent { from: here, to: here }));
+        assert_eq!(g, before);
     }
 
     #[test]
