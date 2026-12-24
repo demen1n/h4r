@@ -367,7 +367,7 @@ impl BattleView {
         // Footprints on the ground, colored by side, under every picture.
         for picture in &standing {
             let alpha = if Some(picture.unit.id) == marks.active { 0.55 } else { 0.25 };
-            let tint = match picture.unit.side {
+            let tint = match picture.unit.controller() {
                 Side::Attacker => Color::new(0.9, 0.3, 0.2, alpha),
                 Side::Defender => Color::new(0.2, 0.4, 0.9, alpha),
             };

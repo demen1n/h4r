@@ -21,6 +21,7 @@ mod purpose {
     pub const STONE_GAZE: u32 = 0x14;
     pub const DEVOUR: u32 = 0x15;
     pub const BLINDING: u32 = 0x16;
+    pub const HYPNOTIZE: u32 = 0x17;
 }
 
 /// The curses of the ability `random_curse`, in the exe's order (`152a20`).
@@ -210,6 +211,16 @@ fn resolve_hit(
         let number = successes(state, hit, purpose::DEVOUR, |die| die % 10 == 0).min((strikers + 9) / 10);
         if number > 0 {
             delayed.push(Delayed::Kill { unit: victim, by_stone: false, number });
+        }
+    }
+    if attacker_can(state, abilities::HYPNOTIZE)
+        && state.roll(victim.0, striker.0, purpose::HYPNOTIZE) % 10 < 3
+        && state.gets_through(striker, effect::SHORT_HYPNOTISM, victim)
+    {
+        state.add_effect(victim, effect::SHORT_HYPNOTISM, 0)?;
+        // It isn't there if the victim was hypnotized before: then it came back.
+        if state.unit(victim).is_some_and(|u| u.has_effect(effect::SHORT_HYPNOTISM)) {
+            after.push(AfterHit::Effect { unit: victim, effect: effect::SHORT_HYPNOTISM });
         }
     }
     if attacker_can(state, abilities::BINDING)

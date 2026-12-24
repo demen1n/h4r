@@ -226,7 +226,7 @@ fn start_round(battle: &mut BattleState) -> Result<(), String> {
 /// What the unit whose turn it is can do.
 pub fn options(battle: &BattleState) -> Result<Options, String> {
     let unit = battle.turns().active.ok_or("there is no active turn")?;
-    let side = battle.unit(unit).ok_or("unknown battle unit")?.side;
+    let side = battle.unit(unit).ok_or("unknown battle unit")?.controller();
     let mover = PreparedMover::new(battle, unit)?;
     let rules = mover.rules();
     let paths = search_for(battle, unit, &rules, zones(battle, unit)?)?;
@@ -243,7 +243,7 @@ pub fn options(battle: &BattleState) -> Result<Options, String> {
     };
 
     let (mut shots, mut strikes) = (Vec::new(), Vec::new());
-    for enemy in battle.units().iter().filter(|u| u.side != side && u.alive() && u.position.is_some()) {
+    for enemy in battle.units().iter().filter(|u| u.controller() != side && u.alive() && u.position.is_some()) {
         let target = enemy.id;
         let penalty = if shoots_areas {
             // Everybody hit has a penalty of his own; this is only "it can be aimed at".

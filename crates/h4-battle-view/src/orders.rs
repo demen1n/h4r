@@ -92,7 +92,7 @@ pub fn action_at(battle: &BattleState, options: &Options, click: Click) -> Resul
     if under == Some(active.id) {
         return Err("this is where the unit stands (W waits, D defends)".into());
     }
-    let target = under.filter(|&t| battle.unit(t).is_some_and(|u| u.side != active.side));
+    let target = under.filter(|&t| battle.unit(t).is_some_and(|u| u.controller() != active.controller()));
     match target {
         Some(target) if !click.melee && options.shots.iter().any(|s| s.target == target) => Ok(Action::Shoot { target }),
         Some(target) => {
@@ -134,8 +134,8 @@ pub fn preview(battle: &BattleState, options: &Options, click: Click) -> Option<
         }
         Action::ShootArea { at } => {
             let hit = battle.caught_in(battle.blast(options.unit)?, cell_center(at));
-            let own = battle.unit(options.unit)?.side;
-            let friends = hit.iter().filter(|&&id| battle.unit(id).is_some_and(|u| u.side == own)).count();
+            let own = battle.unit(options.unit)?.controller();
+            let friends = hit.iter().filter(|&&id| battle.unit(id).is_some_and(|u| u.controller() == own)).count();
             let whom = match hit[..] {
                 [only] => name(battle, only),
                 _ => format!("{} units", hit.len()),

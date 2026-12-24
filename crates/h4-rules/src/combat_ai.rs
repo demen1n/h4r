@@ -65,7 +65,7 @@ pub fn decide_with(battle: &BattleState, options: &Options) -> Result<Decision, 
     let mut considered = vec![Considered { action: Action::Defend, rank: Rank::Hold, score: 0. }];
 
     let mut attacks: Vec<Action> = options.shots.iter().map(|s| Action::Shoot { target: s.target }).collect();
-    for enemy in battle.units().iter().filter(|u| u.side != unit.side) {
+    for enemy in battle.units().iter().filter(|u| u.controller() != unit.controller()) {
         // One place per enemy is enough: the nearest. They differ only in who can reach
         // us there afterwards, and this AI doesn't look that far.
         let nearest = options.strikes.iter().filter(|s| s.target == enemy.id).min_by_key(|s| (s.cost, s.stand_at));
@@ -78,7 +78,7 @@ pub fn decide_with(battle: &BattleState, options: &Options) -> Result<Decision, 
         }
     }
     for action in attacks {
-        let score = try_out(battle, options, action, unit.side)?;
+        let score = try_out(battle, options, action, unit.controller())?;
         considered.push(Considered { action, rank: Rank::Attack, score });
     }
     if let Some(step) = step_closer(battle, options, unit) {
@@ -144,7 +144,7 @@ fn step_closer(battle: &BattleState, options: &Options, unit: &BattleUnit) -> Op
     let enemies: Vec<(i32, i32)> = battle
         .units()
         .iter()
-        .filter(|u| u.side != unit.side && u.alive())
+        .filter(|u| u.controller() != unit.controller() && u.alive())
         .filter_map(|u| u.position.map(|p| center(p.at, p.size)))
         .collect();
     let distance = |at: (i32, i32)| {

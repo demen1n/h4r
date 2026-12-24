@@ -299,7 +299,7 @@ pub fn melee_attack(
         state.unit(attacker).ok_or("unknown attacker")?,
         state.unit(target).ok_or("unknown target")?,
     );
-    if a_unit.side == t_unit.side {
+    if a_unit.controller() == t_unit.controller() {
         return Err("a stack cannot attack its own side".into());
     }
     if !a_unit.alive() || !t_unit.alive() {
@@ -568,7 +568,7 @@ fn check_shot(state: &BattleState, attacker: UnitId, target: UnitId, penalty: i3
         state.unit(attacker).ok_or("unknown attacker")?,
         state.unit(target).ok_or("unknown target")?,
     );
-    if a_unit.side == t_unit.side {
+    if a_unit.controller() == t_unit.controller() {
         return Err("a stack cannot shoot its own side".into());
     }
     if !a_unit.alive() || !t_unit.alive() {

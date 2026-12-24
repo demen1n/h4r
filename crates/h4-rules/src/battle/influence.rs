@@ -102,7 +102,7 @@ impl BattleState {
         let at_sea = false;
         self.units()
             .iter()
-            .filter(|u| u.side == unit.side && u.alive() && u.position.is_some())
+            .filter(|u| u.controller() == unit.controller() && u.alive() && u.position.is_some())
             .filter_map(|u| match &u.kind {
                 UnitKind::Hero { hero, .. } => Some(Aura::of_hero(hero, at_sea)),
                 UnitKind::Creature { .. } => None,
@@ -118,12 +118,12 @@ impl BattleState {
         if Aura::of_hero(hero, false).speed == 0 {
             return Ok(());
         }
-        let side = unit.side;
+        let side = unit.controller();
         let Some(round) = &self.turns().initiative else { return Ok(()) };
         let slower: Vec<(UnitId, i32)> = round
             .entries
             .iter()
-            .filter(|e| self.unit(e.unit).is_some_and(|u| u.side == side && u.alive()))
+            .filter(|e| self.unit(e.unit).is_some_and(|u| u.controller() == side && u.alive()))
             .map(|e| (e.unit, e.stats.speed, self.speed(e.unit)))
             .filter(|(_, before, now)| before != now)
             .map(|(unit, _, now)| (unit, now))
