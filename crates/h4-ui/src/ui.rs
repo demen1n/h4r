@@ -7,7 +7,7 @@
 
 use macroquad::prelude::*;
 
-use crate::Screen;
+use crate::{ButtonLook, Screen};
 
 /// Tells the elements of a screen apart from one frame to the next.
 pub type WidgetId = &'static str;
@@ -102,7 +102,8 @@ impl Ui {
     }
 
     fn move_focus(&mut self) {
-        // a click elsewhere takes the focus away; the clicked element takes it itself
+        // The focus is the keyboard's: a click takes it away, so that Space after a click on a
+        // button doesn't press the button again.
         if self.input.cancel || self.input.pressed {
             self.focus = None;
         }
@@ -137,12 +138,22 @@ impl Ui {
         let hovered = self.take_pointer(area) && self.held.is_none_or(|held| held == id);
         if hovered && self.input.pressed {
             self.held = Some(id);
-            self.focus = Some(id);
         }
         let held = self.held == Some(id);
         let focused = self.focus == Some(id);
         let clicked = held && hovered && self.input.released || focused && self.input.activate;
         Response { hovered, held, clicked, focused }
+    }
+
+    /// A button: how it looks now and whether it was clicked. A disabled one only hides what
+    /// is below it.
+    pub fn button(&mut self, id: WidgetId, area: Rect, enabled: bool) -> (ButtonLook, bool) {
+        if !enabled {
+            self.cover(area);
+            return (ButtonLook::Disabled, false);
+        }
+        let response = self.clickable(id, area);
+        (ButtonLook::of(response), response.clicked)
     }
 
     /// The mouse is over no element named so far, nor is it held by one: what lies below

@@ -9,17 +9,21 @@
 //! Enter — end turn
 //! in a battle: left click — move there / attack from the side the mouse points at, with Shift —
 //! strike instead of shooting; W — wait, D — defend, A — let the computer
-//! play (and back), G — grid. `H4_AUTO_BATTLE=1`: the computer plays all battles unseen.
+//! play (and back), G — grid, L — longer log. `H4_AUTO_BATTLE=1`: the computer plays all battles unseen.
 
 mod actor_view;
 mod armies;
+mod battle_panel;
+mod battle_results;
 mod battle_screen;
 mod fonts;
 mod mover;
 mod object_view;
 mod play;
+mod portraits;
 mod relief;
 mod terrain_view;
+mod texts;
 mod world;
 
 use std::collections::HashMap;
@@ -102,7 +106,7 @@ enum Order {
 }
 
 impl Order {
-    /// `col,row`, `end`, `tab` or `level`; in a battle `x,y`, `x,y,melee`, `w`, `d` or `auto`; anything else is skipped.
+    /// `col,row`, `end`, `tab` or `level`; in a battle `x,y`, `x,y,melee`, `w`, `d`, `melee` or `auto`; anything else is skipped.
     fn parse(s: &str) -> Option<Order> {
         match s.trim() {
             "end" => Some(Order::EndTurn),
@@ -110,6 +114,7 @@ impl Order {
             "level" => Some(Order::NextLevel),
             "w" => Some(Order::Battle(BattleOrder::Wait)),
             "d" => Some(Order::Battle(BattleOrder::Defend)),
+            "melee" => Some(Order::Battle(BattleOrder::ToggleMelee)),
             "auto" => Some(Order::Battle(BattleOrder::ToggleAuto)),
             s => match Click::parse(s)? {
                 Click { cell: (a, b), melee: false } => Some(Order::At(a, b)),
@@ -175,7 +180,7 @@ fn test_army() -> Army {
         Stack { creature: creature("pikeman"), count: 30 },
         Stack { creature: creature("crossbowman"), count: 20 },
     ]);
-    army.slots[6] = Some(Slot::Hero(Hero::new(0, true)));
+    army.slots[6] = Some(Slot::Hero(Hero { portrait: 135, ..Hero::new(0, true) })); // Sir Mullich
     army
 }
 
@@ -407,7 +412,9 @@ async fn main() {
     let auto = std::env::var("H4_AUTO_BATTLE").is_ok_and(|v| v != "0");
     let unattended = screenshot.is_some() || std::env::var("H4_ORDERS").is_ok();
     let mut play = Play::new(state, stats, rng, battle_data, level, &actors, &looks);
-    play.battle_settings = BattleSettings { auto, unattended };
+    // H4_RESULTS=1: scripted battles stop at the results window
+    let show_results = std::env::var("H4_RESULTS").is_ok_and(|v| v != "0");
+    play.battle_settings = BattleSettings { auto, unattended, show_results };
 
     // H4_FOOTPRINTS=1: outline object cells (red: impassable) to check them against the art
     let show_footprints = std::env::var("H4_FOOTPRINTS").is_ok();
@@ -434,7 +441,7 @@ async fn main() {
     let mut idle_battle_frames = 0;
     // H4_ORDERS="col,row;end;tab;level": orders given one by one, each once the last one has been
     // shown (a click on a tile, end turn, next army, switch level). A battle takes its own
-    // orders: "x,y" (a cell), "w", "d", "auto". With H4_SCREENSHOT the picture is
+    // orders: "x,y" (a cell), "w", "d", "melee", "auto". With H4_SCREENSHOT the picture is
     // taken after the last one, to check walks and battles without a person.
     let mut orders: Vec<Order> = std::env::var("H4_ORDERS").map_or(Vec::new(), |s| s.split(';').filter_map(Order::parse).collect());
     orders.reverse(); // taken from the back
@@ -461,7 +468,7 @@ async fn main() {
             log_new_message(&play, &mut last_message);
             play.draw_battle(&res, &ui, &fonts);
             frames += 1;
-            let idle = orders.is_empty() && play.battle_waits_for_order();
+            let idle = orders.is_empty() && play.battle_waits_for_order() || play.results_shown();
             idle_battle_frames = if idle { idle_battle_frames + 1 } else { 0 };
             if let Some(path) = &screenshot {
                 // the script is over, but the battle isn't: this is what was to be seen

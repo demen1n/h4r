@@ -35,10 +35,10 @@ pub struct Layout {
 }
 
 impl Layout {
-    /// As large as fits in the `window` below a band of `top` pixels for text.
-    pub fn fit(window: Vec2, top: f32) -> Layout {
-        let scale = (window.x / FIELD.x).min((window.y - top) / FIELD.y).max(0.01);
-        Layout { origin: vec2((window.x - FIELD.x * scale) / 2., top), scale }
+    /// As large as fits in this part of the window, in its middle.
+    pub fn fit(area: Rect) -> Layout {
+        let scale = (area.w / FIELD.x).min(area.h / FIELD.y).max(0.01);
+        Layout { origin: area.point() + (area.size() - FIELD * scale) / 2., scale }
     }
 
     /// The cell under a point of the window. May be off the field.
@@ -429,7 +429,7 @@ mod tests {
 
     #[test]
     fn a_cell_is_found_under_its_own_center() {
-        let layout = Layout::fit(vec2(1280., 800.), 100.);
+        let layout = Layout::fit(Rect::new(0., 100., 1280., 700.));
         for (x, y) in [(0, 51), (50, 50), (51, 20), (101, 51)] {
             let center = layout.to_window(field_point(x as f32 + 0.5, y as f32 + 0.5));
             assert_eq!(layout.cell_at(center), (x, y));

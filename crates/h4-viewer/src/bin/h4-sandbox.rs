@@ -289,7 +289,7 @@ async fn main() {
             grid = !grid;
         }
         clock += get_frame_time();
-        let layout = Layout::fit(vec2(screen_width(), screen_height()), TOP);
+        let layout = Layout::fit(Rect::new(0., TOP, screen_width(), screen_height() - TOP));
         let over = battle.result();
         // Make sure someone is acting.
         if over.is_none() && battle.turns().active.is_none() {

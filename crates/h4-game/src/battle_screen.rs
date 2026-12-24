@@ -2,28 +2,33 @@
 //! (`h4_rules::combat_ai`, ours, not the game's) moves the others.
 //!
 //! The battle itself belongs to the rules ([`MapBattle`]); this is only what shows it and
-//! turns clicks into its actions. The panel, the log window and the results window of the
-//! game are #115; retreat and surrender are #73.
+//! turns clicks into its actions. Beside the field is the game's panel ([`BattlePanel`]),
+//! after the battle comes its results window ([`ResultsWindow`]). The lines over the field
+//! that tell what happened are ours, the game has only cursors and numbers.
 
 use h4_battle_view::files::BattleData;
 use h4_battle_view::orders::{action_at, describe, name, preview, Click, Preview};
 use h4_battle_view::view::{BattleView, Layout, Marks};
 use h4_formats::archive::Resources;
 use h4_rules::battle::action::{options, perform, Action, ActionReport, Options};
+use h4_rules::battle::state::UnitId;
 use h4_rules::battle::Side;
 use h4_rules::map_battle::MapBattle;
 use h4_ui::{Align, Ink, Screen, Ui};
 use macroquad::prelude::*;
 
-use crate::fonts::{Fonts, BAND, MARGIN};
+use crate::battle_panel::{BattlePanel, PanelButton, PanelState};
+use crate::battle_results::ResultsWindow;
+use crate::fonts::{Fonts, MARGIN};
+use crate::play::BattleSettings;
+use crate::portraits::Portraits;
+use crate::texts::Texts;
 
 /// Seconds between one action's end and the computer's next one.
 const AI_PAUSE: f32 = 0.3;
-/// Room for the text above the field, in interface units.
-const TOP: f32 = 118.;
-/// The keys below the field: two lines, for narrow windows.
-const BOTTOM: f32 = 40.;
-const LOG_LINES: usize = 4;
+/// Lines of the log over the field: usually, and after L.
+const SHORT_LOG: usize = 3;
+const LONG_LOG: usize = 16;
 
 /// What the player can say during a battle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,23 +39,34 @@ pub enum BattleOrder {
     Defend,
     /// Let the computer play for the player too, or take the units back.
     ToggleAuto,
+    /// Strike enemies that could be shot, or shoot them again.
+    ToggleMelee,
     /// Close the screen of a finished battle.
     Leave,
 }
 
 pub struct BattleScreen {
     view: BattleView,
+    panel: BattlePanel,
+    results: ResultsWindow,
+    portraits: Portraits,
+    texts: Texts,
     /// The sides played by a person.
     by_hand: Vec<Side>,
     /// The computer plays for everybody.
     auto: bool,
-    /// Nobody is watching (scripted orders): no pauses, and a finished battle closes itself.
-    unattended: bool,
+    settings: BattleSettings,
     /// What the player's unit can do; made when its turn comes, as it takes a path search.
     options: Option<Options>,
+    /// The player wants this unit to strike although it could shoot. Forgotten at the end
+    /// of its turn.
+    melee: bool,
+    /// Who acted last and what it was, to show in the panel while it is played.
+    acting: Option<(UnitId, Option<&'static str>)>,
     /// The player has closed the finished battle.
     left: bool,
     grid: bool,
+    long_log: bool,
     log: Vec<String>,
     clock: f32,
     /// Seconds since the last action.
@@ -63,16 +79,23 @@ impl BattleScreen {
         data: &BattleData,
         battle: &MapBattle,
         by_hand: Vec<Side>,
-        unattended: bool,
+        settings: BattleSettings,
     ) -> Result<BattleScreen, String> {
         Ok(BattleScreen {
             view: BattleView::new(res, data, &battle.battle, battle.scenery.clone())?,
+            panel: BattlePanel::load(res)?,
+            results: ResultsWindow::load(res)?,
+            portraits: Portraits::default(),
+            texts: Texts::load(res)?,
             by_hand,
             auto: false,
-            unattended,
+            settings,
             options: None,
+            melee: false,
+            acting: None,
             left: false,
             grid: false,
+            long_log: false,
             log: Vec::new(),
             clock: 0.,
             since_action: 0.,
@@ -84,6 +107,11 @@ impl BattleScreen {
         self.options.is_some()
     }
 
+    /// No action is being played.
+    pub fn is_still(&self) -> bool {
+        !self.view.is_playing()
+    }
+
     /// Go on by `dt` seconds: start the next turn, let the computer act if it's its turn.
     /// Returns whether the screen can be closed. An error means the battle can't go on.
     pub fn update(&mut self, res: &Resources, battle: &mut MapBattle, dt: f32) -> Result<bool, String> {
@@ -93,17 +121,18 @@ impl BattleScreen {
             return Ok(false);
         }
         self.since_action += dt;
-        let Some(unit) = battle.begin_turn()? else { return Ok(self.left || self.unattended) };
+        let Some(unit) = battle.begin_turn()? else { return Ok(self.left || self.settings.unattended && !self.settings.show_results) };
         if self.options.is_some() {
             return Ok(false);
         }
         let side = battle.battle.unit(unit).ok_or("unknown battle unit")?.side;
         if self.by_hand.contains(&side) && !self.auto {
             self.options = Some(options(&battle.battle)?);
-        } else if self.auto || self.unattended || self.since_action > AI_PAUSE {
+            self.melee = false;
+        } else if self.auto || self.settings.unattended || self.since_action > AI_PAUSE {
             let who = name(&battle.battle, unit);
             if let Some(report) = battle.play_turn()? {
-                self.show(battle, &who, &report);
+                self.show(battle, unit, &who, &report);
             }
         }
         Ok(false)
@@ -122,6 +151,10 @@ impl BattleScreen {
                 self.options = None;
                 return;
             }
+            BattleOrder::ToggleMelee => {
+                self.melee = !self.melee;
+                return;
+            }
             _ => match self.options.take() {
                 Some(options) => options,
                 None => return,
@@ -135,7 +168,7 @@ impl BattleScreen {
         };
         match action.and_then(|action| perform(&mut battle.battle, &options, action)) {
             Ok(report) => {
-                self.show(battle, &who, &report);
+                self.show(battle, options.unit, &who, &report);
             }
             Err(e) => {
                 self.say(format!("{who}: {e}"));
@@ -145,11 +178,12 @@ impl BattleScreen {
     }
 
     /// Tell what an action did and start playing it.
-    fn show(&mut self, battle: &MapBattle, who: &str, report: &ActionReport) {
+    fn show(&mut self, battle: &MapBattle, unit: UnitId, who: &str, report: &ActionReport) {
+        self.acting = Some((unit, action_text(report)));
         self.say(format!("{who} {}", describe(report)));
         self.since_action = 0.;
         self.view.play(report);
-        if self.unattended {
+        if self.settings.unattended {
             self.view.skip(&battle.battle);
         }
     }
@@ -159,31 +193,49 @@ impl BattleScreen {
         self.log.push(line);
     }
 
+    fn panel_state(&self) -> PanelState {
+        let options = self.options.as_ref();
+        PanelState {
+            can_order: options.is_some(),
+            can_wait: options.is_some_and(|o| o.can_wait),
+            can_choose: options.is_some_and(|o| !o.shots.is_empty()),
+            // a unit that has nobody to shoot can only strike
+            melee: self.melee || options.is_some_and(|o| o.shots.is_empty()),
+            auto: self.auto,
+        }
+    }
+
     /// The order the mouse or the keyboard gives in this frame.
     pub fn read_input(&mut self, ui: &mut Ui, battle: &MapBattle) -> Option<BattleOrder> {
-        // the text lies over the field: a click on it is not a click on the field
-        ui.cover(ui.screen.top_band(TOP));
-        ui.cover(ui.screen.bottom_band(BOTTOM));
+        let playing = self.view.is_playing();
+        if battle.is_over() && !playing {
+            return self.results.input(ui).then_some(BattleOrder::Leave);
+        }
+        let state = self.panel_state();
+        let button = self.panel.input(ui, &state);
         if is_key_pressed(KeyCode::G) {
             self.grid = !self.grid;
         }
-        let clicked = is_mouse_button_pressed(MouseButton::Left);
-        if self.view.is_playing() && (clicked || is_key_pressed(KeyCode::Space)) {
+        if is_key_pressed(KeyCode::L) {
+            self.long_log = !self.long_log;
+        }
+        let clicked = is_mouse_button_pressed(MouseButton::Left) && ui.pointer_is_free();
+        let space = is_key_pressed(KeyCode::Space) && ui.keys_are_free();
+        if playing && (clicked || space) {
             self.view.skip(&battle.battle);
             return None;
         }
-        if battle.is_over() && !self.view.is_playing() {
-            let close = clicked || is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::Space);
-            return close.then_some(BattleOrder::Leave);
-        }
-        if is_key_pressed(KeyCode::A) {
+        // the keys the game has for the same (`*.hot_keys` in its texts)
+        if button == Some(PanelButton::Auto) || is_key_pressed(KeyCode::A) {
             Some(BattleOrder::ToggleAuto)
-        } else if is_key_pressed(KeyCode::W) {
+        } else if button == Some(PanelButton::Wait) || is_key_pressed(KeyCode::W) {
             Some(BattleOrder::Wait)
-        } else if is_key_pressed(KeyCode::D) {
+        } else if button == Some(PanelButton::Defend) || is_key_pressed(KeyCode::D) {
             Some(BattleOrder::Defend)
+        } else if button == Some(PanelButton::Attack) {
+            Some(BattleOrder::ToggleMelee)
         } else if clicked {
-            click_under_mouse(ui).map(BattleOrder::Click)
+            self.click_under_mouse(ui).map(BattleOrder::Click)
         } else {
             None
         }
@@ -192,42 +244,47 @@ impl BattleScreen {
     /// Uses the pointer as [`Self::read_input`] left it in this frame.
     pub fn draw(&mut self, res: &Resources, ui: &Ui, fonts: &Fonts, battle: &MapBattle) {
         let screen = &ui.screen;
-        let layout = layout(screen);
         let state = &battle.battle;
-        let under_mouse = self.options.as_ref().and_then(|options| preview(state, options, click_under_mouse(ui)?));
+        let layout = self.layout(screen);
+        let under_mouse = self.options.as_ref().and_then(|options| preview(state, options, self.click_under_mouse(ui)?));
         let place = under_mouse.as_ref().and_then(|p| p.place);
         let marks = Marks { active: state.turns().active, place, grid: self.grid };
         self.view.draw(res, state, &layout, &marks, self.clock);
 
-        let top = screen.top_band(TOP);
-        screen.fill(top, BAND);
-        fonts.title.draw(screen, &self.headline(battle, under_mouse.as_ref()), vec2(MARGIN, 6.), Ink::light(WHITE));
-        for (i, line) in self.log.iter().rev().take(LOG_LINES).enumerate() {
-            let at = vec2(MARGIN, 32. + fonts.text.line_height() * i as f32);
-            fonts.text.draw(screen, line, at, Ink::light(LIGHTGRAY));
+        let playing = self.view.is_playing();
+        // while an action is shown the panel tells of the one who acts, not of the next one
+        let (unit, action) = match self.acting {
+            Some((unit, action)) if playing => (Some(unit), action),
+            _ => (state.turns().active, None),
+        };
+        let unit = unit.and_then(|id| state.unit(id));
+        let action = action.map(|key| self.texts.get(key));
+        let panel = self.panel_state();
+        self.panel.draw(res, screen, &self.texts, &mut self.portraits, &panel, unit, action);
+
+        let width = self.panel.field(screen).x - 2. * MARGIN;
+        let below_title = 8. + fonts.title.line_height();
+        if let Some(hint) = self.panel.hint(&self.texts, &panel) {
+            fonts.title.draw(screen, &hint.name, vec2(MARGIN, 6.), Ink::light(WHITE));
+            let area = Rect::new(MARGIN, below_title, width, screen.size.y - below_title);
+            fonts.text.draw_in(screen, &hint.text, area, Align::Left, Ink::light(WHITE));
+        } else {
+            fonts.title.draw(screen, &self.headline(battle, under_mouse.as_ref()), vec2(MARGIN, 6.), Ink::light(WHITE));
+            let count = if self.long_log { LONG_LOG } else { SHORT_LOG };
+            for (i, line) in self.log.iter().rev().take(count).enumerate() {
+                let at = vec2(MARGIN, below_title + fonts.text.line_height() * i as f32);
+                fonts.text.draw(screen, line, at, Ink::light(LIGHTGRAY));
+            }
         }
-        let bottom = screen.bottom_band(BOTTOM);
-        screen.fill(bottom, BAND);
-        let auto = if self.auto { "A: take command" } else { "A: let the computer play" };
-        let keys = format!("click: move / attack   Shift+click: strike, don't shoot   W: wait   D: defend   {auto}   G: grid");
-        let area = Rect::new(MARGIN, bottom.y + 4., bottom.w - 2. * MARGIN, bottom.h - 4.);
-        fonts.text.draw_in(screen, &keys, area, Align::Left, Ink::light(LIGHTGRAY));
+        if let (Some(result), false) = (state.result(), playing) {
+            self.results.draw(res, screen, &self.texts, &mut self.portraits, state, result.winner, &self.by_hand);
+        }
     }
 
     fn headline(&self, battle: &MapBattle, under_mouse: Option<&Preview>) -> String {
         let state = &battle.battle;
         if self.view.is_playing() {
             return "Click or Space to skip.".into();
-        }
-        if let Some(result) = state.result() {
-            let who = match result.winner {
-                Some(side) if self.by_hand == [side] => "Victory!",
-                Some(_) if self.by_hand.len() == 1 => "Defeat.",
-                Some(Side::Attacker) => "The attacker has won.",
-                Some(Side::Defender) => "The defender has won.",
-                None => "Nobody is left.",
-            };
-            return format!("{who} Click to return to the map.");
         }
         let Some(active) = state.turns().active else { return String::new() };
         let turn = format!("Round {}: {}", state.turns().round, name(state, active));
@@ -236,17 +293,28 @@ impl BattleScreen {
             None => turn,
         }
     }
+
+    /// What a click would be now. `None` when the mouse is over the panel, not the field.
+    fn click_under_mouse(&self, ui: &Ui) -> Option<Click> {
+        let shift = is_key_down(KeyCode::LeftShift) || is_key_down(KeyCode::RightShift);
+        let cell = self.layout(&ui.screen).cell_at(mouse_position().into());
+        ui.pointer_is_free().then_some(Click { cell, melee: self.melee || shift })
+    }
+
+    /// The field fills the window beside the panel.
+    fn layout(&self, screen: &Screen) -> Layout {
+        let field = self.panel.field(screen);
+        Layout::fit(screen.to_window(Rect::new(0., 0., field.x, field.y)))
+    }
 }
 
-/// What a click would be now. `None` when the mouse is over the text, not the field.
-fn click_under_mouse(ui: &Ui) -> Option<Click> {
-    let melee = is_key_down(KeyCode::LeftShift) || is_key_down(KeyCode::RightShift);
-    let cell = layout(&ui.screen).cell_at(mouse_position().into());
-    ui.pointer_is_free().then_some(Click { cell, melee })
-}
-
-/// The field fills the window between the two bands of text.
-fn layout(screen: &Screen) -> Layout {
-    let window = screen.size * screen.scale;
-    Layout::fit(window - vec2(0., BOTTOM * screen.scale), TOP * screen.scale)
+/// The key of the game's words for an action; it has none for a mere walk.
+fn action_text(report: &ActionReport) -> Option<&'static str> {
+    match report {
+        ActionReport::Waited => Some("combat_action.wait"),
+        ActionReport::Defended => Some("combat_action.defend"),
+        ActionReport::Moved(_) => None,
+        ActionReport::Struck(_) => Some("combat_action.melee_attack"),
+        ActionReport::Shot(_) => Some("combat_action.ranged_attack"),
+    }
 }

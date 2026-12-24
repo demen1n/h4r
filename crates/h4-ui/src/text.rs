@@ -13,6 +13,33 @@ use crate::Screen;
 /// Width of the texture with the letters. Its height follows from the font.
 const SHEET_WIDTH: i32 = 512;
 
+/// The game's fonts for texts of a given height: (up to this height, name). The table is at
+/// VA `0xa85030`, the names at `0xa850a8`; the heights are a little off the real ones.
+const BY_HEIGHT: [(u32, &str); 15] = [
+    (9, "small fonts5"),
+    (11, "small fonts6"),
+    (12, "prose_antique.12"),
+    (14, "prose_antique.14"),
+    (16, "prose_antique.16"),
+    (18, "prose_antique.18"),
+    (20, "prose_antique.20"),
+    (23, "prose_antique.22"),
+    (25, "prose_antique.24"),
+    (27, "prose_antique.26"),
+    (29, "prose_antique.28"),
+    (30, "prose_antique.30"),
+    (33, "prose_antique.32"),
+    (34, "prose_antique.34"),
+    (36, "prose_antique.36"),
+];
+
+/// The font the game takes for a text that should be `height` units high: the smallest one
+/// that is not below it (rva `475de0`).
+pub fn font_for_height(height: u32) -> &'static str {
+    let (_, largest) = BY_HEIGHT[BY_HEIGHT.len() - 1];
+    BY_HEIGHT.into_iter().find(|&(h, _)| h >= height).map_or(largest, |(_, name)| name)
+}
+
 /// Colors of a text.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Ink {
@@ -26,6 +53,11 @@ impl Ink {
     pub const fn light(color: Color) -> Ink {
         Ink { color, shadow: Some(BLACK) }
     }
+
+    /// Black text on the game's parchment. In its larger texts the letters have a light
+    /// shadow (rva `2a9c30`: 200 of 255).
+    pub const PLAIN: Ink = Ink { color: BLACK, shadow: None };
+    pub const RAISED: Ink = Ink { color: BLACK, shadow: Some(Color::new(200. / 255., 200. / 255., 200. / 255., 1.)) };
 }
 
 /// Where the lines of a text go within its rectangle.
@@ -84,6 +116,18 @@ impl TextFont {
         for (i, line) in lines.iter().take(fitting).enumerate() {
             let x = line_start(area.w as i32, self.font.width(line), align) as f32;
             self.draw_line(screen, line, area.point() + vec2(x, i as f32 * self.line_height()), ink);
+        }
+    }
+
+    /// A text in the middle of a rectangle, both ways. The first line is always shown, even
+    /// if the rectangle is a little low for the font.
+    pub fn draw_centered(&self, screen: &Screen, text: &str, area: Rect, ink: Ink) {
+        let mut lines = self.font.wrap(&cp1251::encode(text), area.w as i32).lines;
+        lines.truncate(((area.h / self.line_height()) as usize).max(1));
+        let top = area.y + (area.h - lines.len() as f32 * self.line_height()) / 2.;
+        for (i, line) in lines.iter().enumerate() {
+            let x = area.x + line_start(area.w as i32, self.font.width(line), Align::Center) as f32;
+            self.draw_line(screen, line, vec2(x, top + i as f32 * self.line_height()), ink);
         }
     }
 
@@ -167,6 +211,14 @@ mod tests {
         // every pixel of every letter and shadow has one of its own
         let painted = pixels.chunks(4).filter(|p| p[3] == 255).count();
         assert_eq!(painted, glyphs.iter().map(|g| 2 * g.pixels.len()).sum::<usize>());
+    }
+
+    #[test]
+    fn fonts_by_height() {
+        assert_eq!(font_for_height(14), "prose_antique.14");
+        assert_eq!(font_for_height(21), "prose_antique.22");
+        assert_eq!(font_for_height(1), "small fonts5");
+        assert_eq!(font_for_height(99), "prose_antique.36");
     }
 
     #[test]
