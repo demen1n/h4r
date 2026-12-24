@@ -12,10 +12,15 @@
 //!   down here a second time;
 //! - the copies roll their own dice: the AI must not see what the real battle will roll;
 //! - it always attacks when it can, even at a loss, so a battle comes to an end;
-//! - out of reach, it first waits for the enemy to come closer, then walks to the nearest
+//! - where to strike from matters to those who hit several units at once (dragons, hydras):
+//!   they try every place, the others take the nearest;
+//! - while its own shooters can shoot and the enemy has none, it lets the enemy come;
+//! - otherwise, out of reach, it first waits for the enemy to come closer, then walks to the nearest
 //!   target; it defends only when it can't get anywhere.
 
+use crate::abilities;
 use crate::battle::action::{options, perform, Action, Options};
+use crate::battle::area_strike::spread;
 use crate::battle::path::flags;
 use crate::battle::state::{BattleState, BattleUnit, UnitId, UnitKind};
 use crate::battle::Side;
@@ -66,13 +71,17 @@ pub fn decide_with(battle: &BattleState, options: &Options) -> Result<Decision, 
 
     let mut attacks: Vec<Action> = options.shots.iter().map(|s| Action::Shoot { target: s.target }).collect();
     for enemy in battle.units().iter().filter(|u| u.controller() != unit.controller()) {
-        // One place per enemy is enough: the nearest. They differ only in who can reach
-        // us there afterwards, and this AI doesn't look that far.
-        let nearest = options.strikes.iter().filter(|s| s.target == enemy.id).min_by_key(|s| (s.cost, s.stand_at));
-        let Some(place) = nearest else { continue };
+        // One place per enemy is enough for most: the nearest. They differ only in who can
+        // reach us there afterwards, and this AI doesn't look that far. Who hits several
+        // units at once hits others from another place.
+        let mut places: Vec<_> = options.strikes.iter().filter(|s| s.target == enemy.id).collect();
+        places.sort_by_key(|s| (s.cost, s.stand_at));
+        let Some(place) = places.first() else { continue };
         let action = Action::Strike { target: place.target, stand_at: place.stand_at };
         if place.now {
-            attacks.push(action);
+            let worth_trying = if spread(unit.abilities()).is_some() { places.len() } else { 1 };
+            let now = places.iter().take(worth_trying).filter(|s| s.now);
+            attacks.extend(now.map(|s| Action::Strike { target: s.target, stand_at: s.stand_at }));
         } else {
             considered.push(Considered { action, rank: Rank::Approach, score: -f64::from(place.cost) });
         }
@@ -83,6 +92,10 @@ pub fn decide_with(battle: &BattleState, options: &Options) -> Result<Decision, 
     }
     if let Some(step) = step_closer(battle, options, unit) {
         considered.push(step);
+    }
+    if shooters_win(battle, unit.controller()) {
+        // Holding is all that is left besides attacks.
+        considered.retain(|c| c.rank != Rank::Approach);
     }
     let can_advance = considered.iter().any(|c| c.rank == Rank::Approach);
     if options.can_wait && can_advance {
@@ -100,6 +113,22 @@ pub fn decide_with(battle: &BattleState, options: &Options) -> Result<Decision, 
         .find(|&action| perform(&mut battle.clone(), options, action).is_ok())
         .ok_or("the unit can't even defend")?;
     Ok(Decision { unit: options.unit, action, considered })
+}
+
+/// Whether time is on this side: it has somebody who can shoot now and the enemy has nobody
+/// with shots left. Then the enemy has to come, and whoever walks out to meet it only gives
+/// up the first strike. Shots run out, so this doesn't last forever.
+fn shooters_win(battle: &BattleState, side: Side) -> bool {
+    let armed = |u: &&BattleUnit| u.alive() && u.abilities().contains(&abilities::RANGED) && u.body.shots > 0;
+    let threatened = |u: &BattleUnit| {
+        let own = |id| battle.unit(id).map_or(Vec::new(), |u| u.abilities().to_vec());
+        let effects = |id| battle.unit(id).map_or(Vec::new(), |u| u.effect_ids().into_iter().map(u16::from).collect());
+        // Not on the field, it doesn't shoot either.
+        battle.threats_against(u.id, &own, &effects).map_or(true, |threats| !threats.is_empty())
+    };
+    let mut enemies = battle.units().iter().filter(|u| u.controller() != side);
+    let mut ours = battle.units().iter().filter(|u| u.controller() == side);
+    !enemies.any(|u| armed(&u)) && ours.any(|u| armed(&u) && !threatened(u))
 }
 
 /// The average gain of an attack over a few trials. The options only offer attacks that

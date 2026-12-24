@@ -185,6 +185,34 @@ fn a_wrong_order_changes_nothing() {
     assert!(perform(&mut b, &choices, Action::Defend).is_err());
 }
 
+#[test]
+fn nobody_walks_out_while_its_shooters_win_from_afar() {
+    let squires = |theirs| {
+        let mut b = placed(&[("squire", 10), ("crossbowman", 10)], &[(theirs, 10)], &[(80, 50), (80, 60), (30, 50)]);
+        let me = unit(&b, Side::Attacker, 0);
+        until_turn_of(&mut b, me);
+        decide(&b).unwrap().considered.iter().any(|c| c.rank == Rank::Approach)
+    };
+    assert!(!squires("orc"));
+    // With shooters on both sides standing still only gives them targets.
+    assert!(squires("crossbowman"));
+}
+
+#[test]
+fn a_dragon_looks_for_the_place_to_burn_two_from() {
+    // The second stack stands behind the first one, seen from one side only.
+    let mut b = placed(&[("black dragon", 3)], &[("squire", 30), ("squire", 30)], &[(60, 50), (50, 50), (50, 45)]);
+    let me = unit(&b, Side::Attacker, 0);
+    until_turn_of(&mut b, me);
+    let choices = options(&b).unwrap();
+    let decision = decide(&b).unwrap();
+    let ActionReport::Struck(AttackOrder::Attacked { melee, .. }) = perform(&mut b, &choices, decision.action).unwrap()
+    else {
+        panic!("it can reach them")
+    };
+    assert_eq!(melee.strikes[0].others.len(), 1, "{:?}", decision.considered);
+}
+
 /// The AI against itself: every battle ends, by the rules, and the same way each time.
 #[test]
 fn it_plays_whole_battles_to_the_end() {
