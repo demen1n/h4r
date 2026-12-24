@@ -197,9 +197,9 @@ The result: all game screens built from the original graphics, with the Russian 
 
 A full screen system isn't needed for early prototypes. Only the UI foundation is developed alongside the map and combat: mouse and keyboard input, a single coordinate and scaling system, text and image output, clicks and focus, basic windows and tooltips. On Retina and non-standard resolutions we check right away that a click lands on the right element (the prototype already converts mouse coordinates to map tiles with scale taken into account).
 
-The foundation is done (#108): the `h4-ui` crate has interface units (a whole number of real pixels each, at least 800×600 units on a screen), what is under the mouse and clicks, the keyboard focus, and text. The texts of the map and the battle in `h4-game` use it.
+The foundation is done (#108): the `h4-ui` crate has interface units (a whole number of real pixels each, at least 800×600 units on a screen), what is under the mouse and clicks, the keyboard focus, and text. Windows and buttons are read from the data with their places (#110, #113), and the battle has the game's panel and results window (#115, `decomp/battle_window.md`).
 
-1. Window system: buttons (`layers.button.*`, already read), scrolling, lists, right-click tooltips.
+1. Window system: buttons are done (#110), next are scrolling, lists, right-click tooltips.
 2. The original's fonts and cp1251 text output: done (#24, #109).
 3. The adventure map frame: heroes and towns panel, resources, date, minimap.
 4. Screens: town, hero, spellbook, army exchange, kingdom overview, object dialogs.
@@ -332,7 +332,8 @@ Real maps, the state model, the vertical slice and the minimal testbench already
 - [x] `combat_actor` v5/v6: 158 resources, reference and decoding checks, the `--combat` viewer; derived animations aren't implemented yet
 - [x] Animations in battle (#58): walks, flights, blows, shots, flinches and deaths from the action's report, with the game's timing (`h4_battle_view::playback`, `decomp/combat_animation.md`), with missiles (#243, `decomp/missiles.md`)
 - [x] Strikes at several targets (#220): breaths, hydra, three heads (`battle::area_strike`, `decomp/area_strike.md`), checked against the executed exe
-- [x] The interface foundation and fonts (#108, #109, #24): `h4-ui`, `h4_formats::font`, `decomp/font.md`; next are buttons (#110) and the battle panel (#115)
+- [x] The interface foundation and fonts (#108, #109, #24): `h4-ui`, `h4_formats::font`, `decomp/font.md`
+- [x] Buttons, window layouts from the data, the battle panel and the results window (#110, #113, #115): `decomp/battle_window.md`
 - [x] CI for macOS, Linux and Windows: build of all targets and tests without game data
 - [x] English and Russian READMEs, status table, map screenshots and a CI badge
 - [x] GPL-3.0-or-later, `LICENSING.md`, dependency check in `THIRD_PARTY.md`

@@ -1,8 +1,10 @@
 //! Checks on the real game tables. Skipped when the game isn't installed.
 
 use h4_formats::archive::{data_dir, Resources};
+use h4_formats::sprite::read_bitmap_group;
 use h4_formats::table::Table;
-use h4_rules::creatures::{self, CreatureStats};
+use h4_rules::creatures::{self, CreatureStats, KEYWORDS};
+use h4_rules::portraits::portrait_picture;
 
 fn resources() -> Option<Resources> {
     let dir = data_dir(None);
@@ -85,5 +87,26 @@ fn every_hero_class_has_its_combat_model() {
             let data = res.read(&format!("combat_actor.{name}.h4d")).unwrap_or_else(|e| panic!("{name}: {e}"));
             h4_formats::combat_actor::CombatActorModel::read(&data).unwrap_or_else(|e| panic!("{name}: {e}"));
         }
+    }
+}
+
+#[test]
+fn every_portrait_and_creature_has_a_picture() {
+    let Some(res) = resources() else { return };
+    let layers = |group: &str| -> Vec<String> {
+        let data = res.read(&format!("layers.{group}.h4d")).unwrap();
+        read_bitmap_group(&data).unwrap().into_iter().map(|l| l.name.to_lowercase()).collect()
+    };
+    for size in [52, 82] {
+        let creatures = layers(&format!("icons.creatures.{size}"));
+        for name in KEYWORDS {
+            assert!(creatures.iter().any(|l| l == name), "{name} {size}");
+        }
+        let mut count = 0;
+        while let Some((group, name)) = portrait_picture(count) {
+            assert!(layers(&format!("{group}.{size}")).iter().any(|l| l == name), "{group} {name} {size}");
+            count += 1;
+        }
+        assert_eq!(count, 311);
     }
 }

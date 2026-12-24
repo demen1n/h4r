@@ -76,7 +76,7 @@ The project still needs experienced eyes. Independent review of the code and res
 - Reads combat animation definitions and provides a viewer using their direction mappings and frame rates.
 - Includes more than 280 tests covering formats, malformed input, rules, and integration with locally installed game data. Many rules are checked against answers recorded by running the original executable's own code.
 
-**An attack on the adventure map opens a battle.** You give orders to your units, heroes included, and the computer moves the monsters; it can also finish the battle for you (`A`). The screen is a simple one of ours: units walk, strike, shoot, flinch and fall with the original animations (a click or `Space` skips them), and missiles fly, but there is no combat panel, results window, retreat, or surrender. The ground is made from the map around the battle as in the original. There are no spells or sieges, and many creature abilities do nothing yet.
+**An attack on the adventure map opens a battle.** You give orders to your units, heroes included, and the computer moves the monsters; it can also finish the battle for you (`A`). Beside the field is the original's panel (wait, defend, shoot or strike, auto-combat; the other buttons are off for now), and its results window closes the battle. Units walk, strike, shoot, flinch and fall with the original animations (a click or `Space` skips them), and missiles fly, but there is no retreat or surrender. The ground is made from the map around the battle as in the original. There are no spells or sieges, and many creature abilities do nothing yet.
 
 There is no original AI, full town or adventure-object interaction, playable campaign progression, saving/loading, or sound playback in the prototype yet. Multiplayer and a map editor are outside the initial release scope.
 
@@ -152,10 +152,13 @@ In a battle:
 
 | Control | Action |
 | --- | --- |
-| Left click | Move the active unit, or attack an enemy from the side the mouse points at (shooters shoot, with `Shift` they strike); after the battle, return to the map |
+| Left click | Move the active unit, or attack an enemy from the side the mouse points at (shooters shoot, with `Shift` they strike) |
+| Panel buttons | Defend, wait, shoot or strike, auto-combat; the hint appears over the field |
 | `W` / `D` | Wait / defend |
 | `A` | Let the computer play for you, or take command back |
 | `G` | Toggle the grid |
+| `L` | Long or short battle log |
+| `Enter` | Close the results |
 
 Optional environment variables:
 

@@ -30,7 +30,7 @@ pub const BASE_CLASSES: [HeroClass; 11] = [
 ];
 
 /// Alignment names in hero model names (VA `0x996634`), in [`TOWN_TYPES`] order.
-const MODEL_ALIGNMENTS: [&str; 6] = ["life", "order", "death", "chaos", "nature", "might"];
+pub(crate) const MODEL_ALIGNMENTS: [&str; 6] = ["life", "order", "death", "chaos", "nature", "might"];
 
 /// The `adv_actor` of a hero of a base class: `hero.<alignment>_<might|magic>_<male|female>`
 /// (rva `2ad50` builds it, `737ca0` the part after `hero.`). The game passes the hero's

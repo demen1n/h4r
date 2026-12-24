@@ -12,6 +12,7 @@
 //! - [`artifacts`]: artifact numbering, models and random picks.
 //! - [`creatures`]: creature statistics from `table.creatures`.
 //! - [`heroes`]: hero classes and hero models on the map.
+//! - [`portraits`]: hero portraits by their ids.
 //! - [`placement`]: what the random objects of a map become when a game starts.
 //! - [`new_game`]: the [`h4_state::GameState`] of a map on day 1.
 //! - [`movement`]: armies walking on the map: step costs, movement points, paths.
@@ -38,5 +39,6 @@ pub mod new_game;
 pub mod obstacle_placement;
 pub mod obstruction;
 pub mod placement;
+pub mod portraits;
 pub mod random;
 pub mod turns;

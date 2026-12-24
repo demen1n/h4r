@@ -68,6 +68,8 @@ pub struct BattleSettings {
     pub auto: bool,
     /// Orders come from a script: the battle screen doesn't pause for anybody to see.
     pub unattended: bool,
+    /// Then the results window stays open all the same, for a screenshot of it.
+    pub show_results: bool,
 }
 
 pub struct Play {
@@ -265,7 +267,7 @@ impl Play {
         let screen = if self.battle_settings.auto || by_hand.is_empty() {
             None
         } else {
-            BattleScreen::new(res, &self.battle_data, &battle, by_hand, self.battle_settings.unattended)
+            BattleScreen::new(res, &self.battle_data, &battle, by_hand, self.battle_settings)
                 // a battle without pictures is still better than none
                 .map_err(|e| log::error!("cannot show the battle: {e}"))
                 .ok()
@@ -288,6 +290,11 @@ impl Play {
     /// The battle on screen waits for the player's order.
     pub fn battle_waits_for_order(&self) -> bool {
         self.battle.as_ref().and_then(|f| f.screen.as_ref()).is_some_and(BattleScreen::waits_for_order)
+    }
+
+    /// The results of a battle are on screen.
+    pub fn results_shown(&self) -> bool {
+        self.battle.as_ref().is_some_and(|f| f.battle.is_over() && f.screen.as_ref().is_some_and(BattleScreen::is_still))
     }
 
     /// Mouse and keyboard during a battle on screen.
