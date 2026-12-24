@@ -229,6 +229,8 @@ struct Impact {
     effect: Effect,
     clip: Clip,
     clock: f32,
+    /// What to play after it.
+    rest: VecDeque<(&'static str, Clip)>,
 }
 
 /// The picture of a spell being played on a unit.
@@ -556,6 +558,11 @@ impl Playback {
         });
         for impact in impacts.iter_mut() {
             impact.clock += dt;
+            while impact.clock >= impact.clip.frame_seconds() * impact.clip.frames as f32 {
+                let Some((action, clip)) = impact.rest.pop_front() else { break };
+                impact.clock -= impact.clip.frame_seconds() * impact.clip.frames as f32;
+                (impact.effect.action, impact.clip) = (action, clip);
+            }
             impact.effect.frame = (impact.clock / impact.clip.frame_seconds()) as usize;
         }
         impacts.retain(|i| i.effect.frame < i.clip.frames);
@@ -565,11 +572,13 @@ impl Playback {
                 continue;
             }
             landed.append(&mut flight.hits);
-            let Some(model) = flight.missile.impact else { continue };
-            if let Some(clip) = clips.effect_clip(model, "cast_spell", 0) {
+            let Some(missiles::Impact { model, actions }) = flight.missile.impact else { continue };
+            let mut parts: VecDeque<_> =
+                actions.iter().filter_map(|&action| Some((action, clips.effect_clip(model, action, 0)?))).collect();
+            if let Some((action, clip)) = parts.pop_front() {
                 let at = (flight.to.0 as f32 / 16., flight.to.1 as f32 / 16.);
-                let effect = Effect { model: model.into(), action: "cast_spell", facing: 0, frame: 0, at, height: flight.to.2 as f32 };
-                impacts.push(Impact { effect, clip, clock: 0. });
+                let effect = Effect { model: model.into(), action, facing: 0, frame: 0, at, height: flight.to.2 as f32 };
+                impacts.push(Impact { effect, clip, clock: 0., rest: parts });
             }
         }
         flights.retain(|f| !f.arrived());

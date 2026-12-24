@@ -243,6 +243,26 @@ fn a_shot_hits_when_its_missile_arrives() {
 }
 
 /// A blow of the first unit with something made up that it did besides.
+#[test]
+fn the_explosion_of_a_catapult_has_three_parts() {
+    let catapult = h4_rules::creatures::KEYWORDS.iter().position(|k| *k == "catapult").unwrap();
+    let (mut state, a, t) = battle_of(catapult, 5, 500, (80, 48));
+    let mut playback = Playback::new(&state);
+    let report = ranged_attack(&mut state, a, t, &RangedContext { penalty: 1, ..Default::default() }).unwrap();
+    playback.play(&ActionReport::Shot(report));
+    let mut seen = Vec::new();
+    watch(&mut playback, &state, |p| {
+        for effect in p.effects() {
+            if effect.model == "spells.Fireball" && seen.last() != Some(&(effect.action, effect.frame)) {
+                seen.push((effect.action, effect.frame));
+            }
+        }
+    });
+    let parts = ["prewalk", "walk", "postwalk"];
+    let expected: Vec<_> = parts.iter().flat_map(|&part| (0..4).map(move |frame| (part, frame))).collect();
+    assert_eq!(seen, expected);
+}
+
 fn blow_with(after: impl Fn(UnitId, UnitId) -> Vec<AfterHit>) -> (BattleState, Playback, UnitId, UnitId) {
     let (mut state, a, t) = battle(50, 50);
     let mut playback = Playback::new(&state);
