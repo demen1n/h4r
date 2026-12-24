@@ -131,6 +131,8 @@ struct Act {
     clock: f32,
     /// Whom it hits, until it lands: several with a breath or many heads.
     hits: Vec<Hit>,
+    /// The point an area shot falls on: one missile brings all the hits there.
+    fell_on: Option<(i32, i32)>,
     /// What carries the hit to the victim. `None` for a blow.
     missile: Option<Missile>,
 }
@@ -147,7 +149,7 @@ struct Flight {
     stride: i32,
     clip: Clip,
     clock: f32,
-    hit: Hit,
+    hits: Vec<Hit>,
 }
 
 impl Flight {
@@ -330,9 +332,11 @@ impl Playback {
             Step::Blows(blows, action) => {
                 let mut acts = Vec::new();
                 for blow in blows {
-                    if let (Some(shown), Ok(facing)) =
-                        (self.shown.get_mut(&blow.striker), battle.facing_toward(blow.striker, blow.victim))
-                    {
+                    let facing = match blow.fell_on {
+                        Some(point) => battle.facing_to_point(blow.striker, point),
+                        None => battle.facing_toward(blow.striker, blow.victim),
+                    };
+                    if let (Some(shown), Ok(facing)) = (self.shown.get_mut(&blow.striker), facing) {
                         shown.facing = facing;
                     }
                     let others = blow.others.iter().map(|o| (o.victim, &o.losses));
@@ -350,7 +354,7 @@ impl Playback {
                         })
                         .collect();
                     let missile = battle.unit(blow.striker).filter(|_| action == "ranged").and_then(missiles::of_unit);
-                    acts.push(Act { missile, ..self.act(battle, clips, blow.striker, action, hits) });
+                    acts.push(Act { missile, fell_on: blow.fell_on, ..self.act(battle, clips, blow.striker, action, hits) });
                 }
                 Running::Acts(Scene { acts, ..Default::default() })
             }
@@ -369,7 +373,7 @@ impl Playback {
         let clip = battle.unit(unit).and_then(|u| clips.clip(u, action, facing));
         // Without an animation the act is over at once, its consequences still happen.
         let clip = clip.unwrap_or(Clip { frames: 0, fps: 10, key_frame: 0 });
-        Act { unit, action, clip, clock: 0., hits, missile: None }
+        Act { unit, action, clip, clock: 0., hits, missile: None, fell_on: None }
     }
 
     /// Put the walker where it is at `clock`. Returns whether the walk goes on.
@@ -393,16 +397,24 @@ impl Playback {
         clips: &mut dyn Clips,
         shooter: UnitId,
         missile: Missile,
-        hit: Hit,
+        hits: &[Hit],
+        fell_on: Option<(i32, i32)>,
     ) -> Option<Flight> {
         let corner = |unit: &BattleUnit| unit.position.map(|p| (p.at.0 * 16, p.at.1 * 16, i32::from(p.size)));
-        let (shooter, victim) = (battle.unit(shooter)?, battle.unit(hit.victim)?);
+        let shooter = battle.unit(shooter)?;
         let muzzle = clips.muzzle(shooter, self.shown.get(&shooter.id)?.facing)?;
         let (x, y, _) = corner(shooter)?;
         let from = (x + muzzle.0, y + muzzle.1, muzzle.2);
-        // It aims at the middle of the victim, half its height up (`168ae0`).
-        let (x, y, size) = corner(victim)?;
-        let to = (x + size * 8, y + size * 8, clips.height(victim) / 2);
+        let to = match fell_on {
+            // An area shot falls on the ground (`169130`).
+            Some((x, y)) => (x, y, 0),
+            // It aims at the middle of the victim, half its height up (`168ae0`).
+            None => {
+                let victim = battle.unit(hits.first()?.victim)?;
+                let (x, y, size) = corner(victim)?;
+                (x + size * 8, y + size * 8, clips.height(victim) / 2)
+            }
+        };
 
         let model = format!("missile.{}", missile.name);
         let facing = facing::straight((from.0, from.1), (to.0, to.1));
@@ -410,7 +422,7 @@ impl Playback {
         let stride = clips.missile_stride(&model)?.max(1) as i32;
         let (dx, dy, dz) = ((to.0 - from.0) as f32, (to.1 - from.1) as f32, (to.2 - from.2) as f32);
         let length = (dx * dx + dy * dy + dz * dz).sqrt() as i32;
-        Some(Flight { missile, facing, from, to, length, stride, clip, clock: 0., hit })
+        Some(Flight { missile, facing, from, to, length, stride, clip, clock: 0., hits: hits.to_vec() })
     }
 
     fn update_scene(&mut self, battle: &BattleState, clips: &mut dyn Clips, scene: &mut Scene, dt: f32) {
@@ -426,7 +438,7 @@ impl Playback {
             if !flight.arrived() {
                 continue;
             }
-            landed.push(flight.hit);
+            landed.append(&mut flight.hits);
             let Some(model) = flight.missile.impact else { continue };
             if let Some(clip) = clips.effect_clip(model, "cast_spell", 0) {
                 let at = (flight.to.0 as f32 / 16., flight.to.1 as f32 / 16.);
@@ -441,10 +453,13 @@ impl Playback {
             let last = act.clip.frames.saturating_sub(1);
             // The blow lands on its frame, on the last one at the latest.
             if frame >= act.clip.key_frame.min(last) {
-                for hit in std::mem::take(&mut act.hits) {
-                    match act.missile.and_then(|m| self.launch(battle, clips, act.unit, m, hit)) {
+                let hits = std::mem::take(&mut act.hits);
+                // One missile for everybody around a point, otherwise one for each.
+                let together = if act.fell_on.is_some() { hits.len().max(1) } else { 1 };
+                for hits in hits.chunks(together) {
+                    match act.missile.and_then(|m| self.launch(battle, clips, act.unit, m, hits, act.fell_on)) {
                         Some(flight) => flights.push(flight),
-                        None => landed.push(hit),
+                        None => landed.extend(hits),
                     }
                 }
             }

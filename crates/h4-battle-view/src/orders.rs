@@ -3,6 +3,7 @@
 
 use h4_rules::battle::after_hit::AfterHit;
 use h4_rules::battle::action::{Action, ActionReport, Options, StrikeOption};
+use h4_rules::battle::area_shot::cell_center;
 use h4_rules::battle::melee::Striker;
 use h4_rules::battle::melee_command::StrikeReport;
 use h4_rules::battle::move_command::AttackOrder;
@@ -77,10 +78,16 @@ fn strike_place<'a>(
 }
 
 /// What a click of the active unit means: shoot or strike an enemy there, otherwise walk.
-/// `options` must come from this same battle.
+/// Shots that hit areas can be aimed at any cell with an enemy near it, and the game thinks
+/// of them first (`226b30`). `options` must come from this same battle.
 pub fn action_at(battle: &BattleState, options: &Options, click: Click) -> Result<Action, String> {
     let cell = click.cell;
     let active = battle.unit(options.unit).ok_or("no active unit")?;
+    if options.shoots_areas && !click.melee {
+        if let Some(at) = battle.aim_area(active.id, cell) {
+            return Ok(Action::ShootArea { at });
+        }
+    }
     let under = unit_at(battle, cell);
     if under == Some(active.id) {
         return Err("this is where the unit stands (W waits, D defends)".into());
@@ -124,6 +131,18 @@ pub fn preview(battle: &BattleState, options: &Options, click: Click) -> Option<
             let place = options.strikes.iter().find(|s| s.target == target && s.stand_at == stand_at)?;
             let verb = if place.now { "strike" } else { "come closer to" };
             Some(Preview { place: Some((stand_at, size)), text: format!("{verb} {}", name(battle, target)) })
+        }
+        Action::ShootArea { at } => {
+            let hit = battle.caught_in(battle.blast(options.unit)?, cell_center(at));
+            let own = battle.unit(options.unit)?.side;
+            let friends = hit.iter().filter(|&&id| battle.unit(id).is_some_and(|u| u.side == own)).count();
+            let whom = match hit[..] {
+                [only] => name(battle, only),
+                _ => format!("{} units", hit.len()),
+            };
+            let careful = if friends > 0 { format!(", {friends} of ours") } else { String::new() };
+            // The place shown is the cell the shot falls on.
+            Some(Preview { place: Some((at, 1)), text: format!("shoot here: {whom}{careful}") })
         }
         Action::Shoot { target } => {
             let shot = options.shots.iter().find(|s| s.target == target)?;

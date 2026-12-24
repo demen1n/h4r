@@ -5,16 +5,15 @@
 //! What is *not* here yet (all of it is an input the caller gives, or a plain
 //! default, never a guess about the exe):
 //!
-//! - target luck (#66): every strike rolls normal luck;
 //! - the approach and `moved` from pathfinding (#62): the caller says how far the
 //!   attacker moved;
-//! - effect eligibility (`1b6120`), the martyr redirect, reactions after a hit;
-//! - what heroes give their army: tactics, offense, defense... (#212);
+//! - the martyr redirect;
 //! - the creature abilities and effects of each stack: the table has no ability
 //!   lists in `CreatureStats`, so the caller passes them in [`StackRules`].
 
 use crate::battle::after_hit::{poison_from_hit, resolve_hits, AfterHit, Hit};
 use crate::battle::area_strike::{others_struck, spread, Spread};
+use crate::battle::fire_field::{position_in_sixteenths, ShotRules};
 use crate::battle::luck::TargetLuck;
 use crate::battle::melee::{
     abilities as melee_abilities, number_of_attacks, plan_melee_attack, plan_ranged_attack, AttackCount,
@@ -23,6 +22,7 @@ use crate::battle::melee::{
 use crate::battle::retaliation::{
     can_retaliate, can_shoot, effects as retaliation_effects, Footprint, RetaliationCheck,
 };
+use crate::battle::shooting::footprint_center;
 use crate::battle::state::{BattleState, Losses, UnitId, UnitKind};
 use crate::battle::unit_effects::{attack_with_effects, damage_with_effects, defense_with_effects, Surroundings};
 use crate::effects::effect;
@@ -104,8 +104,11 @@ pub struct StrikeReport {
     pub blocked: bool,
     pub losses: Losses,
     /// Everybody else the same blow hit: breath, hydra, three heads
-    /// ([`crate::battle::area_strike`]). They don't strike back.
+    /// ([`crate::battle::area_strike`]), an area shot. They don't strike back.
     pub others: Vec<Struck>,
+    /// The point (1/16 of a cell) an area shot fell on ([`crate::battle::area_shot`]).
+    /// `None`: it was meant for the victim itself.
+    pub fell_on: Option<(i32, i32)>,
     /// What the blow did besides ([`crate::battle::after_hit`]). For two simultaneous
     /// blows all of it is in the second.
     pub after: Vec<AfterHit>,
@@ -383,6 +386,7 @@ pub fn melee_attack(
                 blocked: main.blocked,
                 losses: main.losses,
                 others,
+                fell_on: None,
                 after: if second { std::mem::take(&mut after) } else { Vec::new() },
             });
         }
@@ -457,6 +461,7 @@ fn strike(
         blocked: main.blocked,
         losses: main.losses,
         others,
+        fell_on: None,
         after,
     });
     Ok(())
@@ -552,6 +557,7 @@ pub fn shoot(
         blocked: hit.blocked,
         losses,
         others: Vec::new(),
+        fell_on: None,
         after,
     };
     Ok(ShotReport { strike, luck })
@@ -592,9 +598,22 @@ fn fire(
     if !from_rules.abilities.contains(&UNLIMITED_SHOTS) {
         state.spend_shot(from)?;
     }
+    face(state, from, to)?;
+    shot_at(state, from, to, from_rules, to_rules, penalty, victim_luck)
+}
+
+/// What one shot does to one unit (`175ea0`), pending: the damage, the block, the luck.
+fn shot_at(
+    state: &mut BattleState,
+    from: UnitId,
+    to: UnitId,
+    from_rules: &StackRules,
+    to_rules: &StackRules,
+    penalty: i32,
+    victim_luck: i32,
+) -> Result<(Hit, TargetLuck), String> {
     let f = fighter(state, from, from_rules, true)?;
     let t = fighter(state, to, to_rules, true)?;
-    face(state, from, to)?;
     let blocked = state.roll_block(to);
     let mut damage = roll_hit(state, &f, &t, HitOptions { ranged: true, ..HitOptions::default() });
     // `cmp ecx, 1; jle`: a penalty of 0 or 1 doesn't divide (a shot back needs no aim).
@@ -610,6 +629,92 @@ fn fire(
     let hit = Hit { striker: from, victim: to, damage, blocked, strikers: f.attacker.number, ranged: true };
     poison_from_hit(state, &hit)?;
     Ok((hit, luck))
+}
+
+/// One area shot up to the pending damage (`169130`): everybody in the circle takes a roll
+/// of his own, with his own distance penalty, and then the shot is spent. Whoever is
+/// hidden behind another has no penalty at all: the line of fire doesn't reach him, and a
+/// penalty of 0 doesn't divide.
+fn fire_area(
+    state: &mut BattleState,
+    from: UnitId,
+    from_rules: &StackRules,
+    point: (i32, i32),
+) -> Result<Vec<(Hit, TargetLuck)>, String> {
+    let blast = state.blast(from).ok_or("this unit doesn't shoot at areas")?;
+    let mut hits = Vec::new();
+    for victim in state.caught_in(blast, point) {
+        let to_rules = StackRules::of_unit(state, victim);
+        let penalty = {
+            let abilities = |id| StackRules::of_unit(state, id).abilities;
+            let effects = |id| effects_of(state, id);
+            state.shot_penalty(from, victim, &ShotRules { abilities: &abilities, effects: &effects })?
+        };
+        let luck = state.luck(victim);
+        hits.push(shot_at(state, from, victim, from_rules, &to_rules, penalty, luck)?);
+    }
+    if !from_rules.abilities.contains(&UNLIMITED_SHOTS) {
+        state.spend_shot(from)?;
+    }
+    let facing = state.facing_to_point(from, point)?;
+    state.turn(from, facing)?;
+    Ok(hits)
+}
+
+/// The report of one shot from what it hit; `None` if that was nobody.
+fn shot_report(
+    by: Striker,
+    (retaliation, simultaneous): (bool, bool),
+    fell_on: Option<(i32, i32)>,
+    hits: &[(Hit, TargetLuck)],
+    losses: &[Losses],
+    after: Vec<AfterHit>,
+) -> Option<ShotReport> {
+    let &(first, luck) = hits.first()?;
+    let all: Vec<Hit> = hits.iter().map(|h| h.0).collect();
+    let (main, others) = struck(&all, losses);
+    let strike = StrikeReport {
+        by,
+        striker: first.striker,
+        victim: main.victim,
+        retaliation,
+        simultaneous,
+        damage: main.damage,
+        blocked: main.blocked,
+        losses: main.losses,
+        others,
+        fell_on,
+        after,
+    };
+    Some(ShotReport { strike, luck })
+}
+
+/// A whole ranged attack on an area (`1692d0`): `point` is where the shots fall, in 1/16 of
+/// a cell. Nobody answers it, friends in the circle are hit as well. Further shots fall on
+/// the same point while somebody is left there (`169930`).
+pub fn area_attack(state: &mut BattleState, attacker: UnitId, point: (i32, i32)) -> Result<RangedReport, String> {
+    let rules = StackRules::of_unit(state, attacker);
+    let blast = state.blast(attacker).ok_or("this unit doesn't shoot at areas")?;
+    if creature_shots(state, attacker) <= 0 {
+        return Err("the stack has no shots left".into());
+    }
+    let attacks = number_of_attacks(&AttackCount {
+        ranged: true,
+        abilities: &rules.abilities,
+        effects: &with_effects(state, attacker, &rules).effects,
+        shots: creature_shots(state, attacker),
+    });
+    let mut report = RangedReport::default();
+    for _ in 0..attacks {
+        if !alive(state, attacker) || state.caught_in(blast, point).is_empty() {
+            break;
+        }
+        let hits = fire_area(state, attacker, &rules, point)?;
+        let landed: Vec<Hit> = hits.iter().map(|h| h.0).collect();
+        let (losses, after) = resolve_hits(state, &landed)?;
+        report.shots.extend(shot_report(Striker::Attacker, (false, false), Some(point), &hits, &losses, after));
+    }
+    Ok(report)
 }
 
 /// A shot that fell alone: its losses and what else it did.
@@ -657,8 +762,8 @@ pub struct RangedReport {
 ///
 /// Read from the disassembly, not executed against the exe. Not here: the line of
 /// fire hitting something else on the way (the exe shoots back at whatever the line
-/// from the target to the attacker meets first), area shooters (`1faa30`), poison
-/// (#173).
+/// from the target to the attacker meets first). A target that shoots at areas answers
+/// with one around the attacker; as an attacker it goes through [`area_attack`].
 pub fn ranged_attack(
     state: &mut BattleState,
     attacker: UnitId,
@@ -690,14 +795,21 @@ pub fn ranged_attack(
         target_abilities: &ctx.target.abilities,
     });
     let keep_flag = !ctx.target.abilities.contains(&melee_abilities::UNLIMITED_RETALIATION);
-    let shot = |by, retaliation, hit: Hit, losses, after, luck| {
-        let (striker, victim) = match by {
-            Striker::Attacker => (attacker, target),
-            Striker::Defender => (target, attacker),
-        };
-        // Only the shot back can fall together with another one.
-        let simultaneous = retaliation && plan == ReturnFire::Simultaneous;
-        ShotReport { strike: StrikeReport { by, striker, victim, retaliation, simultaneous, damage: hit.damage, blocked: hit.blocked, losses, others: Vec::new(), after }, luck }
+    let shot = |hit: Hit, losses: Losses, after, luck| {
+        shot_report(Striker::Attacker, (false, false), None, &[(hit, luck)], &[losses], after)
+    };
+    // Where the target's shot back falls, if it shoots at areas: the attacker's middle.
+    let back_at = match state.blast(target) {
+        Some(_) => {
+            let position = state.unit(attacker).and_then(|u| u.position).ok_or("the unit is not on the field")?;
+            Some(footprint_center(position_in_sixteenths(position), i32::from(position.size)))
+        }
+        None => None,
+    };
+    let shoot_back = |state: &mut BattleState| match back_at {
+        Some(point) => fire_area(state, target, &ctx.target, point),
+        None => fire(state, target, attacker, &ctx.target, &ctx.attacker, ctx.return_penalty, ctx.attacker_luck)
+            .map(|hit| vec![hit]),
     };
 
     let mut report = RangedReport::default();
@@ -706,18 +818,19 @@ pub fn ranged_attack(
             let (to_target, luck_t) =
                 fire(state, attacker, target, &ctx.attacker, &ctx.target, ctx.penalty, ctx.target_luck)?;
             state.set_retaliated(target, keep_flag)?;
-            let (to_attacker, luck_a) =
-                fire(state, target, attacker, &ctx.target, &ctx.attacker, ctx.return_penalty, ctx.attacker_luck)?;
-            let (losses, after) = resolve_hits(state, &[to_target, to_attacker])?;
-            report.shots.push(shot(Striker::Attacker, false, to_target, losses[0], Vec::new(), luck_t));
-            report.shots.push(shot(Striker::Defender, true, to_attacker, losses[1], after, luck_a));
+            let back = shoot_back(state)?;
+            let mut landed = vec![to_target];
+            landed.extend(back.iter().map(|h| h.0));
+            let (losses, after) = resolve_hits(state, &landed)?;
+            report.shots.extend(shot(to_target, losses[0], Vec::new(), luck_t));
+            report.shots.extend(shot_report(Striker::Defender, (true, true), back_at, &back, &losses[1..], after));
             attacks - 1
         }
         ReturnFire::None | ReturnFire::AfterFirstShot => {
             let (hit, luck) =
                 fire(state, attacker, target, &ctx.attacker, &ctx.target, ctx.penalty, ctx.target_luck)?;
             let (losses, after) = land(state, hit)?;
-            report.shots.push(shot(Striker::Attacker, false, hit, losses, after, luck));
+            report.shots.extend(shot(hit, losses, after, luck));
             if plan == ReturnFire::None {
                 attacks - 1
             } else {
@@ -728,17 +841,10 @@ pub fn ranged_attack(
                     && target_can_shoot(state)
                 {
                     state.set_retaliated(target, keep_flag)?;
-                    let (hit, luck) = fire(
-                        state,
-                        target,
-                        attacker,
-                        &ctx.target,
-                        &ctx.attacker,
-                        ctx.return_penalty,
-                        ctx.attacker_luck,
-                    )?;
-                    let (losses, after) = land(state, hit)?;
-                    report.shots.push(shot(Striker::Defender, true, hit, losses, after, luck));
+                    let back = shoot_back(state)?;
+                    let landed: Vec<Hit> = back.iter().map(|h| h.0).collect();
+                    let (losses, after) = resolve_hits(state, &landed)?;
+                    report.shots.extend(shot_report(Striker::Defender, (true, false), back_at, &back, &losses, after));
                 }
                 // The count is taken again here, after the first shot was spent: with
                 // fewer shots than attacks this is one less than the other paths give.
@@ -753,7 +859,7 @@ pub fn ranged_attack(
         }
         let (hit, luck) = fire(state, attacker, target, &ctx.attacker, &ctx.target, ctx.penalty, ctx.target_luck)?;
         let (losses, after) = land(state, hit)?;
-        report.shots.push(shot(Striker::Attacker, false, hit, losses, after, luck));
+        report.shots.extend(shot(hit, losses, after, luck));
     }
     Ok(report)
 }

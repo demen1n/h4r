@@ -16,6 +16,7 @@ use crate::battle::state::{BattleState, UnitId};
 use crate::battle::zone_of_control::ThreatFootprint;
 use crate::battle::Side;
 use crate::battlefield::CombatFootprint;
+use crate::effects::effect;
 
 /// How a blow spreads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -167,7 +168,7 @@ pub fn others_struck(battle: &BattleState, striker: UnitId, victim: UnitId, own:
             size: position.size,
             alive: unit.alive(),
             fire_resistance: unit.abilities().contains(&abilities::FIRE_RESISTANCE),
-            sanctuary: false, // effects aren't in the battle state yet
+            sanctuary: unit.has_effect(effect::SANCTUARY),
         });
     }
     let index = |id| ids.iter().position(|&i| i == id);
