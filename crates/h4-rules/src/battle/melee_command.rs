@@ -23,7 +23,9 @@ use crate::battle::retaliation::{
     can_retaliate, can_shoot, effects as retaliation_effects, Footprint, RetaliationCheck,
 };
 use crate::battle::state::{BattleState, Losses, UnitId, UnitKind};
-use crate::damage::{attack_hit, Attacker, Defender, HitOptions, School};
+use crate::damage::{
+    attack_hit, creature_defense_bonus, creature_offense, tenth, Attacker, Defender, HitOptions, School,
+};
 
 /// What the rules know about one stack beyond its table stats.
 #[derive(Debug, Clone)]
@@ -105,10 +107,6 @@ pub struct MeleeReport {
 const BETTER_STANCE_EFFECT: u16 = 0x1f;
 
 /// Everything one strike needs, copied out of the state so the dice can borrow it.
-///
-/// Attack and defense are in the exe's units, a tenth of the table's (`255390` multiplies
-/// both when it loads the table). Between two creatures the scale cancels out; a hero's
-/// numbers come in these units already.
 struct Fighter {
     id: UnitId,
     attacker: Attacker,
@@ -117,16 +115,21 @@ struct Fighter {
 
 fn fighter(state: &BattleState, id: UnitId, rules: &StackRules, ranged: bool) -> Result<Fighter, String> {
     let unit = state.unit(id).ok_or("unknown battle unit")?;
-    let tenth = |points: i32| (f64::from(points) * 0.1) as f32;
-    let (damage_low, damage_high, offense, defense_basic, defense_reduction) = match &unit.kind {
-        UnitKind::Creature { stats, .. } => {
-            (stats.damage_low, stats.damage_high, tenth(stats.attack), tenth(stats.defense), 1.0)
-        }
+    let (damage_low, damage_high, offense, defense_basic, defense_bonus, defense_reduction) = match &unit.kind {
+        UnitKind::Creature { stats, .. } => (
+            stats.damage_low,
+            stats.damage_high,
+            creature_offense(stats.attack, ranged, &rules.abilities),
+            tenth(stats.defense),
+            creature_defense_bonus(ranged, &rules.abilities),
+            1.0,
+        ),
         UnitKind::Hero { stats, .. } => (
             stats.damage_low,
             stats.damage_high,
             stats.attack.of(ranged),
             stats.defense.of(ranged),
+            1.0,
             stats.defense_reduction.of(ranged),
         ),
     };
@@ -151,7 +154,7 @@ fn fighter(state: &BattleState, id: UnitId, rules: &StackRules, ranged: bool) ->
         defender: Defender {
             id: id.0,
             defense_basic,
-            defense_bonus: 1.0,
+            defense_bonus,
             abilities: rules.abilities.clone(),
             warded_against: Vec::new(),
             giant: false,

@@ -520,6 +520,15 @@ ranged, compared as float bits) and all 86 abilities. Boundaries: the sums over 
 "an artifact gives this ability" are the fixture's numbers, no spell is on the hero.
 
 ```sh
+.venv/bin/python tools/testbench/creature_getters.py --exe bin/heroes4.exe \
+  --out crates/h4-rules/tests/creature_getters_vectors.tsv
+```
+
+`creature_getters.py`: a creature's attack (`23d1b0`) and defense bonus (`23d2e0`) for 192
+combinations of attack, melee or ranged, and the four abilities they look at, compared as
+float bits. Boundaries: the creature's table record and "has this ability".
+
+```sh
 .venv/bin/python tools/testbench/creature_abilities.py --exe bin/heroes4.exe \
   --out crates/h4-rules/tests/creature_abilities.tsv
 ```

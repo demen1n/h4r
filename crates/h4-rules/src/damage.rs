@@ -19,6 +19,7 @@
 //! (`re/enum_creature_ability.tsv`, read from the exe's keyword table), because the checks
 //! in the exe are by number.
 
+use crate::abilities::{INSUBSTANTIAL, NORMAL_MELEE, RANGED, SKELETAL};
 use crate::random::CombatDice;
 
 /// Ability numbers the damage and effect rules check. The names are the game's keywords.
@@ -309,6 +310,38 @@ fn damage_modifier_precise(attacker: &Attacker, defender: &Defender) -> f64 {
     } else {
         ratio
     }
+}
+
+/// A creature's attack in battle units, a tenth of the table's number (`23d1b0`).
+/// Shooters without `normal_melee` strike hand to hand at half their attack.
+pub fn creature_offense(table_attack: i32, ranged: bool, abilities: &[u8]) -> f32 {
+    let offense = tenth(table_attack);
+    let weak_in_melee = abilities.contains(&RANGED) && !abilities.contains(&NORMAL_MELEE);
+    if !ranged && weak_in_melee {
+        offense * 0.5
+    } else {
+        offense
+    }
+}
+
+/// A creature's own [`Defender::defense_bonus`] (`23d2e0`): an insubstantial one is twice
+/// as hard to hurt, and a skeletal one is twice as hard to shoot.
+pub fn creature_defense_bonus(ranged: bool, abilities: &[u8]) -> f32 {
+    let mut bonus = 1.0;
+    if abilities.contains(&INSUBSTANTIAL) {
+        bonus *= 2.0;
+    }
+    if ranged && abilities.contains(&SKELETAL) {
+        bonus *= 2.0;
+    }
+    bonus
+}
+
+/// Attack and defense in battle units: the game multiplies both by 0.1 when it loads the
+/// creature table (`255390`). Between two creatures the scale cancels out; a hero's
+/// numbers come in these units already.
+pub fn tenth(table_points: i32) -> f32 {
+    (f64::from(table_points) * 0.1) as f32
 }
 
 fn is_warded(school: School, defender: &Defender) -> bool {
