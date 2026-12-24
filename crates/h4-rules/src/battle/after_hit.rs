@@ -231,8 +231,21 @@ fn resolve_hit(
         after.push(AfterHit::Effect { unit: victim, effect: effect::BINDING });
     }
     if attacker_can(state, abilities::LIGHTNING) && state.can_be_affected(None, effect::LIGHTNING, victim) {
-        let damage = strikers.saturating_mul(LIGHTNING_DAMAGE);
-        delayed.push(Delayed::Damage { unit: victim, effect: effect::LIGHTNING, damage });
+        // A spell like any other (`21ae60`, `2146f0`): resisted, and a mirror sends it back.
+        let power = strikers.saturating_mul(LIGHTNING_DAMAGE);
+        let mut strike = |unit| {
+            let damage = resisted(state, unit, effect::LIGHTNING, power);
+            delayed.push(Delayed::Damage { unit, effect: effect::LIGHTNING, damage });
+        };
+        strike(victim);
+        let are_enemies = |a: UnitId, b: UnitId| state.unit(a).map(|u| u.controller()) != state.unit(b).map(|u| u.controller());
+        if state.unit(victim).is_some_and(|u| u.has_magic_mirror())
+            && are_enemies(striker, victim)
+            && is_alive(state, striker)
+            && state.can_be_affected(None, effect::LIGHTNING, striker)
+        {
+            strike(striker);
+        }
     }
     if let Some(fire) = strength(state, striker, effect::FIREBREATHING) {
         if state.can_be_affected(None, effect::FIRE_AURA, victim) {

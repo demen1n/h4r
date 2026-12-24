@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 
 use super::initiative::defending_defense;
 use super::state::{BattleState, BattleUnit, CombatEvent, UnitId, UnitKind};
+use super::wounds::rescale;
 use crate::damage::ability;
 use crate::effects::{effect, flag, Effectiveness, ImmunityFilters, ResistanceGate};
 use crate::hero_stats::skill;
@@ -34,6 +35,17 @@ pub struct UnitEffect {
 /// With one of these a unit loses its turn (`1eed50`).
 const CANNOT_ACT: [u8; 6] =
     [effect::BLIND, effect::STUN, effect::TERROR, effect::CONFUSION, effect::SUMMON_STINKBUG, effect::FROZEN];
+
+/// Raised and conjured creatures die when the effect that brought them ends (`1f1f80`).
+const LIFE_BY_MAGIC: [u8; 7] = [
+    effect::ANIMATE_DEAD,
+    effect::CLONE,
+    effect::DEATH_CALL,
+    effect::ILLUSIONARY_ALLY,
+    effect::RAISE_GHOST,
+    effect::RAISE_SKELETONS,
+    effect::RAISE_VAMPIRES,
+];
 
 /// Magic resistance by mastery of the skill, without the skill first (VA `0x989264`).
 const RESISTANCE_BY_SKILL: [i32; 6] = [0, 30, 50, 70, 80, 100];
@@ -111,6 +123,11 @@ impl BattleUnit {
     /// Alive, and nothing takes its turn away.
     pub fn can_act(&self) -> bool {
         self.alive() && self.held_by().is_none()
+    }
+
+    /// Curses and damaging spells come back at whoever cast them.
+    pub fn has_magic_mirror(&self) -> bool {
+        self.has_ability(abilities::MAGIC_MIRROR) || self.has_effect(effect::MAGIC_MIRROR)
     }
 
     /// The effect that keeps it from acting; of several the one the game shows (VA
@@ -419,9 +436,7 @@ impl BattleState {
     /// A creature's ability casts `id` (`365810`): it can be resisted, and a magic mirror
     /// sends it back at the caster too. Returns who has the effect now.
     pub(super) fn cast_by_ability(&mut self, caster: UnitId, id: u8, target: UnitId) -> Result<Vec<UnitId>, String> {
-        let mirror = self
-            .unit(target)
-            .is_some_and(|u| u.has_ability(abilities::MAGIC_MIRROR) || u.has_effect(effect::MAGIC_MIRROR));
+        let mirror = self.unit(target).is_some_and(|u| u.has_magic_mirror());
         if !self.gets_through(caster, id, target) {
             return Ok(Vec::new());
         }
@@ -453,7 +468,8 @@ impl BattleState {
                     self.remove_effect(unit, old)?;
                 }
             }
-            if id != effect::ANTI_MAGIC {
+            // It may have lived by magic.
+            if id != effect::ANTI_MAGIC || !self.unit(unit).is_some_and(|u| u.alive()) {
                 return Ok(());
             }
         }
@@ -487,12 +503,43 @@ impl BattleState {
     pub fn remove_effect(&mut self, unit: UnitId, id: u8) -> Result<(), String> {
         let before = self.speed_now(unit);
         let obeyed = self.unit(unit).ok_or("unknown battle unit")?.controller();
-        let effects = &mut self.unit_mut(unit)?.body.effects;
-        let Some(index) = effects.iter().position(|e| e.id == id) else { return Ok(()) };
-        effects.remove(index);
+        let target = self.unit_mut(unit)?;
+        let hit_points = target.hit_points();
+        let Some(index) = target.body.effects.iter().position(|e| e.id == id) else { return Ok(()) };
+        target.body.effects.remove(index);
+        target.body.wounds = rescale(target.body.wounds, hit_points, target.hit_points());
+        let left = target.total_hits().ok_or("stack hit points overflow")?;
+        target.body.pending_damage = target.body.pending_damage.min(left);
         self.log(CombatEvent::EffectRemoved { unit, effect: id });
+        if LIFE_BY_MAGIC.contains(&id) {
+            // Nothing else kept it in the world.
+            let count = self.unit(unit).map_or(0, |u| u.body.count);
+            self.kill(unit, count)?;
+            return Ok(());
+        }
         self.control_changed(unit, obeyed)?;
         self.speed_changed(unit, before)
+    }
+
+    /// What the shields of a unit take of the damage that falls on it now (`1eee40`):
+    /// celestial armor first, then life drain, each until it is used up. Returns the rest.
+    pub(super) fn absorb(&mut self, unit: UnitId, mut damage: i32) -> Result<i32, String> {
+        for id in [effect::CELESTIAL_ARMOR, effect::LIFE_DRAIN] {
+            let body = &mut self.unit_mut(unit)?.body;
+            let Some(shield) = body.effects.iter_mut().find(|e| e.id == id) else { continue };
+            let taken = damage.min(shield.strength);
+            if taken == 0 {
+                continue;
+            }
+            shield.strength -= taken;
+            damage -= taken;
+            let used_up = shield.strength == 0;
+            self.log(CombatEvent::Absorbed { unit, effect: id, damage: taken });
+            if used_up {
+                self.remove_effect(unit, id)?;
+            }
+        }
+        Ok(damage)
     }
 
     fn speed_now(&self, unit: UnitId) -> i32 {

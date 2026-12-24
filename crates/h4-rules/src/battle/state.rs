@@ -144,8 +144,14 @@ impl BattleUnit {
         if hypnotized { self.side.other() } else { self.side }
     }
 
-    /// Hit points of one creature of the stack, or of the hero, when unhurt.
+    /// Hit points of one creature of the stack, or of the hero, when unhurt, with the
+    /// effects that change them (`1efa50`).
     pub fn hit_points(&self) -> i32 {
+        super::morale::hit_points_with_effects(self.own_hit_points(), &self.strength_effects())
+    }
+
+    /// Hit points without any effects.
+    fn own_hit_points(&self) -> i32 {
         match &self.kind {
             UnitKind::Creature { stats, .. } => stats.hit_points,
             UnitKind::Hero { stats, .. } => stats.hit_points,
@@ -195,10 +201,32 @@ impl BattleUnit {
         }
     }
 
-    /// Hit points the whole stack has left, pending damage not counted.
-    /// `None` only if the numbers don't fit together (see `wounds::total_hits`).
+    /// The effects that count in the hit points of a stack.
+    fn strength_effects(&self) -> super::morale::StrengthEffects {
+        let pool = |id| self.effect(id).map(|e| e.strength);
+        super::morale::StrengthEffects {
+            giant_strength: self.has_effect(effect::GIANT_STRENGTH),
+            health_boost: self.has_effect(effect::HEALTH_BOOST),
+            prayer: self.has_effect(effect::PRAYER),
+            dragon_strength: self.has_effect(effect::DRAGON_STRENGTH),
+            celestial_armor: pool(effect::CELESTIAL_ARMOR),
+            life_drain: pool(effect::LIFE_DRAIN),
+        }
+    }
+
+    /// Hit points the whole stack has left, with what its shields still take; pending damage
+    /// not counted (`1f5350`). `None` only if the numbers don't fit together (see
+    /// `wounds::total_hits`).
     pub fn total_hits(&self) -> Option<i32> {
-        wounds::total_hits(self.body.count, self.body.wounds, self.hit_points()).ok()
+        let own = wounds::total_hits(self.body.count, self.body.wounds, self.hit_points()).ok()?;
+        let effects = self.strength_effects();
+        own.checked_add(effects.celestial_armor.unwrap_or(0))?.checked_add(effects.life_drain.unwrap_or(0))
+    }
+
+    /// The wounds it has once the effects are over: the same share of fewer hit points, as
+    /// when an effect ends during the battle ([`BattleState::remove_effect`]).
+    pub fn wounds_without_effects(&self) -> i32 {
+        wounds::rescale(self.body.wounds, self.hit_points(), self.own_hit_points())
     }
 
     /// Hit points of the top creature: what the player sees as its health.
@@ -281,6 +309,12 @@ pub enum CombatEvent {
         killed: i32,
         count: i32,
         wounds: i32,
+    },
+    /// A shield of the unit, celestial armor or life drain, took part of its damage.
+    Absorbed {
+        unit: UnitId,
+        effect: u8,
+        damage: i32,
     },
     /// `kill`: creatures removed outright, without damage.
     Killed {
@@ -598,7 +632,9 @@ impl BattleState {
         };
         let mut left = [[None; SLOTS]; 2];
         for unit in &self.data.units {
-            let Body { count, wounds, .. } = unit.body;
+            // Effects end with the battle. How the game carries the wounds of a hero over then
+            // isn't read: taken as when an effect ends earlier.
+            let (count, wounds) = (unit.body.count, unit.wounds_without_effects());
             left[side_index(unit.side)][unit.slot] = Some(Left { count, wounds });
         }
         Some(BattleResult { winner, left })
@@ -767,22 +803,23 @@ impl BattleState {
     }
 
     /// A side's strength for the morale (`1f5350` summed over its units, heroes
-    /// too): hit points, number and wounds from the state, effects from the caller.
-    pub fn side_strength(&self, side: Side, effects: impl Fn(UnitId) -> super::morale::StrengthEffects) -> i32 {
+    /// too).
+    pub fn side_strength(&self, side: Side) -> i32 {
         self.data
             .units
             .iter()
             .filter(|u| u.side == side)
             .fold(0i32, |sum, u| {
-                sum.wrapping_add(super::morale::strength(u.body.count, u.hit_points(), u.body.wounds, &effects(u.id)))
+                let (body, effects) = (&u.body, u.strength_effects());
+                sum.wrapping_add(super::morale::strength(body.count, u.own_hit_points(), body.wounds, &effects))
             })
     }
 
     /// The morale bookkeeping at the start of a round (`16f2c0`), to call before
     /// [`Self::begin_initiative_round`]: the first time it records the sides' strength
     /// (`1761e0`), later it recomputes the loss penalties (`176250`). Returns them.
-    pub fn update_loss_penalties(&mut self, effects: impl Fn(UnitId) -> super::morale::StrengthEffects) -> [i32; 2] {
-        let now = [self.side_strength(Side::Attacker, &effects), self.side_strength(Side::Defender, &effects)];
+    pub fn update_loss_penalties(&mut self) -> [i32; 2] {
+        let now = [self.side_strength(Side::Attacker), self.side_strength(Side::Defender)];
         let Some(initial) = self.data.morale.initial else {
             self.data.morale.initial = Some(now);
             self.data.events.push(CombatEvent::MoraleStrength { strength: now });
@@ -1187,19 +1224,13 @@ impl BattleState {
             .iter_mut()
             .find(|u| u.id == target)
             .ok_or("unknown battle unit")?;
-        let hit_points = unit.hit_points();
-        let Body {
-            count,
-            wounds,
-            pending_damage,
-            pending_permanent,
-            ..
-        } = &mut unit.body;
+        let total = unit.total_hits();
+        let Body { pending_damage, pending_permanent, .. } = &mut unit.body;
         // The exe ignores a hit below 1 before it touches anything.
         if damage < 1 {
             return Ok(0);
         }
-        let total = wounds::total_hits(*count, *wounds, hit_points)?;
+        let total = total.ok_or("stack hit points overflow")?;
         let accepted = wounds::accept_damage(damage, *pending_damage, total)?;
         *pending_damage += accepted;
         *pending_permanent = permanent;
@@ -1263,6 +1294,8 @@ impl BattleState {
     /// logged. A stack that loses its last creature dies: see [`Self::kill`].
     pub fn apply_damage(&mut self, target: UnitId) -> Result<Losses, String> {
         self.apply_poison(target)?;
+        let pending = std::mem::take(&mut self.unit_mut(target)?.body.pending_damage);
+        let damage = self.absorb(target, pending)?;
         let unit = self
             .data
             .units
@@ -1273,13 +1306,11 @@ impl BattleState {
         let Body {
             count,
             wounds,
-            pending_damage,
             pending_permanent,
             permanent_deaths,
             ..
         } = &mut unit.body;
-        let damage = *pending_damage;
-        if damage == 0 {
+        if pending == 0 {
             return Ok(Losses {
                 damage: 0,
                 killed: 0,
@@ -1293,7 +1324,6 @@ impl BattleState {
         if *pending_permanent {
             *permanent_deaths += resolved.killed;
         }
-        *pending_damage = 0;
         *pending_permanent = false;
         self.data.events.push(CombatEvent::DamageApplied {
             unit: target,
@@ -1335,20 +1365,14 @@ impl BattleState {
             .iter_mut()
             .find(|u| u.id == target)
             .ok_or("unknown battle unit")?;
-        let hit_points = unit.hit_points();
-        let Body {
-            count,
-            wounds,
-            pending_damage,
-            ..
-        } = &mut unit.body;
+        let Body { count, wounds, .. } = &mut unit.body;
         let before = *count;
         let resolved = wounds::kill(*count, *wounds, number);
         *count = resolved.count;
         *wounds = resolved.wounds;
         // Our own bookkeeping, not the exe's: keep "pending <= hit points left".
-        let total = wounds::total_hits(*count, *wounds, hit_points)?;
-        *pending_damage = (*pending_damage).min(total);
+        let total = unit.total_hits().ok_or("stack hit points overflow")?;
+        unit.body.pending_damage = unit.body.pending_damage.min(total);
         self.data.events.push(CombatEvent::Killed {
             unit: target,
             killed: resolved.killed,
@@ -1466,7 +1490,8 @@ impl BattleState {
                 return Err("effects on a dead battle unit".into());
             }
             // `add_damage` never lets pending damage exceed what is left.
-            if !(0..=wounds::total_hits(count, wounds, hit_points)?).contains(&pending_damage) {
+            let total = unit.total_hits().ok_or("stack hit points overflow")?;
+            if !(0..=total).contains(&pending_damage) {
                 return Err("invalid pending damage".into());
             }
         }
@@ -1736,6 +1761,7 @@ impl BattleState {
                 | CombatEvent::ControlChanged { unit, .. }
                 | CombatEvent::TurnSpeedChanged { unit, .. }
                 | CombatEvent::DamageAdded { unit, .. }
+                | CombatEvent::Absorbed { unit, .. }
                 | CombatEvent::DamageApplied { unit, .. }
                 | CombatEvent::Killed { unit, .. }
                 | CombatEvent::Died { unit }

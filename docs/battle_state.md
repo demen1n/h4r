@@ -10,7 +10,6 @@ ID армий, владельцев, пустые слоты и героев. К
 use h4_rules::battle::BattleState;
 use h4_rules::battle::deployment::Formation;
 use h4_rules::battle::initiative::InitiativeStats;
-use h4_rules::battle::morale::StrengthEffects;
 use h4_rules::battle::state::{MoraleSources, UnitId};
 
 // attacker/defender: &MapArmy; creatures: &[CreatureStats].
@@ -28,7 +27,7 @@ let mut restored = BattleState::from_json(&fixture)?;
 // Morale (#61, decomp/morale.md): the sides' strength on the first round, loss
 // penalties later; then each unit's effective morale. What the state doesn't keep
 // (abilities, the member's map bonus) comes from the caller.
-restored.update_loss_penalties(|_| StrengthEffects::default());
+restored.update_loss_penalties();
 let nothing = |_: UnitId, _: u8| false;
 let sources = MoraleSources {
     member_bonus: 0,

@@ -28,8 +28,7 @@ pub struct Resolved {
 }
 
 /// Hit points the whole stack has left: every creature is whole except the top
-/// one. Shields from spells and the hit point bonuses of effects, which the
-/// exe adds when it counts the stack's hit points (rva `1f5350`), are not part of this yet.
+/// one. Shields from spells are not part of this (`BattleUnit::total_hits` adds them).
 pub fn total_hits(count: i32, wounds: i32, hit_points: i32) -> Result<i32, String> {
     count
         .checked_mul(hit_points)
@@ -101,6 +100,16 @@ pub fn resolve_damage(
         wounds: wounds - hit_points * killed,
         killed,
     })
+}
+
+/// The wounds of a creature whose hit points went down from `before` to `now` (`1f1f80`):
+/// the same share of them, rounded down.
+pub fn rescale(wounds: i32, before: i32, now: i32) -> i32 {
+    if now < before {
+        (i64::from(wounds) * i64::from(now) / i64::from(before)) as i32
+    } else {
+        wounds
+    }
 }
 
 /// Remove `number` creatures outright (`t_combat_creature::kill`, rva `1f3860`).

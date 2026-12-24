@@ -1,7 +1,7 @@
 //! Morale on a battle: the army's alignments, the loss penalty between rounds, the getter
 //! and the snapshot. Uses fixture stats, no game data.
 
-use h4_rules::battle::morale::{effect, StrengthEffects};
+use h4_rules::battle::morale::effect;
 use h4_rules::battle::state::{BattleState, MoraleSources, UnitId};
 use h4_rules::battle::Side;
 use h4_rules::battlefield::{BattlefieldGrid, CellSurface};
@@ -87,17 +87,16 @@ fn alignments_and_undead_set_the_base() {
 #[test]
 fn losses_lower_the_morale_from_the_second_round_on() {
     let (mut state, ids) = battle();
-    let none = |_| StrengthEffects::default();
     let nobody = |_: UnitId, _: u8| false;
-    assert_eq!(state.update_loss_penalties(none), [0, 0]);
+    assert_eq!(state.update_loss_penalties(), [0, 0]);
     assert_eq!(state.morale_losses().initial, Some([200, 200]));
     // The defenders lose half of their strength, the attackers a tenth.
     state.kill(ids[2], 10).unwrap();
     state.kill(ids[0], 2).unwrap();
     // shares: attackers (180-200)*10/200 = -1, defenders (100-200)*10/200 = -5
-    assert_eq!(state.update_loss_penalties(none), [0, -4]);
+    assert_eq!(state.update_loss_penalties(), [0, -4]);
     assert_eq!(state.morale(ids[2], &plain(&nobody)).unwrap(), 1 - 4);
-    assert_eq!(state.side_strength(Side::Defender, none), 100);
+    assert_eq!(state.side_strength(Side::Defender), 100);
     // The penalty and its log survive a snapshot; a tampered one doesn't load.
     let json = state.to_json().unwrap();
     assert_eq!(BattleState::from_json(&json).unwrap(), state);
