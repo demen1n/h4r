@@ -71,7 +71,7 @@ impl FireField for BattleFire<'_> {
             .unwrap_or_default();
         FireStack {
             // Only "the same side or not" matters to the trace.
-            side: unit.side == Side::Defender,
+            side: unit.controller() == Side::Defender,
             flag_9bc: false,
             effects: (self.effects)(stack),
             center,

@@ -315,7 +315,7 @@ async fn main() {
         }
         // One order per frame: from H4_ORDERS, the keyboard or the mouse.
         let ai_acts = over.is_none()
-            && active.and_then(|a| battle.unit(a)).is_some_and(|u| ai_sides.contains(&u.side));
+            && active.and_then(|a| battle.unit(a)).is_some_and(|u| ai_sides.contains(&u.controller()));
         let order = if playing {
             None
         } else if ai_acts {
@@ -393,7 +393,7 @@ async fn main() {
                 "Round {} - {} ({:?}): click a cell to move, an enemy to attack from that side{}; W wait, D defend, G grid",
                 battle.turns().round,
                 name(&battle, a),
-                battle.unit(a).map(|u| u.side).unwrap_or(Side::Attacker),
+                battle.unit(a).map(|u| u.controller()).unwrap_or(Side::Attacker),
                 if battle.unit(a).is_some_and(|u| u.body.shots > 0 && u.abilities().contains(&abilities::RANGED)) { " (shoots, Shift: strikes)" } else { "" }
             ),
             (None, None) => "No one can act.".into(),

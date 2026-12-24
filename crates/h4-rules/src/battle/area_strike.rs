@@ -163,7 +163,7 @@ pub fn others_struck(battle: &BattleState, striker: UnitId, victim: UnitId, own:
         let Some(position) = unit.position else { continue };
         ids.push(unit.id);
         standers.push(Stander {
-            side: unit.side,
+            side: unit.controller(),
             at: position.at,
             size: position.size,
             alive: unit.alive(),

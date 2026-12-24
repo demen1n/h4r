@@ -134,7 +134,7 @@ impl BattleState {
             .map(|(u, (abilities, effects))| {
                 let position = u.position.expect("filtered to placed units");
                 ThreatStack {
-                    side: u.side == Side::Defender,
+                    side: u.controller() == Side::Defender,
                     alive: u.alive(),
                     effects,
                     abilities,

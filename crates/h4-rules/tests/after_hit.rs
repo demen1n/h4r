@@ -1,10 +1,11 @@
 //! What a hit does besides damage, on battles of fixture creatures that borrow the
 //! abilities of real ones by their number. The spell table is a small one of our own.
 
-use h4_rules::battle::action::next_turn;
+use h4_rules::battle::action::{next_turn, options};
 use h4_rules::battle::after_hit::AfterHit;
 use h4_rules::battle::melee_command::{melee_attack, shoot, MeleeContext, MeleeReport, ShotContext, StackRules};
 use h4_rules::battle::state::{BattleState, CombatEvent, UnitId, UnitPosition};
+use h4_rules::battle::Side;
 use h4_rules::battlefield::{BattlefieldGrid, CellSurface};
 use h4_rules::creatures::{CreatureStats, KEYWORDS};
 use h4_rules::effects::{effect, flag};
@@ -43,7 +44,7 @@ fn spells() -> SpellTable {
     let bless = SpellRecord { flags: ALL | flag::FRIENDS | flag::BLESSING, school: Some(0), base: 0 };
     let curses = [
         effect::CURSE, effect::WEAKNESS, effect::SLOW, effect::BLIND, effect::STUN, effect::BINDING,
-        effect::FIRE_SHIELD, effect::STONE_GAZE, effect::AGING,
+        effect::FIRE_SHIELD, effect::STONE_GAZE, effect::AGING, effect::SHORT_HYPNOTISM,
     ];
     let mut list: Vec<_> = curses.into_iter().map(|id| (id, curse)).collect();
     list.extend([(effect::POISON, poison), (effect::BLESS, bless), (effect::HASTE, bless)]);
@@ -271,4 +272,69 @@ fn fortune_makes_every_blow_weaker_and_misfortune_stronger() {
     let plain = damage(None);
     assert_eq!(damage(Some(effect::FORTUNE)), plain * 2 / 3);
     assert_eq!(damage(Some(effect::MISFORTUNE)), plain + plain / 2);
+}
+
+#[test]
+fn a_hypnotized_unit_fights_for_the_other_side_for_one_turn() {
+    let (mut state, a, t) = battle(("peasant", 20), ("peasant", 20), 1);
+    let controller = |state: &BattleState| state.unit(t).unwrap().controller();
+    while next_turn(&mut state).unwrap() != Some(a) {
+        state.finish_turn().unwrap();
+    }
+    assert!(options(&state).unwrap().strikes.iter().any(|s| s.target == t));
+    state.add_effect(t, effect::SHORT_HYPNOTISM, 0).unwrap();
+    assert_eq!(controller(&state), Side::Attacker);
+    // Nobody is left to fight, and still nobody has won.
+    assert!(options(&state).unwrap().strikes.is_empty());
+    assert!(state.result().is_none());
+    let context = MeleeContext {
+        attacker: StackRules::of_unit(&state, a),
+        target: StackRules::of_unit(&state, t),
+        moved: 0,
+    };
+    assert!(melee_attack(&mut state.clone(), a, t, &context).is_err());
+
+    state.finish_turn().unwrap();
+    while next_turn(&mut state).unwrap() != Some(t) {
+        state.finish_turn().unwrap();
+        // The order of turns knows it, and a saved battle too.
+        assert_eq!(BattleState::from_json(&state.to_json().unwrap()).unwrap(), state);
+    }
+    assert_eq!(controller(&state), Side::Attacker);
+    state.finish_turn().unwrap();
+    assert_eq!(controller(&state), Side::Defender);
+    assert_eq!(BattleState::from_json(&state.to_json().unwrap()).unwrap(), state);
+}
+
+#[test]
+fn a_second_hypnotist_brings_a_unit_back() {
+    let (mut state, _, t) = battle(("peasant", 20), ("peasant", 20), 1);
+    state.add_effect(t, effect::HYPNOTIZE, 0).unwrap();
+    state.add_effect(t, effect::SHORT_HYPNOTISM, 0).unwrap();
+    assert_eq!(state.unit(t).unwrap().controller(), Side::Defender);
+    assert!(!has(&state, t, effect::HYPNOTIZE) && !has(&state, t, effect::SHORT_HYPNOTISM));
+}
+
+#[test]
+fn a_dead_unit_is_its_own_again() {
+    let (mut state, _, t) = battle(("peasant", 20), ("peasant", 1), 1);
+    next_turn(&mut state).unwrap();
+    state.add_effect(t, effect::HYPNOTIZE, 0).unwrap();
+    state.kill(t, 1).unwrap();
+    assert_eq!(state.unit(t).unwrap().controller(), Side::Defender);
+    assert_eq!(state.result().unwrap().winner, Some(Side::Attacker));
+    assert_eq!(BattleState::from_json(&state.to_json().unwrap()).unwrap(), state);
+}
+
+#[test]
+fn a_mermaid_hypnotizes_three_times_out_of_ten() {
+    let mut hypnotized = 0;
+    for seed in 0..200 {
+        let (mut state, a, t) = battle(("mermaid", 5), ("peasant", 200), seed);
+        let report = strike(&mut state, a, t);
+        let effect = AfterHit::Effect { unit: t, effect: effect::SHORT_HYPNOTISM };
+        assert_eq!(report.strikes.iter().any(|s| s.after.contains(&effect)), has(&state, t, effect::SHORT_HYPNOTISM));
+        hypnotized += usize::from(has(&state, t, effect::SHORT_HYPNOTISM));
+    }
+    assert!((40..80).contains(&hypnotized), "{hypnotized} of 200");
 }

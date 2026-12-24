@@ -156,7 +156,7 @@ pub fn search_for(
             let at = other.position?;
             Some(FieldObject {
                 kind: FieldObjectKind::Creature {
-                    hostile: other.side != unit.side,
+                    hostile: other.controller() != unit.controller(),
                     cowardly: false,
                     effect_89: other.has_effect(effect::SANCTUARY),
                     tower: None,
@@ -177,7 +177,7 @@ pub fn search_for(
         tower: None,
         teleports: rules.teleports,
         flies: rules.flies,
-        defender: unit.side == crate::battle::Side::Defender,
+        defender: unit.controller() == crate::battle::Side::Defender,
     };
     let mut search = prepare(&PrepareInput {
         template: &base,

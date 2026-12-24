@@ -136,6 +136,14 @@ impl BattleUnit {
         self.body.count > 0
     }
 
+    /// Whom the unit obeys now (`1f3b70`): hypnotized, it fights for the other side. This,
+    /// not [`BattleUnit::side`], is what tells friend from foe. Its own side still counts for
+    /// morale and for who wins: hypnotism passes.
+    pub fn controller(&self) -> Side {
+        let hypnotized = self.has_effect(effect::HYPNOTIZE) || self.has_effect(effect::SHORT_HYPNOTISM);
+        if hypnotized { self.side.other() } else { self.side }
+    }
+
     /// Hit points of one creature of the stack, or of the hero, when unhurt.
     pub fn hit_points(&self) -> i32 {
         match &self.kind {
@@ -242,6 +250,11 @@ pub enum CombatEvent {
     },
     Defended {
         unit: UnitId,
+    },
+    /// The unit obeys this side from now on: hypnotized, or itself again.
+    ControlChanged {
+        unit: UnitId,
+        side: Side,
     },
     TurnSpeedChanged {
         unit: UnitId,
@@ -941,7 +954,7 @@ impl BattleState {
             let roll = (trial.roll(0, unit.id.0, 0x1c) % 10) as u8;
             initiative.entries.push(UnitInitiative {
                 unit: unit.id,
-                side: unit.side,
+                side: unit.controller(),
                 stats: stat,
                 morale_roll: roll,
                 waiting: false,
@@ -1034,6 +1047,20 @@ impl BattleState {
         self.data
             .events
             .push(CombatEvent::TurnSpeedChanged { unit: id, speed });
+        Ok(())
+    }
+
+    /// Tell the rest of the round whom a unit obeys, if that isn't `before` any more: equal
+    /// speeds take turns by side.
+    pub(super) fn control_changed(&mut self, id: UnitId, before: Side) -> Result<(), String> {
+        let side = self.unit(id).ok_or("unknown battle unit")?.controller();
+        if side == before {
+            return Ok(());
+        }
+        if let Some(round) = self.data.turns.initiative.as_mut() {
+            round.entry_mut(id)?.side = side;
+        }
+        self.data.events.push(CombatEvent::ControlChanged { unit: id, side });
         Ok(())
     }
 
@@ -1557,7 +1584,7 @@ impl BattleState {
             }
             for entry in &initiative.entries {
                 morale_result(entry.stats.morale, entry.morale_roll)?;
-                if self.unit(entry.unit).is_none_or(|u| u.side != entry.side) {
+                if self.unit(entry.unit).is_none_or(|u| u.controller() != entry.side) {
                     return Err("initiative side does not match participant".into());
                 }
             }
@@ -1590,6 +1617,7 @@ impl BattleState {
                 _ => {}
             }
         }
+        let mut controllers: BTreeMap<UnitId, Side> = data.units.iter().map(|u| (u.id, u.side)).collect();
         let mut native: Option<RoundInitiative> = None;
         let mut native_round = false;
         let mut rolls = BTreeMap::new();
@@ -1624,7 +1652,7 @@ impl BattleState {
                             .and_then(|old| old.entries.iter().find(|e| e.unit == entry.unit))
                             .is_some_and(|e| e.defending);
                         if entry.unit != unit.id
-                            || entry.side != unit.side
+                            || controllers.get(&unit.id) != Some(&entry.side)
                             || entry.waiting
                             || entry.defending != defending
                             || rolls.get(&entry.unit) != Some(&entry.morale_roll)
@@ -1659,6 +1687,12 @@ impl BattleState {
                         .expect("native round event exists")
                         .entry_mut(*unit)?
                         .defending = true;
+                }
+                CombatEvent::ControlChanged { unit, side } => {
+                    controllers.insert(*unit, *side);
+                    if let Some(round) = native.as_mut().filter(|_| native_round) {
+                        round.entry_mut(*unit)?.side = *side;
+                    }
                 }
                 CombatEvent::TurnSpeedChanged { unit, speed } if native_round => {
                     native
@@ -1697,6 +1731,7 @@ impl BattleState {
                 | CombatEvent::TurnFinished { unit }
                 | CombatEvent::Waited { unit }
                 | CombatEvent::Defended { unit }
+                | CombatEvent::ControlChanged { unit, .. }
                 | CombatEvent::TurnSpeedChanged { unit, .. }
                 | CombatEvent::DamageAdded { unit, .. }
                 | CombatEvent::DamageApplied { unit, .. }

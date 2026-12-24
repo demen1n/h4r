@@ -198,7 +198,7 @@ pub fn zones_for(
     let unit = state.unit(mover).ok_or("unknown battle unit")?;
     let size = unit.position.ok_or("the unit is not on the field")?.size;
     let own = traits(mover);
-    let zone_mover = ZoneMover { side: unit.side, size: i32::from(size), flies: own.flies, ignores_zones: own.ignores_zones };
+    let zone_mover = ZoneMover { side: unit.controller(), size: i32::from(size), flies: own.flies, ignores_zones: own.ignores_zones };
     let threats: Vec<Threat> = state
         .units()
         .iter()
@@ -206,7 +206,7 @@ pub fn zones_for(
             let at = u.position?;
             let t = traits(u.id);
             Some(Threat {
-                side: u.side,
+                side: u.controller(),
                 alive: u.alive(),
                 position: (at.at.0 * 16, at.at.1 * 16),
                 size: i32::from(at.size),

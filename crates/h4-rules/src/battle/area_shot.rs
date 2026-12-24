@@ -140,7 +140,7 @@ impl BattleState {
         let under_mouse = self.field().cell(cell.0, cell.1).and_then(|_| field.cell(cell.0, cell.1).creature);
         let at = aim(&field, shooter, cell, under_mouse)?;
         let point = cell_center(at);
-        let hits_enemy = |id| self.unit(id).is_some_and(|u| u.side != me.side);
+        let hits_enemy = |id| self.unit(id).is_some_and(|u| u.controller() != me.controller());
         self.caught_in(blast, point).into_iter().any(hits_enemy).then_some(at)
     }
 

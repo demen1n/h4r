@@ -133,7 +133,7 @@ impl BattleScreen {
         if self.options.is_some() {
             return Ok(false);
         }
-        let side = battle.battle.unit(unit).ok_or("unknown battle unit")?.side;
+        let side = battle.battle.unit(unit).ok_or("unknown battle unit")?.controller();
         if self.by_hand.contains(&side) && !self.auto {
             self.options = Some(options(&battle.battle)?);
             self.melee = false;

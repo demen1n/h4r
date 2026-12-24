@@ -51,3 +51,12 @@ pub enum Side {
     Attacker,
     Defender,
 }
+
+impl Side {
+    pub fn other(self) -> Side {
+        match self {
+            Side::Attacker => Side::Defender,
+            Side::Defender => Side::Attacker,
+        }
+    }
+}

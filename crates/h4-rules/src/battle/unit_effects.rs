@@ -86,6 +86,11 @@ fn own_resistance(unit: &BattleUnit) -> i32 {
     }
 }
 
+/// Both make a unit obey the other side.
+pub(super) fn is_hypnotism(id: u8) -> bool {
+    matches!(id, effect::HYPNOTIZE | effect::SHORT_HYPNOTISM)
+}
+
 impl BattleUnit {
     pub fn effect(&self, id: u8) -> Option<&UnitEffect> {
         self.body.effects.iter().find(|e| e.id == id)
@@ -320,8 +325,8 @@ impl BattleState {
             target_abilities: unit.abilities(),
             target_effects: &effects,
         };
-        // Hypnotism and berserk would tell enemies from the other side; they aren't here.
-        let same_side = caster.is_some_and(|c| c.side == unit.side);
+        // Berserk would tell enemies from the other side; it isn't here.
+        let same_side = caster.is_some_and(|c| c.controller() == unit.controller());
         let gate = ResistanceGate {
             immunities,
             hostile: !same_side,
@@ -336,7 +341,7 @@ impl BattleState {
         });
         // `1b5a80`: once is enough, unless this one is stronger.
         let is_new = match unit.effect(id) {
-            Some(old) if !matches!(id, effect::HYPNOTIZE | effect::SHORT_HYPNOTISM) => {
+            Some(old) if !is_hypnotism(id) => {
                 caster.is_some_and(|_| self.spells().creature_power(id) > old.strength)
             }
             _ => true,
@@ -384,7 +389,7 @@ impl BattleState {
             eligible: self.can_be_affected(Some(caster), id, target),
             resisted: record.flags & flag::RESISTIBLE != 0,
             resisted_between_sides: record.flags & flag::RESISTIBLE_BETWEEN_SIDES != 0,
-            same_side: from.side == to.side,
+            same_side: from.controller() == to.controller(),
             bypass_resistance: from.has_ability(ability::IGNORE_MAGIC_RESISTANCE),
             generic_resistance_only: from.has_ability(ability::IGNORE_WARDS),
             effect_resistance: to.resistance(record.school),
@@ -446,6 +451,12 @@ impl BattleState {
                 return Ok(());
             }
         }
+        let obeyed = self.unit(unit).ok_or("unknown battle unit")?.controller();
+        if is_hypnotism(id) && obeyed != self.unit(unit).map_or(obeyed, |u| u.side) {
+            // A second hypnotist only brings it back to its own side.
+            self.remove_effect(unit, effect::HYPNOTIZE)?;
+            return self.remove_effect(unit, effect::SHORT_HYPNOTISM);
+        }
         for &other in cancels(id) {
             self.remove_effect(unit, other)?;
         }
@@ -462,16 +473,19 @@ impl BattleState {
             None => effects.push(new),
         }
         self.log(CombatEvent::EffectAdded { unit, effect: id, strength, turns });
+        self.control_changed(unit, obeyed)?;
         self.speed_changed(unit, before)
     }
 
     /// Take an effect off (`1f1f80`). Nothing happens if it isn't there.
     pub fn remove_effect(&mut self, unit: UnitId, id: u8) -> Result<(), String> {
         let before = self.speed_now(unit);
+        let obeyed = self.unit(unit).ok_or("unknown battle unit")?.controller();
         let effects = &mut self.unit_mut(unit)?.body.effects;
         let Some(index) = effects.iter().position(|e| e.id == id) else { return Ok(()) };
         effects.remove(index);
         self.log(CombatEvent::EffectRemoved { unit, effect: id });
+        self.control_changed(unit, obeyed)?;
         self.speed_changed(unit, before)
     }
 
@@ -506,9 +520,11 @@ impl BattleState {
     /// A dead unit has no effects, holds nobody and nobody has to hold it.
     pub(super) fn clear_effects(&mut self, unit: UnitId) -> Result<(), String> {
         self.release_held(unit)?;
+        let obeyed = self.unit(unit).ok_or("unknown battle unit")?.controller();
         let body = &mut self.unit_mut(unit)?.body;
         body.effects.clear();
         body.pending_poison = 0;
+        self.control_changed(unit, obeyed)?;
         let holders: Vec<UnitId> = self.units().iter().filter(|u| u.body.holds == Some(unit)).map(|u| u.id).collect();
         for holder in holders {
             self.unit_mut(holder)?.body.holds = None;
