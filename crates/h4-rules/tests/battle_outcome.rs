@@ -8,6 +8,8 @@ use h4_rules::battle::{BattleState, Side};
 use h4_rules::battlefield::{BattlefieldGrid, CellSurface};
 use h4_rules::creatures::{CreatureStats, KEYWORDS};
 use h4_rules::hero_stats::{hero_stats, ArtifactBonuses};
+use h4_rules::random::GlobalRandom;
+use h4_rules::tables::Tables;
 use h4_rules::turns;
 use h4_state::army::{Army, ArmyId, Hero, Slot, Stack, SLOTS};
 use h4_state::map::AdventureMap;
@@ -63,7 +65,7 @@ fn army(slots: Vec<Slot>) -> Army {
 
 /// A game with a person's army and one of nobody.
 fn game(ours: Vec<Slot>, theirs: Vec<Slot>) -> (GameState, ArmyId, ArmyId) {
-    let player = Player { color: 0, human: true, resources: [0; 7], alive: true };
+    let player = Player { color: 0, team: 0, human: true, resources: [0; 7], alive: true };
     let mut state = GameState::new(AdventureMap::new(8, 1), vec![player]);
     let a = state.add_army(Some(0), Pos { level: 0, row: 1, col: 1 }, army(ours));
     let d = state.add_army(None, Pos { level: 0, row: 1, col: 2 }, army(theirs));
@@ -111,7 +113,8 @@ fn losses_are_written_back_and_the_dead_hero_stays() {
     assert_eq!((living.dead, living.wounds, living.experience), (false, 30, 1300));
 
     // The next day the living hero is well, the dead one isn't.
-    turns::end_turn(&mut state, &creatures());
+    let tables = Tables { creatures: creatures(), ..Tables::default() };
+    turns::end_turn(&mut state, &tables, &mut GlobalRandom::new(1));
     assert_eq!(hero_at(&state, a, 3).wounds, 0);
     assert_eq!((hero_at(&state, a, 2).dead, hero_at(&state, a, 2).wounds), (true, 100));
 }

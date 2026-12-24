@@ -33,7 +33,7 @@ The foundation is in place: we read most of the graphics and data, the exe is an
 | Mechanics | combat damage formula, both random number generators bit for bit, ability and terrain type enums |
 | Map start (`h4-rules`) | random objects, heroes and stack sizes by the exe's rules, pass order as in the game (`decomp/placement.md`) |
 | State model and map rules | `h4-state` (`GameState`), army movement, end of turn and new day, neutral monster growth by the exe; an attack is a battle on a battlefield, the player fights by hand and the computer moves the others |
-| `h4-game` prototype | vertical slice on real `.h4c` files: plays on `GameState` through `h4-rules` (movement, attack, battle, outcome, end of turn, hot-seat); terrain as a block mosaic like the game and from stored transitions, roads, lighting and terrain elevation from heights as in the exe, objects, armies, heroes with their own models |
+| `h4-game` prototype | vertical slice on real `.h4c` files: plays on `GameState` through `h4-rules` (movement, attack, battle, outcome, towns, mines and finds, saves, victory, hot-seat); terrain as a block mosaic like the game and from stored transitions, roads, lighting and terrain elevation from heights as in the exe, objects, armies, heroes with their own models |
 
 Side results for playing under Wine: a fast `Mp3dec.asi` (the h4-mp3dec-fast repository), quieter spell sounds, windowed mode.
 
@@ -111,7 +111,7 @@ The result of the stage is a map that can't be told apart from the original in a
 8. Hero path arrows, cursors, the minimap.
 9. Relief: lighting and elevation of terrain, objects and armies from vertex heights (`decomp/heights.md`).
 
-Done: 1, 2 (order by depth columns, our own rule), 3 (roads and rivers via masks; on real maps, those stored in the map), 5 (`H4_LEVEL` at startup, `U` switches the level in game; #32), 9 (except bridges). Object animations exist, flags don't.
+Done: 1, 2 (order by depth columns, our own rule), 3 (roads and rivers via masks; on real maps, those stored in the map), 5 (`H4_LEVEL` at startup, `U` switches the level in game; #32), 9 (except bridges). Object animations and the owners' flags on objects exist, flags on heroes don't.
 
 Criterion: screenshots of the same place in the original and in ours match pixel for pixel or nearly so (after stage 3, once it's the same map).
 
@@ -191,7 +191,7 @@ The result: a single map can be played through in hot-seat (several people at on
 8. Heroes: classes, experience and levels, skills and their weights (`table.skills`, `table.skill_weights`), artifacts, the spellbook on the map.
 9. Victory and defeat conditions.
 
-Started: 1 (player order, new day; no weeks or months), 3 (step cost, movement points, Dijkstra; no skills, artifacts or the game's pathfinding order), 6 (daily growth of neutral stacks; attacking starts a battle, #75). Players without a human skip their turn: there is no AI.
+Started: 1 (player order, new day, weekly growth; no creature of the month), 4 (resources, income, mines, mills, dwellings, capture), 5 (piles, chests, campfires, artifacts; not the other types), 7 (buildings and requirements, hiring, garrisons; no tavern, mage guild, sieges; `decomp/economy.md`), 9 (standard conditions only). The map "Beyond the lake" is played by a test from the first day to victory (#280), 3 (step cost, movement points, Dijkstra; no skills, artifacts or the game's pathfinding order), 6 (daily growth of neutral stacks; attacking starts a battle, #75). Players without a human skip their turn: there is no AI.
 
 ## Stage 6 — interface
 
@@ -232,7 +232,7 @@ Both can output the list of available actions and their scores for diagnostics, 
 
 The result: campaigns with story events can be played through, and the game can be saved and loaded. There are four separate deliverables inside:
 
-1. **Our own saves** of the current single map: serialization of the state model with a format version (the version goes in earlier, see "Architecture"). Simpler and more reliable than the original's format. Can be done before stage 8, as soon as the state model exists.
+1. **Our own saves** of the current single map: serialization of the state model with a format version (the version goes in earlier, see "Architecture"). Simpler and more reliable than the original's format. Done: `h4_rules::save`, one quick save (`F5`/`F9`).
 2. **Map script interpreter**: a tree of conditions and actions (~120 `t_script_*` classes), triggers (a day has come, a hero entered a tile, an object was captured), variables, messages.
 3. **Campaigns**: map chains, carrying over heroes and artifacts, path choice. Videos between maps are in stage 9. The acceptance test is playing through all campaigns from start to finish.
 4. **Importing saves from the original** is a separate optional task that doesn't block 1.0. Assumption: with map reading done, it's the same format with additions; to be checked when we get there.
@@ -363,7 +363,7 @@ Real maps, the state model, the vertical slice and the minimal testbench already
 - [x] Port the immunity filters `1b3540`/`1b3a10`, the 0x98 branch in `1b4770` and the ban at resistance ≥100 (`1b5750`): 7088 scenarios, 0 discrepancies, exe answers in CI. Effect flags, abilities/effects and virtual resistance are inputs; these are separate filters for now, not full eligibility
 - [x] Build `Ability42Target` through `StoneGazeContext`: a shared context for filters and effectiveness, an explicit result of the other checks (unknown → `None`); 896 connected eligibility → effectiveness → final damage scenarios verified against the exe. The battle still provides no spell inputs
 - [ ] Connect the real rules for effect 0x98 eligibility, immunities and resistance resolution; numeric verification doesn't substitute for this
-- [ ] Full battlefield attack command: luck roll, shooting penalties, applying losses, effects and retaliation
+- [x] Full battlefield attack command: luck roll, shooting penalties, applying losses, effects and retaliation (`battle::melee_command`); not verified against the exe as a whole, see #70
 - [x] Minimal state model: the `h4-state` crate (players, day, map with passability, objects, armies), built from `.h4c` by `h4_rules::new_game`, tested on all 106 maps
 - [x] Army movement by the exe's rules (`h4_rules::movement`, `decomp/movement.md`): step cost, movement points, pathfinding, stopping at an enemy
 - [x] Battle stub (`h4_rules::battle`): damage and dice as in the game, the rest simplified; the outcome (losses, experience, the army gone) is written to the state, with an end-to-end "walked, attacked, won" test
@@ -378,7 +378,7 @@ Real maps, the state model, the vertical slice and the minimal testbench already
 - [x] Random heroes: class and gender as in `t_hero::derandomize`
 - [x] "Random" creature count (0 in the file): `t_creature::read` → `7f4500`
 - [ ] Heroes in prisons, army facing
-- [ ] Can you attack when out of movement points: `move_army` currently checks for an enemy before checking points, so attacking a neighbor works with zero; verify against the exe
+- [x] Can you attack when out of movement points: no, just as you can't step; `move_army` checks the points first, like the exe (`decomp/movement.md`)
 
 **P2 — prototype improvements**
 

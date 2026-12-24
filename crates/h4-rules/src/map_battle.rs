@@ -33,8 +33,8 @@ pub struct MapBattle {
     pub scenery: Scenery,
     /// How far the ground is raised, for drawing it.
     pub heights: Heights,
-    attacker: ArmyId,
-    defender: ArmyId,
+    pub attacker: ArmyId,
+    pub defender: ArmyId,
 }
 
 impl MapBattle {

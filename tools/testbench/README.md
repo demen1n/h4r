@@ -597,3 +597,7 @@ the fixture's.
 `text_wrap.py`: the width of a line (`31bb60`) and breaking a text into lines (`31be80`),
 executed whole with the exe's own `std::string` and `std::vector` code: 7 made-up fonts,
 322 lines and 966 texts. No game fonts or texts are used.
+
+Town buildings and what they need (#99): `town_buildings.py --exe bin/heroes4.exe` runs the
+function that makes the requirement objects (`493670`) and prints them for all 160 pairs of a town
+and a building; the answer is `crates/h4-rules/tests/town_buildings.tsv`.

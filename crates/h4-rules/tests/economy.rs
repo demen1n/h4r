@@ -1,0 +1,498 @@
+//! Towns, mines, dwellings and finds of the adventure map, on hand-made games.
+
+use h4_formats::archive::{data_dir, Resources};
+use h4_formats::map_body::TownBuildings;
+use h4_formats::table::Table;
+use h4_rules::armies::{self, Place, TransferError};
+use h4_rules::creatures::CreatureStats;
+use h4_rules::movement::{self, MoveEvent};
+use h4_rules::objects::{self, VisitEvent};
+use h4_rules::random::GlobalRandom;
+use h4_rules::tables::Tables;
+use h4_rules::turns::{end_turn, TurnEvent};
+use h4_rules::towns::{self, building, TownError, POPULATION_UNIT};
+use h4_state::army::{Army, ArmyId, Hero, Slot, Stack};
+use h4_state::map::{AdventureMap, Content, Door, Gem, MapObject, ObjectId};
+use h4_state::town::{BuildingSet, Town};
+use h4_state::{GameState, Player, Pos};
+
+const HAVEN: usize = 0;
+const SQUIRE: usize = 54;
+
+fn at(row: i32, col: i32) -> Pos {
+    Pos { level: 0, row, col }
+}
+
+/// Every creature alike: 14 grow in a week, one costs 10 gold.
+fn tables() -> Tables {
+    let creature = CreatureStats {
+        keyword: "fixture".into(),
+        name: String::new(),
+        level: 1,
+        hit_points: 10,
+        damage_low: 1,
+        damage_high: 2,
+        attack: 10,
+        defense: 10,
+        speed: 5,
+        movement: 20,
+        shots: 0,
+        weekly_growth: 14,
+        alignment: 0,
+        experience: 8,
+    };
+    Tables { creatures: vec![creature; 74], creature_costs: vec![[10, 0, 0, 0, 0, 0, 0]; 74], ..Tables::default() }
+}
+
+fn game() -> GameState {
+    let player = |color| Player { color, team: color, human: true, resources: [1000, 0, 0, 0, 0, 0, 0], alive: true };
+    GameState::new(AdventureMap::new(12, 1), vec![player(0), player(1)])
+}
+
+/// A one-tile building on (5, 5), entered from (6, 5).
+fn put(g: &mut GameState, owner: Option<u8>, content: Content) -> ObjectId {
+    g.add_object(MapObject {
+        id: ObjectId(0),
+        model: String::new(),
+        type_name: String::new(),
+        at: at(5, 5),
+        owner,
+        map_index: None,
+        blocks: vec![at(5, 5)],
+        doors: vec![Door { outside: at(6, 5), inside: at(5, 5) }],
+        content,
+    })
+}
+
+fn town(built: &[usize]) -> Town {
+    Town {
+        name: String::new(),
+        town_type: HAVEN,
+        built: BuildingSet::of(built),
+        forbidden: BuildingSet::default(),
+        built_today: false,
+        population: [0; 8],
+    }
+}
+
+fn town_of(g: &GameState, id: ObjectId) -> &Town {
+    match &g.object(id).unwrap().content {
+        Content::Town(t) => t,
+        other => panic!("not a town: {other:?}"),
+    }
+}
+
+fn soldiers(count: i32) -> Army {
+    Army::of(&[Stack { creature: SQUIRE, count }])
+}
+
+fn with_hero() -> Army {
+    let mut army = soldiers(10);
+    army.slots[6] = Some(Slot::Hero(Hero { level: 1, ..Hero::new(0, true) }));
+    army
+}
+
+fn gold(g: &GameState, color: u8) -> i32 {
+    g.player(color).unwrap().resources[0]
+}
+
+fn come(g: &mut GameState, army: Army) -> ArmyId {
+    let id = g.add_army(Some(0), at(6, 5), army);
+    movement::refresh_movement(g.army_mut(id).unwrap(), &tables().creatures);
+    id
+}
+
+#[test]
+fn requirements_are_those_of_the_exe() {
+    let names = ["life", "order", "death", "chaos", "nature", "might"];
+    let mut checked = 0;
+    for line in include_str!("town_buildings.tsv").lines() {
+        let f: Vec<&str> = line.split('\t').collect();
+        let town_type = names.iter().position(|n| *n == f[0]).unwrap();
+        let number: usize = f[1].parse().unwrap();
+        let b = towns::building(town_type, number).unwrap_or_else(|| panic!("no {line}"));
+        assert_eq!(b.keyword, f[2]);
+        // everything the text allows or forbids, tried on random towns
+        let mut rng = GlobalRandom::new(number as u32 + 1);
+        for _ in 0..300 {
+            let bits = (0..43).filter(|_| rng.next() & 1 == 0).fold(0u64, |set, n| set | 1 << n);
+            let t = Town { town_type, built: BuildingSet(bits), ..town(&[]) };
+            assert_eq!(towns::requirements_met(&t, number), holds(f[3], t.built), "{line}: {bits:b}");
+        }
+        checked += 1;
+    }
+    let ours: usize = (0..6).map(|t| towns::buildings(t).count()).sum();
+    assert_eq!((checked, ours), (160, 160));
+}
+
+/// Work out a requirement as the test bench writes it: numbers, `&`, `|`, `!` and brackets.
+fn holds(text: &str, built: BuildingSet) -> bool {
+    if text == "-" {
+        return true;
+    }
+    for operator in ['&', '|'] {
+        // split only outside of brackets
+        let (mut depth, mut start, mut parts) = (0, 0, Vec::new());
+        for (i, c) in text.char_indices() {
+            match c {
+                '(' => depth += 1,
+                ')' => depth -= 1,
+                c if c == operator && depth == 0 => {
+                    parts.push(&text[start..i]);
+                    start = i + 1;
+                }
+                _ => {}
+            }
+        }
+        if !parts.is_empty() {
+            parts.push(&text[start..]);
+            let mut results = parts.into_iter().map(|p| holds(p, built));
+            return if operator == '&' { results.all(|r| r) } else { results.any(|r| r) };
+        }
+    }
+    if let Some(rest) = text.strip_prefix('!') {
+        return !holds(rest, built);
+    }
+    match text.strip_prefix('(').and_then(|t| t.strip_suffix(')')) {
+        Some(inner) => holds(inner, built),
+        None => built.contains(text.parse().unwrap()),
+    }
+}
+
+/// One building a day, paid for, in the right order. With the game's prices; skipped
+/// without the game.
+#[test]
+fn building_a_town() {
+    let dir = data_dir(None);
+    if !dir.is_dir() {
+        println!("skipped: no game data at {}", dir.display());
+        return;
+    }
+    let res = Resources::open(&dir).unwrap();
+    let table = |name: &str| Table::read(&res.read(&format!("table.{name}.h4d")).unwrap(), name).unwrap();
+    let tables = Tables::read(&table("creatures"), &table("buildings")).unwrap();
+    assert_eq!(tables.buildings.info(HAVEN, building::TOWN_HALL).unwrap().cost, [2500, 10, 10, 0, 0, 0, 0]);
+    assert!(tables.creature_costs.iter().all(|c| c[0] > 0), "every creature costs gold");
+
+    let mut g = game();
+    let id = put(&mut g, Some(0), Content::Town(town(&[building::VILLAGE_HALL])));
+    let build = |g: &mut GameState, n| towns::build(g, id, n, &tables);
+    assert_eq!(build(&mut g, building::TOWN_HALL), Err(TownError::TooExpensive));
+    g.players[0].resources = [100_000, 100, 100, 100, 100, 100, 100];
+    assert_eq!(build(&mut g, building::CITY_HALL), Err(TownError::Requirements));
+    assert_eq!(build(&mut g, building::TOWN_HALL), Ok(()));
+    assert_eq!(g.players[0].resources, [97_500, 90, 90, 100, 100, 100, 100]);
+    assert_eq!(build(&mut g, building::TOWN_HALL), Err(TownError::AlreadyBuilt));
+    assert_eq!(build(&mut g, building::FORT), Err(TownError::BuiltToday));
+    objects::new_day(&mut g, &tables, &mut GlobalRandom::new(1));
+    assert_eq!(gold(&g, 0), 97_500 + 750);
+    assert_eq!(build(&mut g, building::DWELLING), Err(TownError::Requirements));
+    assert_eq!(build(&mut g, building::FORT), Ok(()));
+    objects::new_day(&mut g, &tables, &mut GlobalRandom::new(1));
+    assert_eq!(build(&mut g, building::DWELLING), Ok(()));
+    let growth = tables.creatures[SQUIRE].weekly_growth;
+    assert_eq!(town_of(&g, id).population[0], (growth + 1) * 350);
+
+    g.current_player = 1;
+    assert_eq!(build(&mut g, building::FORT), Err(TownError::NotYourTown));
+}
+
+#[test]
+fn a_town_grows_and_hires() {
+    let tables = tables();
+    let mut g = game();
+    let mut t = town(&[0, building::DWELLING]);
+    t.population[0] = 14 * POPULATION_UNIT;
+    let id = put(&mut g, Some(0), Content::Town(t));
+    assert_eq!(towns::hire(&mut g, id, 0, 15, &tables), Err(TownError::NotEnoughCreatures));
+    assert_eq!(towns::hire(&mut g, id, 1, 1, &tables), Err(TownError::NotEnoughCreatures), "not built");
+    assert_eq!(towns::hire(&mut g, id, 0, 10, &tables), Ok(()));
+    assert_eq!(gold(&g, 0), 900);
+    assert_eq!(g.garrison(id).unwrap().army, soldiers(10));
+    assert_eq!(towns::available(town_of(&g, id), 0), 4);
+    for _ in 0..7 {
+        objects::new_day(&mut g, &tables, &mut GlobalRandom::new(1));
+    }
+    assert_eq!(towns::available(town_of(&g, id), 0), 18);
+    assert_eq!(gold(&g, 0), 900 + 7 * 500);
+    assert_eq!(gold(&g, 1), 1000);
+}
+
+/// Hired creatures join the garrison, walk out the same day and meet a tired army.
+#[test]
+fn troops_pass_between_garrison_and_army() {
+    let tables = tables();
+    let mut g = game();
+    let mut t = town(&[0, building::DWELLING, building::DWELLING + 1]);
+    t.population = [14 * POPULATION_UNIT; 8];
+    let id = put(&mut g, Some(0), Content::Town(t));
+    towns::hire(&mut g, id, 0, 10, &tables).unwrap();
+    towns::hire(&mut g, id, 1, 5, &tables).unwrap();
+    let garrison = g.garrison(id).unwrap().id;
+    let army = come(&mut g, with_hero());
+    movement::spend_movement(g.army_mut(army).unwrap(), &tables.creatures, 1000);
+    let tired = g.army(army).unwrap().movement_left[0];
+
+    // a part of the squires joins the army's, and the whole stack is as tired as they were
+    assert_eq!(armies::transfer(&mut g, garrison, 0, Some(4), Place::Army(army)), Ok(()));
+    let a = g.army(army).unwrap();
+    assert_eq!((a.army.stacks().next().unwrap().count, a.movement_left[0]), (14, tired));
+    assert_eq!(armies::transfer(&mut g, garrison, 0, Some(7), Place::Army(army)), Err(TransferError::NoSuchMember));
+    // the hero takes command of the garrison, and the whole of it marches out
+    assert_eq!(armies::transfer(&mut g, army, 6, None, Place::Garrison(id)), Ok(()));
+    assert_eq!(armies::march_out(&mut g, id), Err(TransferError::NoRoom), "somebody stands at the door");
+    assert_eq!(armies::transfer(&mut g, army, 0, None, Place::Garrison(id)), Ok(()));
+    assert!(g.army(army).is_none(), "nobody is left in it");
+    assert_eq!(armies::march_out(&mut g, id), Ok(garrison));
+    assert_eq!(g.army_at(at(6, 5)).unwrap().army.stacks().map(|s| s.count).collect::<Vec<_>>(), [20, 5]);
+    assert!(g.garrison(id).is_none());
+
+    // and back into the empty town, which begins a garrison again
+    assert_eq!(armies::transfer(&mut g, garrison, 0, None, Place::Garrison(id)), Ok(()));
+    assert_eq!(g.garrison(id).unwrap().army.stacks().count(), 1);
+    let far = g.add_army(Some(0), at(1, 1), soldiers(1));
+    assert_eq!(armies::transfer(&mut g, far, 0, None, Place::Garrison(id)), Err(TransferError::TooFar));
+    let enemy = g.add_army(Some(1), at(7, 5), soldiers(1));
+    assert_eq!(armies::transfer(&mut g, garrison, 1, None, Place::Army(enemy)), Err(TransferError::NotYours));
+}
+
+/// In a town of nobody the creatures join the garrison bit by bit.
+#[test]
+fn a_neutral_town_arms_itself() {
+    let mut g = game();
+    let id = put(&mut g, None, Content::Town(town(&[0, building::DWELLING])));
+    for _ in 0..7 {
+        objects::new_day(&mut g, &tables(), &mut GlobalRandom::new(1));
+    }
+    let there: i32 = g.garrison(id).unwrap().army.stacks().map(|s| s.count).sum();
+    let left = towns::available(town_of(&g, id), 0);
+    assert_eq!(there + left, 14);
+    assert!(there > 0 && left > 0, "{there} {left}");
+}
+
+#[test]
+fn towns_the_map_leaves_to_the_game() {
+    let tables = tables();
+    let mut rng = GlobalRandom::new(3);
+    let mut new = |stored, owned| towns::new_town(String::new(), HAVEN, stored, owned, &tables, &mut rng);
+    let count = |army: &Army| army.stacks().map(|s| s.count).collect::<Vec<_>>();
+
+    let (t, garrison) = new(Some(TownBuildings::Default { fort: true }), true);
+    let expected = [0, building::FORT, building::TAVERN, building::DWELLING, building::DWELLING + 1, building::MAGE_GUILD_1];
+    assert_eq!(t.built, BuildingSet::of(&expected));
+    assert_eq!(t.population, [9800, 9800, 0, 0, 0, 0, 0, 0]);
+    assert_eq!(count(&garrison), [14, 14]);
+
+    let (t, garrison) = new(Some(TownBuildings::Default { fort: false }), false);
+    assert_eq!(t.built.iter().count(), 2, "the hall and one dwelling");
+    assert_eq!(count(&garrison), [14, 14]);
+
+    // the lists never mention the village hall
+    let (t, garrison) = new(Some(TownBuildings::Listed { built: 1 << 3, allowed: 1 << 3 | 1 << 12 }), true);
+    assert_eq!(t.built, BuildingSet::of(&[0, 3]));
+    assert_eq!(towns::can_build(&t, 12), Ok(()));
+    assert_eq!(towns::can_build(&t, 13), Err(TownError::NotAllowed));
+    assert!(garrison.is_empty());
+}
+
+/// Walking to a building ends outside its door; nobody walks through it to elsewhere.
+#[test]
+fn armies_enter_through_doors() {
+    let tables = tables();
+    let mut g = game();
+    let mine = put(&mut g, None, Content::Mine { material: 0 });
+    let id = g.add_army(Some(0), at(2, 5), soldiers(5));
+    movement::refresh_movement(g.army_mut(id).unwrap(), &tables.creatures);
+    let path = movement::find_path(&g, id, at(5, 5), &tables.creatures).unwrap();
+    assert_eq!(path[path.len() - 2..], [at(6, 5), at(5, 5)]);
+    let events = movement::move_army(&mut g, id, &path, &tables.creatures).unwrap();
+    assert_eq!(events.last(), Some(&MoveEvent::Entered { object: mine }));
+    assert_eq!(g.army(id).unwrap().at, at(6, 5));
+}
+
+#[test]
+fn a_mine_changes_hands() {
+    let tables = tables();
+    let mut rng = GlobalRandom::new(1);
+    let mut g = game();
+    let mine = put(&mut g, Some(1), Content::Mine { material: 1 });
+    let guard = g.add_garrison(mine, soldiers(3)).unwrap();
+    let id = come(&mut g, soldiers(5));
+    let step = |g: &mut GameState| movement::move_army(g, id, &[at(5, 5)], &tables.creatures).unwrap();
+    assert_eq!(step(&mut g), [MoveEvent::Attack { defender: guard }]);
+    g.remove_army(guard);
+    assert_eq!(step(&mut g), [MoveEvent::Entered { object: mine }]);
+    let captured = VisitEvent::Captured { object: mine, from: Some(1) };
+    assert_eq!(objects::visit(&mut g, id, mine, &mut rng), [captured]);
+    assert_eq!(objects::visit(&mut g, id, mine, &mut rng), [VisitEvent::Nothing]);
+    objects::new_day(&mut g, &tables, &mut rng);
+    assert_eq!((g.players[0].resources[1], g.players[1].resources[1]), (2, 0));
+}
+
+#[test]
+fn finds_disappear_and_pay() {
+    let mut rng = GlobalRandom::new(1);
+    let mut g = game();
+    let id = come(&mut g, with_hero());
+    let fire = put(&mut g, None, Content::Campfire { gold: 400, material: 1, amount: 8 });
+    let events = objects::visit(&mut g, id, fire, &mut rng);
+    assert_eq!(events, [VisitEvent::Received { material: 0, amount: 400 }, VisitEvent::Received { material: 1, amount: 8 }]);
+    assert!(g.object(fire).is_none() && !g.map.tile(at(5, 5)).unwrap().blocked);
+
+    let ring = put(&mut g, None, Content::Artifact { artifact: 7 });
+    objects::visit(&mut g, id, ring, &mut rng);
+    assert_eq!(g.army(id).unwrap().army.heroes().next().unwrap().backpack, [7]);
+
+    let chest = put(&mut g, None, Content::Chest { gold: 1500 });
+    let choice = VisitEvent::ChestChoice { object: chest, gold: 1500, experience: 1000 };
+    assert_eq!(objects::visit(&mut g, id, chest, &mut rng), [choice]);
+    let learned = objects::open_chest(&mut g, id, chest, true);
+    assert!(matches!(&learned[..], [VisitEvent::Learned { heroes }] if heroes[0].experience == 1000));
+    assert_eq!(gold(&g, 0), 1400);
+
+    // creatures alone have no use for experience and can't carry artifacts
+    g.army_mut(id).unwrap().army = soldiers(5);
+    let chest = put(&mut g, None, Content::Chest { gold: 1500 });
+    objects::visit(&mut g, id, chest, &mut rng);
+    assert_eq!(gold(&g, 0), 2900);
+    let ring = put(&mut g, None, Content::Artifact { artifact: 7 });
+    assert_eq!(objects::visit(&mut g, id, ring, &mut rng), [VisitEvent::NeedsHero]);
+    assert!(g.object(ring).is_some());
+}
+
+#[test]
+fn a_wagon_and_gems_are_for_heroes() {
+    let mut rng = GlobalRandom::new(1);
+    let mut g = game();
+    let id = come(&mut g, soldiers(5));
+    let wagon = put(&mut g, None, Content::Wagon { potions: vec![132, 133] });
+    let ruby = put(&mut g, None, Content::Gem(Gem::Ruby));
+    assert_eq!(objects::visit(&mut g, id, wagon, &mut rng), [VisitEvent::NeedsHero]);
+    assert_eq!(objects::visit(&mut g, id, ruby, &mut rng), [VisitEvent::NeedsHero]);
+
+    // the only living hero doesn't have to be chosen
+    g.army_mut(id).unwrap().army = with_hero();
+    g.army_mut(id).unwrap().army.slots[5] = Some(Slot::Hero(Hero { dead: true, ..Hero::new(1, true) }));
+    assert_eq!(objects::visit(&mut g, id, wagon, &mut rng).len(), 2);
+    assert_eq!(objects::visit(&mut g, id, ruby, &mut rng), [VisitEvent::Improved { gem: Gem::Ruby, hero_slot: 6 }]);
+    let hero = |g: &GameState, slot: usize| match &g.army(id).unwrap().army.slots[slot] {
+        Some(Slot::Hero(h)) => h.clone(),
+        other => panic!("no hero: {other:?}"),
+    };
+    assert_eq!((hero(&g, 6).backpack, hero(&g, 6).bonuses.attack), (vec![132, 133], 6));
+    assert!(g.object(wagon).is_none() && g.object(ruby).is_none());
+
+    // two of them: somebody has to say who
+    let Some(Slot::Hero(other)) = &mut g.army_mut(id).unwrap().army.slots[5] else { unreachable!() };
+    other.dead = false;
+    let emerald = put(&mut g, None, Content::Gem(Gem::Emerald));
+    let choice = VisitEvent::GemChoice { object: emerald, gem: Gem::Emerald };
+    assert_eq!(objects::visit(&mut g, id, emerald, &mut rng), [choice]);
+    assert!(objects::use_gem(&mut g, id, emerald, 0).is_empty(), "creatures can't");
+    objects::use_gem(&mut g, id, emerald, 5);
+    assert_eq!((hero(&g, 5).bonuses.speed, hero(&g, 6).bonuses.speed), (2, 0));
+}
+
+#[test]
+fn a_new_day_in_a_town_brings_dead_heroes_back() {
+    let tables = tables();
+    let mut rng = GlobalRandom::new(1);
+    let dead = || {
+        let mut army = with_hero();
+        army.slots[6] = Some(Slot::Hero(Hero { dead: true, wounds: 9, ..Hero::new(0, true) }));
+        army
+    };
+    // (owner of the town, where the army stands, does the hero come back)
+    for (owner, place, back) in [
+        (Some(0), at(6, 5), true),
+        (Some(0), at(4, 4), true),
+        (Some(0), at(7, 5), false),
+        (Some(1), at(6, 5), false),
+        (None, at(6, 5), false),
+    ] {
+        let mut g = game();
+        // only so that nobody is out of the game
+        g.add_army(Some(1), at(0, 0), soldiers(1));
+        put(&mut g, owner, Content::Town(town(&[])));
+        let id = g.add_army(Some(0), place, dead());
+        end_turn(&mut g, &tables, &mut rng);
+        let events = end_turn(&mut g, &tables, &mut rng);
+        let Some(Slot::Hero(hero)) = &g.army(id).unwrap().army.slots[6] else { panic!("the hero is gone") };
+        assert_eq!((!hero.dead, hero.wounds == 0), (back, back), "{owner:?} {place:?}");
+        assert_eq!(events.contains(&TurnEvent::Revived { army: id, slot: 6 }), back);
+    }
+    // in the garrison too
+    let mut g = game();
+    let id = put(&mut g, Some(0), Content::Town(town(&[])));
+    towns::set_garrison(&mut g, id, dead());
+    assert_eq!(towns::heal_heroes(&mut g, id).len(), 1);
+}
+
+#[test]
+fn a_dead_hero_is_not_left_alone() {
+    let mut g = game();
+    let castle = put(&mut g, Some(0), Content::Town(town(&[])));
+    let mut army = soldiers(10);
+    army.slots[6] = Some(Slot::Hero(Hero { dead: true, ..Hero::new(0, true) }));
+    let id = come(&mut g, army);
+    // the last living may not go, but a part of them or the dead hero first
+    let to = Place::Garrison(castle);
+    assert_eq!(armies::transfer(&mut g, id, 0, None, to), Err(TransferError::DeadLeftAlone));
+    assert_eq!(armies::transfer(&mut g, id, 0, Some(4), to), Ok(()));
+    assert_eq!(armies::transfer(&mut g, id, 6, None, to), Ok(()));
+    assert_eq!(armies::transfer(&mut g, id, 0, None, to), Ok(()));
+    assert!(g.army(id).is_none());
+    // a town may keep one, but it doesn't march out alone
+    let garrison = g.garrison(castle).unwrap().id;
+    g.army_mut(garrison).unwrap().army.slots[0] = None;
+    assert_eq!(armies::march_out(&mut g, castle), Err(TransferError::DeadLeftAlone));
+}
+
+#[test]
+fn a_mill_pays_at_once_and_every_week() {
+    let tables = tables();
+    let mut rng = GlobalRandom::new(1);
+    let mut g = game();
+    let mill = put(&mut g, None, Content::Weekly { source: Some(0), material: 0, amount: 1000, days_left: 0 });
+    let id = come(&mut g, with_hero());
+    let events = objects::visit(&mut g, id, mill, &mut rng);
+    assert_eq!(events[1], VisitEvent::Received { material: 0, amount: 1000 });
+    for day in 1..=7 {
+        assert_eq!(gold(&g, 0), 2000, "{day}");
+        objects::new_day(&mut g, &tables, &mut rng);
+    }
+    assert_eq!(gold(&g, 0), 3000);
+}
+
+#[test]
+fn hiring_from_a_dwelling() {
+    let tables = tables();
+    let mut g = game();
+    let hut = put(&mut g, Some(0), Content::Dwelling { creature: SQUIRE, stock: 14 * 14 });
+    let id = come(&mut g, soldiers(5));
+    assert_eq!(objects::hire_from_dwelling(&mut g, id, hut, 15, &tables), Err(TownError::NotEnoughCreatures));
+    assert_eq!(objects::hire_from_dwelling(&mut g, id, hut, 14, &tables), Ok(()));
+    assert_eq!(g.army(id).unwrap().army, soldiers(19));
+    assert_eq!(gold(&g, 0), 860);
+    objects::new_day(&mut g, &tables, &mut GlobalRandom::new(1));
+    assert_eq!(objects::dwelling_stock(&g.object(hut).unwrap().content), Some((SQUIRE, 1)));
+}
+
+/// The harder the game, the more a computer earns; parts of a unit are spread over a week.
+#[test]
+fn the_computer_has_its_own_income() {
+    let week = |difficulty| {
+        let mut g = game();
+        g.difficulty = difficulty;
+        g.players[0].human = false;
+        put(&mut g, Some(0), Content::Mine { material: 3 });
+        for _ in 0..7 {
+            g.day += 1;
+            objects::new_day(&mut g, &tables(), &mut GlobalRandom::new(1));
+        }
+        g.players[0].resources[3]
+    };
+    // One crystal a day, 7 a week, times the difficulty's factor and rounded. An easy game
+    // takes nothing here: the exe cuts the quarter of a crystal off towards zero (`d8e65`).
+    assert_eq!([0, 1, 2, 3, 4].map(week), [7, 7, 9, 11, 14]);
+}

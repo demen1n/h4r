@@ -131,7 +131,7 @@ fn map_army(id: u32, owner: u8, stacks: &[Slot]) -> MapArmy {
         at: Pos { level: 0, row: 0, col: 0 },
         army,
         movement_left: [0.; SLOTS],
-        growth_remainder: [0; SLOTS],
+        growth_remainder: [0; SLOTS], garrison_of: None,
     }
 }
 

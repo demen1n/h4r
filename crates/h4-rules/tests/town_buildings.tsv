@@ -1,0 +1,160 @@
+life	0	village hall	-
+life	1	town hall	0
+life	2	city hall	1
+life	3	fort	0
+life	4	citadel	3
+life	5	castle	4
+life	6	shipyard	3
+life	7	caravan	3
+life	9	tavern	0
+life	10	blacksmith	0
+life	12	squire guild	3
+life	13	archery range	3
+life	14	guardhouse	(3&9&(12|13)&!15)
+life	15	ballista works	(3&13&!14)
+life	16	barracks	(3&10&(14|15)&!17)
+life	17	monastary	(3&29&(14|15)&!16)
+life	18	knight chapter	(3&28&10&(17|16)&!19)
+life	19	altar of light	(3&27&(17|16)&!18)
+life	20	mage guild 1	0
+life	21	mage guild 2	20
+life	22	mage guild 3	21
+life	23	mage guild 4	22
+life	24	mage guild 5	23
+life	25	nature library	20
+life	26	order library	20
+life	27	seminary	29
+life	28	stables	0
+life	29	abbey	3
+order	0	village hall	-
+order	1	town hall	0
+order	2	city hall	1
+order	3	fort	0
+order	4	citadel	3
+order	5	castle	4
+order	6	shipyard	3
+order	7	caravan	3
+order	9	tavern	0
+order	10	blacksmith	0
+order	12	dwarven mines	3
+order	13	halfling burrow	3
+order	14	golem factory	(3&20&(12|13)&!15)
+order	15	mage tower	(3&20&(12|13)&!14)
+order	16	golden pavilion	(3&31&(15|14)&!17)
+order	17	altar of wishes	(3&25&(15|14)&!16)
+order	18	dragon factory	(3&10&30&(17|16)&!19)
+order	19	cloud castle	(5&(17|16)&!18)
+order	20	mage guild 1	0
+order	21	mage guild 2	20
+order	22	mage guild 3	21
+order	23	mage guild 4	22
+order	24	mage guild 5	23
+order	25	life library	20
+order	26	death library	20
+order	30	university	3
+order	31	treasury	(1&3)
+death	0	village hall	-
+death	1	town hall	0
+death	2	city hall	1
+death	3	fort	0
+death	4	citadel	3
+death	5	castle	4
+death	6	shipyard	3
+death	7	caravan	3
+death	9	tavern	0
+death	10	blacksmith	0
+death	12	cemetery	3
+death	13	torture chamber	3
+death	14	barrow mound	(3&32&(12|13)&!15)
+death	15	kennels	(3&13&!14)
+death	16	mansion	(3&9&(14|15)&!17)
+death	17	spawn pit	(3&20&(14|15)&!16)
+death	18	dragon graveyard	(3&33&(16|17)&!19)
+death	19	temple of the damned	(3&26&(16|17)&!18)
+death	20	mage guild 1	0
+death	21	mage guild 2	20
+death	22	mage guild 3	21
+death	23	mage guild 4	22
+death	24	mage guild 5	23
+death	25	order library	20
+death	26	chaos library	20
+death	32	skeleton transformer	12
+death	33	necromancy amplifier	(3&20)
+chaos	0	village hall	-
+chaos	1	town hall	0
+chaos	2	city hall	1
+chaos	3	fort	0
+chaos	4	citadel	3
+chaos	5	castle	4
+chaos	6	shipyard	3
+chaos	7	caravan	3
+chaos	9	tavern	0
+chaos	10	blacksmith	0
+chaos	12	bandit gen	3
+chaos	13	orc camp	3
+chaos	14	statuary garden	(3&20&(12|13)&!15)
+chaos	15	labyrinth	(3&35&(12|13)&!14)
+chaos	16	nightmare	(3&7&(14|15)&!17)
+chaos	17	lava tube	(3&10&(14|15)&!16)
+chaos	18	hydra pond	(3&26&(16|17)&!19)
+chaos	19	dragon cave	(3&25&(16|17)&!18)
+chaos	20	mage guild 1	0
+chaos	21	mage guild 2	20
+chaos	22	mage guild 3	21
+chaos	23	mage guild 4	22
+chaos	24	mage guild 5	23
+chaos	25	death library	20
+chaos	26	nature library	20
+chaos	34	academy	3
+chaos	35	training grounds	3
+chaos	36	mana vortex	21
+nature	0	village hall	-
+nature	1	town hall	0
+nature	2	city hall	1
+nature	3	fort	0
+nature	4	citadel	3
+nature	5	castle	4
+nature	6	shipyard	3
+nature	7	caravan	3
+nature	9	tavern	0
+nature	10	blacksmith	0
+nature	12	wolf den	3
+nature	13	fae trees	3
+nature	14	tiger den	(3&39&(12|13)&!15)
+nature	15	homestead	(3&10&(12|13)&!14)
+nature	16	griffin cliffs	(3&4&(14|15)&!17)
+nature	17	unicorn glade	(3&38&(14|15)&!16)
+nature	18	funeral pyre	(3&37&(17|16)&!19)
+nature	19	magic forest	(3&25&(17|16)&!18)
+nature	20	mage guild 1	0
+nature	21	mage guild 2	20
+nature	22	mage guild 3	21
+nature	23	mage guild 4	22
+nature	24	mage guild 5	23
+nature	25	chaos library	20
+nature	26	life library	20
+nature	37	creature portal	(20&(17|16))
+nature	38	rainbow	0
+nature	39	grove	0
+might	0	village hall	-
+might	1	town hall	0
+might	2	city hall	1
+might	3	fort	0
+might	4	citadel	3
+might	5	castle	4
+might	6	shipyard	3
+might	7	caravan	3
+might	9	tavern	0
+might	10	blacksmith	0
+might	12	berserker	3
+might	13	centaur stables	3
+might	14	nomad camp	(3&7&(12|13)&!15)
+might	15	harpy nest	(3&4&(12|13)&!14)
+might	16	ogre fort	(3&9&(14|15)&!17)
+might	17	cyclops cave	(3&35&(14|15)&!16)
+might	18	cliff nest	(5&(16|17)&!19)
+might	19	behemoth crag	(3&42&10&(16|17)&!18)
+might	35	training grounds	0
+might	40	breeding pit	(16|17)
+might	41	magic dampener	3
+might	42	arena	3

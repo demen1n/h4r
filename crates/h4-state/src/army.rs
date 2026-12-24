@@ -4,6 +4,7 @@
 //! members, fighting in battle like a creature. An army without heroes can walk the map
 //! too (wandering monsters, or troops sent off on their own).
 
+use crate::map::ObjectId;
 use crate::{Color, Pos};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -16,7 +17,7 @@ pub const SLOTS: usize = 7;
 pub struct ArmyId(pub u32);
 
 /// A number of creatures of one kind.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Stack {
     /// Creature id: index into the game's creature enum (`h4_rules::creatures::KEYWORDS`).
     pub creature: usize,
@@ -47,6 +48,10 @@ pub struct Hero {
     /// Permanent bonuses in table units (1 attack = one point of the creature table):
     /// what the map gave the hero, later also visited places.
     pub bonuses: HeroBonuses,
+    /// Artifacts found on the way (`h4_rules::artifacts::KEYWORDS`). Carried only: putting
+    /// them on and what they do isn't there yet.
+    #[serde(default)]
+    pub backpack: Vec<usize>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -73,11 +78,12 @@ impl Hero {
             dead: false,
             skills: BTreeMap::new(),
             bonuses: HeroBonuses::default(),
+            backpack: Vec::new(),
         }
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Slot {
     Creatures(Stack),
     Hero(Hero),
@@ -85,7 +91,7 @@ pub enum Slot {
 
 /// Seven places, some of them empty. The position matters: it is the order in the army
 /// window and the start position in battle.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Army {
     pub slots: [Option<Slot>; SLOTS],
 }
@@ -121,7 +127,7 @@ impl Army {
 }
 
 /// An army standing on the map.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MapArmy {
     pub id: ArmyId,
     /// The player it belongs to; `None` for neutral monsters.
@@ -136,6 +142,10 @@ pub struct MapArmy {
     /// Daily growth of a neutral stack not yet worth a whole creature, in 1/256 of one
     /// (the game's `+0xa4` of the stack), per slot.
     pub growth_remainder: [i32; SLOTS],
+    /// The town, mine or dwelling this army guards from inside. It stands on no tile then:
+    /// `at` is where the object is, and it is met by entering the object.
+    #[serde(default)]
+    pub garrison_of: Option<ObjectId>,
 }
 
 #[cfg(test)]

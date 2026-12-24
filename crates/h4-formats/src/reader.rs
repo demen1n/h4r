@@ -30,6 +30,19 @@ pub(crate) fn bad<T>(msg: impl Into<String>) -> Result<T> {
     Err(Error::Format(msg.into()))
 }
 
+/// Unpack a gzip stream. Data that unpacks to more than `limit` bytes is an error: a few
+/// kilobytes can unpack into gigabytes, and the file may come from anywhere.
+pub(crate) fn gunzip(packed: &[u8], limit: usize) -> Result<Vec<u8>> {
+    use std::io::Read;
+    let mut out = Vec::new();
+    // one byte over the limit is enough to see that there is more
+    flate2::read::GzDecoder::new(packed).take(limit as u64 + 1).read_to_end(&mut out)?;
+    if out.len() > limit {
+        return bad(format!("unpacks to more than the {limit} bytes expected"));
+    }
+    Ok(out)
+}
+
 /// Little-endian cursor over a byte slice.
 pub(crate) struct Reader<'a> {
     data: &'a [u8],

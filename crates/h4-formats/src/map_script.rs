@@ -312,7 +312,8 @@ pub struct Event {
     pub repeat: u16,
     /// Bit mask of the players (colors) the event applies to, where stored.
     pub players: u8,
-    /// Two flag bits stored next to `players` (meaning not checked).
+    /// Two flag bits stored next to `players`: 1 for people, 2 for the computer. Told by the
+    /// names of the events on the installed maps, not by the exe's code.
     pub flags: u8,
     /// Continuous owned events: run only during the owner's turn.
     pub owners_turn_only: bool,

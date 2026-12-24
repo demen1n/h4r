@@ -9,22 +9,29 @@
 //! map, one turn a frame.
 //!
 //! What a player can do: pick one of their armies, walk it, attack by walking onto an
-//! enemy, end the turn. Players who aren't human have no AI yet and pass their turn at
-//! once.
+//! enemy, enter mines, towns and chests, build and hire, end the turn. Visiting works like
+//! attacking: it happens when the figure has arrived. Players who aren't human have no AI
+//! yet and pass their turn at once.
 
 use std::collections::BTreeMap;
 
 use h4_battle_view::files::BattleData;
 use h4_formats::archive::Resources;
 use h4_rules::battle::{Aftermath, Side};
-use h4_rules::creatures::{CreatureStats, KEYWORDS};
-use h4_rules::heroes::BASE_CLASSES;
+use h4_rules::armies::{self, Place};
+use h4_rules::artifacts;
+use h4_rules::creatures::KEYWORDS;
 use h4_rules::map_battle::MapBattle;
 use h4_rules::movement::{self, MoveEvent, Obstacle};
+use h4_rules::objects::{self, VisitEvent};
 use h4_rules::random::GlobalRandom;
-use h4_rules::turns;
-use h4_state::army::{Army, ArmyId, Slot, Stack};
-use h4_state::GameState;
+use h4_rules::standing::{self, StandingEvent};
+use h4_rules::tables::Tables;
+use h4_rules::turns::{self, TurnEvent};
+use h4_rules::towns;
+use h4_state::army::{ArmyId, Slot, Stack};
+use h4_state::map::{Content, ObjectId};
+use h4_state::{GameState, Standing};
 use h4_ui::Ui;
 
 use crate::actor_view::Actors;
@@ -32,6 +39,7 @@ use crate::armies::ArmyLooks;
 use crate::battle_screen::{BattleOrder, BattleScreen};
 use crate::fonts::Fonts;
 use crate::mover::Mover;
+use crate::windows::{color_name, describe, gem_effect, standing_line, Window, WindowOrder};
 use crate::world::Pos;
 
 /// A tile of the shown level in the state's terms. The view only knows column and row.
@@ -49,6 +57,10 @@ pub fn view_pos(p: h4_state::Pos) -> Pos {
 pub enum Hover {
     Walk,
     Attack,
+    /// A building or a chest that can be entered.
+    Enter,
+    /// Another army of the player: select it, or exchange troops if it stands beside.
+    OwnArmy,
     Blocked,
 }
 
@@ -57,8 +69,13 @@ struct Fight {
     battle: MapBattle,
     attacker: ArmyId,
     enemy: String,
+    /// The town or mine the enemy guards: the winner goes on into it.
+    guarded: Option<ObjectId>,
     /// `None`: the computer plays both sides and only the result is told.
     screen: Option<BattleScreen>,
+    /// The battle has a person in it but its screen could not be opened: it waits until they
+    /// let the computer play or try again. Losing an army unseen would be a nasty surprise.
+    waits_for_consent: bool,
 }
 
 /// How battles are played.
@@ -74,10 +91,10 @@ pub struct BattleSettings {
 
 pub struct Play {
     pub state: GameState,
-    creatures: Vec<CreatureStats>,
+    pub tables: Tables,
     /// The game's global generator: it has decided the random objects and now seeds every
     /// battle, as in the game.
-    rng: GlobalRandom,
+    pub rng: GlobalRandom,
     /// The level on screen; armies on the other one have no figure.
     level: u8,
     /// One figure per army on the shown level. A `BTreeMap` so they are always visited in
@@ -87,6 +104,14 @@ pub struct Play {
     selected: Option<ArmyId>,
     /// A battle that waits for the attacker's figure to arrive: (attacker, defender).
     pending_attack: Option<(ArmyId, ArmyId)>,
+    /// The same for an object to be visited: (visitor, object).
+    pending_visit: Option<(ArmyId, ObjectId)>,
+    /// The window over the map. Armies wait while it is open.
+    pub window: Option<Window>,
+    /// Armies have appeared, gone or changed: their figures must be looked through.
+    figures_stale: bool,
+    /// The view should move to the selected army.
+    pub wants_focus: bool,
     /// The battle being fought. The armies on the map change only when it is over.
     battle: Option<Fight>,
     battle_data: BattleData,
@@ -96,26 +121,35 @@ pub struct Play {
 }
 
 impl Play {
-    /// Start playing `state` (just made by `new_game::from_map` or by hand), showing
-    /// `level`. Armies whose model can't be found stay in the game but aren't drawn.
+    /// Start playing `state`, showing `level`. `fresh`: it was just made by
+    /// `new_game::from_map` or by hand, not loaded. Armies whose model can't be found stay in the game but aren't drawn.
+    #[allow(clippy::too_many_arguments)] // everything a game is made of, once
     pub fn new(
+        fresh: bool,
         mut state: GameState,
-        creatures: Vec<CreatureStats>,
+        tables: Tables,
         rng: GlobalRandom,
         battle_data: BattleData,
         level: u8,
         actors: &Actors,
         looks: &ArmyLooks,
     ) -> Play {
-        turns::begin_game(&mut state, &creatures);
+        // a loaded game is under way
+        if fresh {
+            turns::begin_game(&mut state, &tables.creatures);
+        }
         let mut play = Play {
             state,
-            creatures,
+            tables,
             rng,
             level,
             figures: BTreeMap::new(),
             selected: None,
             pending_attack: None,
+            pending_visit: None,
+            window: None,
+            figures_stale: false,
+            wants_focus: true,
             battle: None,
             battle_data,
             battle_settings: BattleSettings::default(),
@@ -127,6 +161,19 @@ impl Play {
         }
         play.select_next();
         play
+    }
+
+    /// Go on with a loaded game in place of this one. Everything on screen starts anew.
+    pub fn load(&mut self, state: GameState, rng: GlobalRandom, level: u8, actors: &Actors, looks: &ArmyLooks) {
+        self.state = state;
+        self.rng = rng;
+        self.level = level;
+        (self.pending_attack, self.pending_visit, self.battle) = (None, None, None);
+        self.window = None;
+        self.rebuild_figures(actors, looks);
+        self.selected = None;
+        self.select_next();
+        self.message = format!("loaded: day {}, {} to move", self.state.day, color_name(self.color()));
     }
 
     /// Change only the view: never reset movement, turns or the random generator.
@@ -143,9 +190,20 @@ impl Play {
 
     fn rebuild_figures(&mut self, actors: &Actors, looks: &ArmyLooks) {
         self.figures.clear();
-        let shown = self.state.armies.iter().filter(|a| a.at.level == self.level);
+        let shown = self.state.armies.iter().filter(|a| a.at.level == self.level && a.garrison_of.is_none());
         for id in shown.map(|a| a.id).collect::<Vec<_>>() {
             self.rebuild_figure(id, actors, looks);
+        }
+    }
+
+    /// Give every army on the map its figure again, after armies came, went or changed.
+    fn refresh_figures(&mut self, actors: &Actors, looks: &ArmyLooks) {
+        self.figures_stale = false;
+        let selected = self.selected;
+        self.rebuild_figures(actors, looks);
+        if !selected.is_some_and(|id| self.figures.contains_key(&id)) {
+            self.selected = None;
+            self.select_next();
         }
     }
 
@@ -168,7 +226,7 @@ impl Play {
 
     /// Something is still being shown (a walk, a battle): new orders wait.
     pub fn busy(&self) -> bool {
-        self.pending_attack.is_some() || self.battle.is_some() || self.figures.values().any(Mover::is_moving)
+        self.pending_attack.is_some() || self.pending_visit.is_some() || self.battle.is_some() || self.figures.values().any(Mover::is_moving)
     }
 
     pub fn figures(&self) -> impl Iterator<Item = &Mover> {
@@ -194,21 +252,31 @@ impl Play {
             None => own.first(),
         };
         self.selected = next.copied();
+        self.wants_focus = true;
     }
 
     /// The selected army walks towards `target` as far as its movement goes today, or up
     /// to an enemy standing there and attacks it.
     pub fn walk_to(&mut self, target: Pos) {
-        if self.busy() {
+        if self.busy() || self.window.is_some() || self.is_over() {
+            return;
+        }
+        let to = state_pos(self.level, target);
+        // one's own army there: pick it, or exchange troops with it if it is near
+        if let Some(there) = self.state.army_at(to).filter(|a| a.owner == Some(self.color())).map(|a| a.id) {
+            let near = |a: &h4_state::army::MapArmy| (a.at.row - to.row).abs().max((a.at.col - to.col).abs()) == 1;
+            match self.selected.and_then(|id| self.state.army(id)).filter(|a| near(a)) {
+                Some(here) => self.window = Some(Window::Troops { object: None, other: Some(there), army: Some(here.id) }),
+                None => self.selected = Some(there),
+            }
             return;
         }
         let Some(id) = self.selected else { return };
-        let to = state_pos(self.level, target);
-        let Some(path) = movement::find_path(&self.state, id, to, &self.creatures) else {
+        let Some(path) = movement::find_path(&self.state, id, to, &self.tables.creatures) else {
             self.message = "no way there".into();
             return;
         };
-        let events = match movement::move_army(&mut self.state, id, &path, &self.creatures) {
+        let events = match movement::move_army(&mut self.state, id, &path, &self.tables.creatures) {
             Ok(events) => events,
             // the path was just found for this army, so this would be a bug in the rules
             Err(e) => {
@@ -223,6 +291,7 @@ impl Play {
                 MoveEvent::OutOfMovement { .. } => self.message = "no movement left today".into(),
                 MoveEvent::Blocked { .. } => self.message = "the way is blocked".into(),
                 MoveEvent::Attack { defender } => self.pending_attack = Some((id, defender)),
+                MoveEvent::Entered { object } => self.pending_visit = Some((id, object)),
             }
         }
         if let Some(figure) = self.figures.get_mut(&id) {
@@ -242,12 +311,236 @@ impl Play {
                 self.pending_attack = None;
                 self.start_battle(res, attacker, defender);
             }
+        } else if let Some((visitor, object)) = self.pending_visit {
+            if !self.figures.get(&visitor).is_some_and(Mover::is_moving) {
+                self.pending_visit = None;
+                self.visit(visitor, object);
+            }
         }
+        if self.figures_stale && !self.busy() {
+            self.refresh_figures(actors, looks);
+        }
+        // a player who lost everything in their own turn has nothing more to do
+        let out = self.state.players.get(self.state.current_player).is_some_and(|p| !p.alive);
+        if out && !self.busy() && !self.is_over() {
+            self.end_turn();
+        }
+    }
+
+    /// The color of whose turn it is.
+    fn color(&self) -> h4_state::Color {
+        self.state.players.get(self.state.current_player).map_or(0, |p| p.color)
+    }
+
+    pub fn is_over(&self) -> bool {
+        matches!(self.state.standing, Standing::Won { .. })
+    }
+
+    /// Enter an object that nobody guards (any more).
+    fn visit(&mut self, visitor: ArmyId, object: ObjectId) {
+        let events = objects::visit(&mut self.state, visitor, object, &mut self.rng);
+        self.tell_visit(visitor, events);
+        self.check_standing();
+    }
+
+    /// Show what a visit did: a message, and a window if there is something to choose.
+    fn tell_visit(&mut self, army: ArmyId, events: Vec<VisitEvent>) {
+        let mut said = Vec::new();
+        for event in events {
+            match event {
+                VisitEvent::Received { material, amount } => said.push(format!("+{amount} {}", MATERIALS[material])),
+                VisitEvent::Found { artifact, .. } => {
+                    said.push(format!("found: {}", artifacts::KEYWORDS.get(artifact).unwrap_or(&"?")));
+                }
+                VisitEvent::GemChoice { object, gem } => self.window = Some(Window::Gem { army, object, gem }),
+                VisitEvent::Improved { gem, .. } => said.push(format!("a gem gives a hero {}", gem_effect(gem))),
+                VisitEvent::Learned { heroes } => {
+                    for h in heroes {
+                        let level = if h.levels_gained > 0 { format!(", level {}", h.level) } else { String::new() };
+                        said.push(format!("+{} experience{level}", h.experience));
+                    }
+                }
+                VisitEvent::Captured { object, .. } => {
+                    let name = self.state.object(object).map_or(String::new(), object_name);
+                    said.push(format!("{} owns {name} now", color_name(self.color())));
+                }
+                VisitEvent::ChestChoice { object, gold, experience } => {
+                    said.push("a treasure chest".into());
+                    self.window = Some(Window::Chest { army, object, gold, experience });
+                }
+                VisitEvent::Opened { object } => {
+                    self.window = Some(Window::Troops { object: Some(object), other: None, army: Some(army) });
+                }
+                VisitEvent::NeedsHero => said.push("only a hero can do that".into()),
+                VisitEvent::Nothing => said.push("nothing to do here".into()),
+            }
+        }
+        if !said.is_empty() {
+            self.message = said.join(", ");
+        }
+    }
+
+    /// Whether somebody is out or has won now.
+    fn check_standing(&mut self) {
+        for event in standing::update(&mut self.state) {
+            self.tell_standing(event);
+        }
+    }
+
+    fn tell_standing(&mut self, event: StandingEvent) {
+        let said = match event {
+            StandingEvent::Eliminated { color } => format!("{} is defeated", color_name(color)),
+            StandingEvent::Interrupted { .. } => "both sides have towns again".into(),
+            StandingEvent::AloneWithTowns { .. } => standing_line(&self.state),
+            StandingEvent::Won { team } => {
+                self.window = Some(Window::End { team });
+                standing_line(&self.state)
+            }
+        };
+        self.message = if self.message.is_empty() { said } else { format!("{}; {said}", self.message) };
+    }
+
+    /// Open the window of the player's next town.
+    pub fn open_town(&mut self) {
+        if self.busy() || self.is_over() {
+            return;
+        }
+        let color = Some(self.color());
+        let towns: Vec<ObjectId> =
+            self.state.objects.iter().filter(|o| o.owner == color && matches!(o.content, Content::Town(_))).map(|o| o.id).collect();
+        let shown = match self.window {
+            Some(Window::Buildings { town }) => Some(town),
+            Some(Window::Troops { object, .. }) => object,
+            _ => None,
+        };
+        let next = shown.and_then(|t| towns.iter().position(|&id| id == t)).map_or(0, |i| (i + 1) % towns.len());
+        match towns.get(next) {
+            Some(&town) => self.window = Some(Window::Buildings { town }),
+            None => self.message = "no towns".into(),
+        }
+    }
+
+    /// The troops of an object, and the player's army at its door, if any.
+    fn troops_of(&self, object: ObjectId) -> Window {
+        let color = Some(self.color());
+        let doors = self.state.object(object).map(|o| &o.doors[..]).unwrap_or_default();
+        let at_door = |a: &&h4_state::army::MapArmy| {
+            a.owner == color && a.garrison_of.is_none() && doors.iter().any(|d| d.outside == a.at)
+        };
+        // the selected army first, if it is there
+        let selected = self.selected.and_then(|id| self.state.army(id)).filter(at_door);
+        let army = selected.or_else(|| self.state.armies.iter().find(at_door)).map(|a| a.id);
+        Window::Troops { object: Some(object), other: None, army }
+    }
+
+    /// Do what was clicked in the open window, or what a script says.
+    pub fn window_order(&mut self, order: WindowOrder) {
+        let Some(window) = self.window else {
+            log::warn!("order {order:?} skipped: no window is open");
+            return;
+        };
+        let result = match (window, order) {
+            (_, WindowOrder::Close) => {
+                // the chest stays for another visit
+                self.window = None;
+                Ok(())
+            }
+            (Window::Buildings { town }, WindowOrder::OtherPage) => {
+                self.window = Some(self.troops_of(town));
+                Ok(())
+            }
+            (Window::Troops { object: Some(town), .. }, WindowOrder::OtherPage) => {
+                if self.state.object(town).is_some_and(|o| matches!(o.content, Content::Town(_))) {
+                    self.window = Some(Window::Buildings { town });
+                }
+                Ok(())
+            }
+            (Window::Buildings { town }, WindowOrder::Build(b)) => {
+                towns::build(&mut self.state, town, b, &self.tables).map_err(|e| e.to_string())
+            }
+            (Window::Troops { object: Some(object), army, .. }, WindowOrder::Hire { dwelling, count }) => {
+                self.hire(object, army, dwelling, count)
+            }
+            (Window::Troops { object, other, army: Some(army) }, WindowOrder::Give { slot, half }) => {
+                let to = other.map(Place::Army).or(object.map(Place::Garrison));
+                to.map_or(Ok(()), |to| self.transfer(army, slot, half, to))
+            }
+            (Window::Troops { object, other, army }, WindowOrder::Take { slot, half }) => {
+                let from = other.or(object.and_then(|o| self.state.garrison(o)).map(|g| g.id));
+                match (from, army) {
+                    (Some(from), Some(army)) => self.transfer(from, slot, half, Place::Army(army)),
+                    _ => Err("no army at the door".into()),
+                }
+            }
+            (Window::Troops { object: Some(object), .. }, WindowOrder::MarchOut) => {
+                let out = armies::march_out(&mut self.state, object).map_err(|e| e.to_string());
+                out.map(|id| {
+                    self.figures_stale = true;
+                    self.selected = Some(id);
+                    self.window = None;
+                })
+            }
+            (Window::Gem { army, object, .. }, WindowOrder::Choose(slot)) => {
+                self.window = None;
+                let events = objects::use_gem(&mut self.state, army, object, slot);
+                self.tell_visit(army, events);
+                Ok(())
+            }
+            (Window::Chest { army, object, .. }, WindowOrder::TakeGold | WindowOrder::Learn) => {
+                self.window = None;
+                let events = objects::open_chest(&mut self.state, army, object, order == WindowOrder::Learn);
+                self.tell_visit(army, events);
+                Ok(())
+            }
+            _ => Err(format!("{order:?} is not for this window")),
+        };
+        if let Err(e) = result {
+            self.message = e;
+        }
+    }
+
+    fn hire(&mut self, object: ObjectId, army: Option<ArmyId>, dwelling: usize, count: Option<i32>) -> Result<(), String> {
+        let content = self.state.object(object).map(|o| o.content.clone());
+        let (creature, available) = match &content {
+            Some(Content::Town(town)) => (towns::resident(town.town_type, dwelling), towns::available(town, dwelling)),
+            Some(other) => objects::dwelling_stock(other).map_or((None, 0), |(creature, n)| (Some(creature), n)),
+            None => (None, 0),
+        };
+        let creature = creature.ok_or("nobody lives there")?;
+        let cost = self.tables.creature_cost(creature);
+        let funds = self.state.player(self.color()).map_or([0; 7], |p| p.resources);
+        let count = count.unwrap_or(towns::affordable(&funds, &cost, available));
+        let hired = match (content, army) {
+            (Some(Content::Town(_)), _) => towns::hire(&mut self.state, object, dwelling, count, &self.tables),
+            (_, Some(army)) => objects::hire_from_dwelling(&mut self.state, army, object, count, &self.tables),
+            (_, None) => return Err("no army at the door".into()),
+        };
+        hired.map_err(|e| e.to_string())?;
+        self.message = format!("hired {count} {}", KEYWORDS.get(creature).unwrap_or(&"?"));
+        Ok(())
+    }
+
+    fn transfer(&mut self, from: ArmyId, slot: usize, half: bool, to: Place) -> Result<(), String> {
+        let member = self.state.army(from).and_then(|a| a.army.slots.get(slot)).and_then(Option::as_ref);
+        let count = match member {
+            Some(Slot::Creatures(s)) if half => Some((s.count / 2).max(1)),
+            _ => None,
+        };
+        armies::transfer(&mut self.state, from, slot, count, to).map_err(|e| e.to_string())?;
+        self.figures_stale = true;
+        // an army that gave away its last member is gone
+        if let Some(Window::Troops { other, army, .. }) = &mut self.window {
+            for id in [other, army] {
+                *id = id.filter(|&id| self.state.army(id).is_some());
+            }
+        }
+        Ok(())
     }
 
     fn start_battle(&mut self, res: &Resources, attacker: ArmyId, defender: ArmyId) {
         let enemy = self.state.army(defender).map(|a| describe(&a.army)).unwrap_or_default();
-        let (state, creatures, rng) = (&self.state, &self.creatures, &mut self.rng);
+        let guarded = self.state.army(defender).and_then(|a| a.garrison_of);
+        let (state, creatures, rng) = (&self.state, &self.tables.creatures, &mut self.rng);
         let battle = self
             .battle_data
             .with_files(res, |files| MapBattle::begin(state, attacker, defender, creatures, files, rng));
@@ -258,22 +551,46 @@ impl Play {
                 return;
             }
         };
-        let mut by_hand = Vec::new();
-        for (side, army) in [(Side::Attacker, attacker), (Side::Defender, defender)] {
-            if self.is_human_army(army) {
-                by_hand.push(side);
+        self.message = format!("fighting {enemy}...");
+        self.battle = Some(Fight { battle, attacker, enemy, guarded, screen: None, waits_for_consent: false });
+        self.open_battle_screen(res);
+    }
+
+    /// Show the battle if a person plays in it.
+    fn open_battle_screen(&mut self, res: &Resources) {
+        let Some(fight) = &self.battle else { return };
+        let sides = [(Side::Attacker, fight.battle.attacker), (Side::Defender, fight.battle.defender)];
+        let by_hand: Vec<Side> = sides.into_iter().filter(|&(_, id)| self.is_human_army(id)).map(|(side, _)| side).collect();
+        if self.battle_settings.auto || by_hand.is_empty() {
+            return;
+        }
+        let screen = BattleScreen::new(res, &self.battle_data, &fight.battle, by_hand, self.battle_settings);
+        let Some(fight) = &mut self.battle else { return };
+        fight.waits_for_consent = false;
+        match screen {
+            Ok(screen) => fight.screen = Some(screen),
+            Err(e) => {
+                log::error!("cannot show the battle: {e}");
+                // a script has nobody to ask
+                fight.waits_for_consent = !self.battle_settings.unattended;
+                self.message = format!("cannot show the battle: {e}. Y: let the computer play it, R: try again");
             }
         }
-        let screen = if self.battle_settings.auto || by_hand.is_empty() {
-            None
-        } else {
-            BattleScreen::new(res, &self.battle_data, &battle, by_hand, self.battle_settings)
-                // a battle without pictures is still better than none
-                .map_err(|e| log::error!("cannot show the battle: {e}"))
-                .ok()
-        };
-        self.message = format!("fighting {enemy}...");
-        self.battle = Some(Fight { battle, attacker, enemy, screen });
+    }
+
+    /// The battle can't be shown, and the player lets the computer play it.
+    pub fn accept_auto_battle(&mut self) {
+        if let Some(fight) = self.battle.as_mut().filter(|f| f.waits_for_consent) {
+            fight.waits_for_consent = false;
+            self.message = format!("fighting {}...", fight.enemy);
+        }
+    }
+
+    /// The battle couldn't be shown; perhaps it can now.
+    pub fn retry_battle_screen(&mut self, res: &Resources) {
+        if self.battle.as_ref().is_some_and(|f| f.waits_for_consent) {
+            self.open_battle_screen(res);
+        }
     }
 
     /// Whether a person plays the army's owner. Neutral armies belong to nobody.
@@ -323,13 +640,16 @@ impl Play {
     /// After the battle the result is written to the map.
     fn update_battle(&mut self, res: &Resources, actors: &Actors, looks: &ArmyLooks, dt: f32) {
         let Some(fight) = &mut self.battle else { return };
+        if fight.waits_for_consent {
+            return;
+        }
         let done = match &mut fight.screen {
             Some(screen) => screen.update(res, &mut fight.battle, dt),
             None => fight.battle.play_turn().map(|_| fight.battle.is_over()),
         };
         let aftermath = match done {
             Ok(false) => return,
-            Ok(true) => fight.battle.finish(&mut self.state, &self.creatures),
+            Ok(true) => fight.battle.finish(&mut self.state, &self.tables.creatures),
             Err(e) => Err(e),
         };
         let rounds = fight.battle.battle.turns().round;
@@ -347,7 +667,9 @@ impl Play {
         }
         // the winner's leader may have died
         if let Some(id) = after.winner {
-            self.rebuild_figure(id, actors, looks);
+            if self.state.army(id).is_some_and(|a| a.garrison_of.is_none() && a.at.level == self.level) {
+                self.rebuild_figure(id, actors, looks);
+            }
         }
         let enemy = &fight.enemy;
         let [lost, killed] = after.losses.map(|side| side.iter().sum::<i32>());
@@ -361,25 +683,44 @@ impl Play {
             self.selected = None;
             self.select_next();
         }
+        self.check_standing();
+        if let Some(object) = fight.guarded.filter(|_| after.winner == Some(fight.attacker)) {
+            self.pending_visit = Some((fight.attacker, object));
+        }
     }
 
     /// The current player ends the turn. The next human player moves next; the others pass
     /// at once, as there is no AI yet.
     pub fn end_turn(&mut self) {
-        if self.busy() {
+        if self.busy() || self.is_over() {
             return;
         }
+        self.window = None;
+        self.message.clear();
         // at most one round: if nobody is human, we stop somewhere instead of looping
         for _ in 0..=self.state.players.len() {
-            turns::end_turn(&mut self.state, &self.creatures);
-            if self.is_human_turn() {
+            for event in turns::end_turn(&mut self.state, &self.tables, &mut self.rng) {
+                match event {
+                    TurnEvent::Standing(event) => self.tell_standing(event),
+                    TurnEvent::Revived { army, .. } => {
+                        let owner = self.state.army(army).and_then(|a| a.owner);
+                        self.message = format!("a dead hero of {} is alive again", owner.map_or("nobody", color_name));
+                    }
+                    _ => {}
+                }
+            }
+            if self.is_human_turn() || self.is_over() {
                 break;
             }
         }
         self.selected = None;
         self.select_next();
-        let color = self.state.players.get(self.state.current_player).map_or(0, |p| p.color);
-        self.message = format!("day {}, player {color} to move", self.state.day);
+        if !self.is_over() {
+            let turn = format!("day {}, {} to move", self.state.day, color_name(self.color()));
+            self.message = if self.message.is_empty() { turn } else { format!("{turn}; {}", self.message) };
+        }
+        // neutral stacks have grown, armies of towns changed
+        self.figures_stale = true;
     }
 
     /// What a click on `p` would do.
@@ -388,6 +729,15 @@ impl Play {
         let Some(army) = self.selected.and_then(|id| self.state.army(id)) else {
             return Hover::Blocked;
         };
+        if self.state.army_at(at).is_some_and(|a| a.owner == army.owner) {
+            return Hover::OwnArmy;
+        }
+        if self.state.army_at(at).is_none() {
+            if let Some(object) = movement::enterable_at(&self.state, at) {
+                let guarded = movement::hostile_garrison(&self.state, object.id, army.owner).is_some();
+                return if guarded { Hover::Attack } else { Hover::Enter };
+            }
+        }
         match movement::obstacle(&self.state, army, at) {
             Obstacle::None => Hover::Walk,
             Obstacle::Enemy(_) => Hover::Attack,
@@ -395,24 +745,62 @@ impl Play {
         }
     }
 
-    /// Who stands on `p`, for the status line.
-    pub fn army_at(&self, p: Pos) -> Option<String> {
-        let a = self.state.army_at(state_pos(self.level, p))?;
-        let owner = a.owner.map_or("neutral".to_string(), |c| format!("player {c}"));
-        Some(format!("{owner}: {}", describe(&a.army)))
+    /// Who or what is on `p`, for the status line.
+    pub fn what_is_at(&self, p: Pos) -> Option<String> {
+        let at = state_pos(self.level, p);
+        let owner = |color: Option<h4_state::Color>| color.map_or("neutral", color_name);
+        if let Some(a) = self.state.army_at(at) {
+            return Some(format!("{}: {}", owner(a.owner), describe(&a.army)));
+        }
+        let o = movement::enterable_at(&self.state, at)?;
+        let guards = match self.state.garrison(o.id) {
+            Some(g) => format!(", guarded by {}", describe(&g.army)),
+            None => String::new(),
+        };
+        Some(match o.content {
+            Content::Town(_) | Content::Mine { .. } | Content::Dwelling { .. } | Content::Weekly { .. } => {
+                format!("{} ({}{guards})", object_name(o), owner(o.owner))
+            }
+            _ => object_name(o),
+        })
     }
 
     /// The day, whose turn it is, and the selected army with its movement.
     pub fn status(&self) -> String {
         let s = &self.state;
-        let color = s.players.get(s.current_player).map_or(0, |p| p.color);
-        let mut line = format!("day {} (week {}, month {})   player {color}", s.day, s.week(), s.month());
+        let mut line = format!("day {} (week {}, month {})   {}", s.day, s.week(), s.month(), color_name(self.color()));
         if let Some(a) = self.selected.and_then(|id| s.army(id)) {
-            let left = movement::movement_left(a, &self.creatures);
-            let full = movement::max_movement(&a.army, &self.creatures);
+            let left = movement::movement_left(a, &self.tables.creatures);
+            let full = movement::max_movement(&a.army, &self.tables.creatures);
             line += &format!("   {}   move {left}/{full}", describe(&a.army));
         }
         line
+    }
+}
+
+/// Words for [`h4_state::Resources`], in their order.
+const MATERIALS: [&str; 7] = ["gold", "wood", "ore", "crystal", "sulfur", "mercury", "gems"];
+
+/// What an object is, in a word or two. The game's own names are in its table of
+/// adventure objects, which isn't read yet.
+fn object_name(o: &h4_state::map::MapObject) -> String {
+    match &o.content {
+        Content::Plain => o.type_name.replace('_', " "),
+        Content::Town(t) if t.name.is_empty() => "town".into(),
+        Content::Town(t) => format!("town {}", t.name),
+        Content::Mine { material } => format!("{} mine", MATERIALS[*material]),
+        Content::Weekly { source: Some(material), .. } => format!("weekly {}", MATERIALS[*material]),
+        Content::Weekly { source: None, .. } => "windmill".into(),
+        Content::Dwelling { creature, stock } => {
+            let there = stock / objects::STOCK_UNIT;
+            format!("dwelling: {} {there}", KEYWORDS.get(*creature).unwrap_or(&"?"))
+        }
+        Content::Pile { material, amount } => format!("{amount} {}", MATERIALS[*material]),
+        Content::Campfire { .. } => "campfire".into(),
+        Content::Chest { .. } => "treasure chest".into(),
+        Content::Wagon { .. } => "medicine wagon".into(),
+        Content::Gem(gem) => format!("gem, {}", gem_effect(*gem)),
+        Content::Artifact { artifact } => (*artifacts::KEYWORDS.get(*artifact).unwrap_or(&"artifact")).into(),
     }
 }
 
@@ -433,22 +821,4 @@ fn rewards(after: &Aftermath) -> String {
         text += &format!(", raised {}", stack(raised));
     }
     text
-}
-
-/// An army in words: "knight (level 1, exp 0), 20 crossbowman".
-fn describe(army: &Army) -> String {
-    let members: Vec<String> = army
-        .slots
-        .iter()
-        .flatten()
-        .map(|s| match s {
-            Slot::Hero(h) => {
-                let class = BASE_CLASSES.get(h.class).map_or("hero", |c| c.keyword);
-                let dead = if h.dead { ", dead" } else { "" };
-                format!("{class} (level {}, exp {}{dead})", h.level, h.experience)
-            }
-            Slot::Creatures(c) => format!("{} {}", c.count, KEYWORDS.get(c.creature).unwrap_or(&"?")),
-        })
-        .collect();
-    members.join(", ")
 }
