@@ -6,6 +6,7 @@
 //! adventure map uses all this is in [`crate::map_battle`].
 
 pub mod action;
+pub mod after_hit;
 pub mod area_strike;
 pub mod attack_angles;
 pub mod deployment;
@@ -31,6 +32,7 @@ pub mod start;
 pub mod state;
 pub mod terrain_costs;
 pub mod threats;
+pub mod unit_effects;
 pub mod wall_line;
 pub mod wounds;
 pub mod zone_of_control;

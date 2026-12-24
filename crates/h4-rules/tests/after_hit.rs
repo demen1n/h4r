@@ -1,0 +1,220 @@
+//! What a hit does besides damage, on battles of fixture creatures that borrow the
+//! abilities of real ones by their number. The spell table is a small one of our own.
+
+use h4_rules::battle::action::next_turn;
+use h4_rules::battle::after_hit::AfterHit;
+use h4_rules::battle::melee_command::{melee_attack, shoot, MeleeContext, MeleeReport, ShotContext, StackRules};
+use h4_rules::battle::state::{BattleState, CombatEvent, UnitId, UnitPosition};
+use h4_rules::battlefield::{BattlefieldGrid, CellSurface};
+use h4_rules::creatures::{CreatureStats, KEYWORDS};
+use h4_rules::effects::{effect, flag};
+use h4_rules::spells::{SpellRecord, SpellTable};
+use h4_state::army::{Army, ArmyId, MapArmy, Stack, SLOTS};
+use h4_state::Pos;
+
+fn creature(name: &str) -> usize {
+    KEYWORDS.iter().position(|k| *k == name).unwrap()
+}
+
+fn stats() -> Vec<CreatureStats> {
+    let fixture = CreatureStats {
+        keyword: "fixture".into(),
+        name: String::new(),
+        level: 1,
+        hit_points: 10,
+        damage_low: 2,
+        damage_high: 4,
+        attack: 10,
+        defense: 10,
+        speed: 6,
+        movement: 20,
+        shots: 8,
+        weekly_growth: 10,
+        alignment: 5,
+        experience: 7,
+    };
+    vec![fixture; KEYWORDS.len()]
+}
+
+fn spells() -> SpellTable {
+    const ALL: u32 = flag::ENEMIES | flag::AFFECTS_UNDEAD | flag::AFFECTS_MECHANICAL | flag::AFFECTS_ELEMENTALS;
+    let curse = SpellRecord { flags: ALL | flag::CURSE, school: Some(2), base: 0 };
+    let poison = SpellRecord { flags: flag::ENEMIES | flag::CURSE | flag::DAMAGE, school: Some(2), base: 10 };
+    let bless = SpellRecord { flags: ALL | flag::FRIENDS | flag::BLESSING, school: Some(0), base: 0 };
+    let curses = [
+        effect::CURSE, effect::WEAKNESS, effect::SLOW, effect::BLIND, effect::STUN, effect::BINDING,
+        effect::FIRE_SHIELD, effect::STONE_GAZE, effect::AGING,
+    ];
+    let mut list: Vec<_> = curses.into_iter().map(|id| (id, curse)).collect();
+    list.extend([(effect::POISON, poison), (effect::BLESS, bless), (effect::HASTE, bless)]);
+    SpellTable::from_records(&list)
+}
+
+fn battle(attacker: (&str, i32), defender: (&str, i32), seed: u32) -> (BattleState, UnitId, UnitId) {
+    let army = |id, (name, count)| MapArmy {
+        id: ArmyId(id),
+        owner: Some(0),
+        at: Pos { level: 0, row: 3, col: 4 },
+        army: Army::of(&[Stack { creature: creature(name), count }]),
+        movement_left: [0.; SLOTS],
+        growth_remainder: [0; SLOTS],
+    };
+    let field = BattlefieldGrid::standard(CellSurface::default());
+    let mut state = BattleState::from_armies(&army(10, attacker), &army(20, defender), &stats(), field, seed).unwrap();
+    state.set_spells(spells());
+    let ids: Vec<_> = state.units().iter().map(|u| u.id).collect();
+    state.deploy(ids[0], UnitPosition { at: (48, 48), size: 1 }).unwrap();
+    state.deploy(ids[1], UnitPosition { at: (49, 48), size: 1 }).unwrap();
+    (state, ids[0], ids[1])
+}
+
+fn strike(state: &mut BattleState, from: UnitId, to: UnitId) -> MeleeReport {
+    let context =
+        MeleeContext { attacker: StackRules::of_unit(state, from), target: StackRules::of_unit(state, to), moved: 0 };
+    let report = melee_attack(state, from, to, &context).unwrap();
+    // Whatever happened, the battle can be saved and loaded.
+    assert_eq!(BattleState::from_json(&state.to_json().unwrap()).unwrap(), *state);
+    report
+}
+
+fn has(state: &BattleState, unit: UnitId, id: u8) -> bool {
+    state.unit(unit).unwrap().has_effect(id)
+}
+
+#[test]
+fn a_poisoned_shot_hurts_every_round_for_a_quarter_of_its_damage() {
+    let (mut state, a, t) = battle(("venom spawn", 20), ("peasant", 200), 1);
+    let context = ShotContext { attacker: StackRules::of_unit(&state, a), penalty: 1, ..Default::default() };
+    let shot = shoot(&mut state, a, t, &context).unwrap().strike;
+    let poison = state.unit(t).unwrap().effect(effect::POISON).unwrap().strength;
+    assert_eq!(poison, shot.damage / 4);
+    assert_eq!(shot.after, [AfterHit::Effect { unit: t, effect: effect::POISON }]);
+
+    let mut left = state.unit(t).unwrap().total_hits().unwrap();
+    for _ in 0..4 {
+        let unit = next_turn(&mut state).unwrap().unwrap();
+        if unit == t {
+            let now = state.unit(t).unwrap().total_hits().unwrap();
+            assert_eq!(left - now, poison);
+            left = now;
+        }
+        state.finish_turn().unwrap();
+    }
+}
+
+#[test]
+fn poison_can_end_the_battle() {
+    let (mut state, _, t) = battle(("peasant", 1), ("peasant", 1), 1);
+    state.add_effect(t, effect::POISON, 100).unwrap();
+    while let Some(unit) = next_turn(&mut state).unwrap() {
+        assert_ne!(unit, t);
+        state.finish_turn().unwrap();
+    }
+    assert!(state.result().is_some());
+    assert!(state.unit(t).unwrap().body.effects.is_empty());
+}
+
+#[test]
+fn a_stunned_unit_loses_one_turn() {
+    let (mut state, a, t) = battle(("peasant", 5), ("peasant", 5), 1);
+    state.add_effect(t, effect::STUN, 0).unwrap();
+    let mut acted = Vec::new();
+    for _ in 0..3 {
+        acted.push(next_turn(&mut state).unwrap().unwrap());
+        state.finish_turn().unwrap();
+    }
+    assert!(acted.contains(&t), "the stun wears off");
+    assert_eq!(acted.iter().filter(|u| **u == a).count(), 2);
+    assert_eq!(state.events().iter().filter(|e| matches!(e, CombatEvent::TurnSkipped { .. })).count(), 1);
+}
+
+#[test]
+fn effects_against_each_other_cancel_and_change_the_numbers() {
+    let (mut state, a, _) = battle(("peasant", 5), ("peasant", 5), 1);
+    state.add_effect(a, effect::HASTE, 0).unwrap();
+    assert_eq!(state.unit(a).unwrap().effective_speed(), 9);
+    state.add_effect(a, effect::SLOW, 0).unwrap();
+    assert!(!has(&state, a, effect::HASTE));
+    assert_eq!(state.unit(a).unwrap().effective_speed(), 3);
+}
+
+#[test]
+fn a_mummys_curse_and_a_waspworts_weakness_stay_on_the_target() {
+    let (mut state, a, t) = battle(("mummy", 10), ("peasant", 100), 1);
+    strike(&mut state, a, t);
+    assert!(has(&state, t, effect::CURSE));
+    let (mut state, a, t) = battle(("waspwort", 10), ("peasant", 100), 1);
+    strike(&mut state, a, t);
+    assert!(has(&state, t, effect::WEAKNESS));
+    // The dead have no blood and no strength to lose.
+    let (mut state, a, t) = battle(("waspwort", 10), ("skeleton", 100), 1);
+    strike(&mut state, a, t);
+    assert!(!has(&state, t, effect::WEAKNESS));
+}
+
+#[test]
+fn a_magic_mirror_sends_the_curse_back_too() {
+    let (mut state, a, t) = battle(("mummy", 100), ("evil sorceress", 100), 1);
+    strike(&mut state, a, t);
+    assert!(has(&state, t, effect::CURSE) && has(&state, a, effect::CURSE));
+}
+
+#[test]
+fn a_fire_shield_burns_who_strikes() {
+    let (mut state, a, t) = battle(("peasant", 100), ("efreet", 100), 1);
+    let report = strike(&mut state, a, t);
+    let first = &report.strikes[0];
+    let burnt = report.strikes.iter().flat_map(|s| &s.after).find_map(|after| match after {
+        AfterHit::Damage { unit, effect: effect::FIRE_SHIELD, losses } if *unit == a => Some(losses.damage),
+        _ => None,
+    });
+    // A quarter, rounded up.
+    assert_eq!(burnt, Some((first.damage + 3) / 4));
+}
+
+#[test]
+fn a_vampire_brings_its_own_back() {
+    let (mut state, a, t) = battle(("vampire", 100), ("peasant", 500), 1);
+    state.kill(a, 90).unwrap();
+    let report = strike(&mut state, a, t);
+    let blood = (report.strikes[0].damage + 1) / 2;
+    let unit = state.unit(a).unwrap();
+    assert_eq!(unit.total_hits().unwrap(), 10 * 10 + blood);
+    // Nothing to drink from the undead.
+    let (mut state, a, t) = battle(("vampire", 100), ("zombie", 500), 1);
+    state.kill(a, 90).unwrap();
+    strike(&mut state, a, t);
+    assert_eq!(state.unit(a).unwrap().total_hits(), Some(100));
+}
+
+#[test]
+fn a_medusa_turns_creatures_to_stone() {
+    // Level 1 suffers two and a half times over: 250 of 100 per mille, a quarter of the dice.
+    let (mut state, a, t) = battle(("medusa", 40), ("peasant", 1000), 1);
+    let context = ShotContext { attacker: StackRules::of_unit(&state, a), penalty: 1, ..Default::default() };
+    let shot = shoot(&mut state, a, t, &context).unwrap().strike;
+    let stoned = shot.after.iter().find_map(|after| match after {
+        AfterHit::Killed { by_stone: true, losses, .. } => Some(losses.killed),
+        _ => None,
+    });
+    assert!((1..=40).contains(&stoned.unwrap()), "{shot:?}");
+}
+
+#[test]
+fn without_a_spell_table_a_hit_is_only_a_hit() {
+    let (mut state, a, t) = battle(("mummy", 10), ("efreet", 100), 1);
+    state.set_spells(SpellTable::default());
+    let report = strike(&mut state, a, t);
+    assert!(report.strikes.iter().all(|s| s.after.is_empty()));
+    assert!(state.unit(t).unwrap().body.effects.is_empty());
+}
+
+#[test]
+fn a_mantis_holds_its_prey_until_it_walks_away() {
+    let (mut state, a, t) = battle(("mantis", 200), ("peasant", 200), 1);
+    strike(&mut state, a, t);
+    assert!(has(&state, t, effect::BINDING));
+    assert_eq!(state.unit(a).unwrap().body.holds, Some(t));
+    state.kill(a, 200).unwrap();
+    assert!(!has(&state, t, effect::BINDING), "a dead mantis holds nobody");
+}

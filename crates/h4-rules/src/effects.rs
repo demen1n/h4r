@@ -8,33 +8,94 @@ use crate::damage::ability;
 /// Effect ids read from the exe keyword pairs at VA 0x994ac0.
 /// These are spell/effect ids, a different namespace from creature abilities.
 pub mod effect {
+    pub const ACID: u8 = 0x00;
     pub const AGING: u8 = 0x01;
     pub const ANTI_MAGIC: u8 = 0x03;
+    pub const BERSERK: u8 = 0x06;
     pub const BIND_FLYER: u8 = 0x07;
+    pub const BINDING: u8 = 0x09;
+    pub const BLESS: u8 = 0x0a;
     pub const BLIND: u8 = 0x0b;
+    pub const BLOODLUST: u8 = 0x0d;
+    pub const CANCELLATION: u8 = 0x0f;
     pub const COLD_RESISTANCE: u8 = 0x14;
+    pub const CONFUSION: u8 = 0x15;
+    pub const COWARDICE: u8 = 0x16;
+    pub const CURSE: u8 = 0x17;
+    pub const DESPAIR: u8 = 0x19;
+    pub const DISPEL: u8 = 0x1b;
+    pub const DIVINE_PROTECTION: u8 = 0x1f;
+    pub const DRAGON_STRENGTH: u8 = 0x21;
+    pub const EVIL_HOUR: u8 = 0x22;
+    pub const FIRE_AURA: u8 = 0x26;
     pub const FIRE_RESISTANCE: u8 = 0x28;
+    pub const FIRE_SHIELD: u8 = 0x2a;
+    pub const FIREBREATHING: u8 = 0x2c;
+    pub const FLIGHT: u8 = 0x2e;
+    pub const FORGETFULNESS: u8 = 0x2f;
+    pub const FORTUNE: u8 = 0x30;
+    pub const CHOKING_GAS: u8 = 0x32;
+    pub const GIANT_STRENGTH: u8 = 0x33;
     pub const HASTE: u8 = 0x37;
+    pub const HOLY_ARMOR: u8 = 0x3a;
+    pub const HOLY_RETRIBUTION: u8 = 0x3b;
+    pub const HYPNOTIZE: u8 = 0x3e;
+    pub const LIGHTNING: u8 = 0x45;
+    pub const LUCK: u8 = 0x46;
+    pub const MAGIC_MIRROR: u8 = 0x4a;
+    pub const MAGIC_RESISTANCE: u8 = 0x4b;
+    pub const MISFORTUNE: u8 = 0x66;
     pub const NATURE_HASTE: u8 = 0x68;
     pub const ORDER_SLOW: u8 = 0x69;
+    pub const BLUR: u8 = 0x6d;
+    pub const PLAGUE: u8 = 0x6e;
+    pub const POISON: u8 = 0x6f;
+    pub const POISON_ATTACK: u8 = 0x70;
+    pub const PRAYER: u8 = 0x72;
+    pub const PRECISION: u8 = 0x73;
+    pub const PROTECTION_FROM_NATURE: u8 = 0x78;
+    pub const PROTECTION_FROM_ORDER: u8 = 0x79;
+    pub const QUICKNESS: u8 = 0x7a;
+    pub const RAY_OF_SUFFERING: u8 = 0x80;
     pub const SANCTUARY: u8 = 0x89;
+    pub const SHORT_HYPNOTISM: u8 = 0x8a;
     pub const SLOW: u8 = 0x8d;
+    pub const SONG_OF_PEACE: u8 = 0x90;
+    pub const SORROW: u8 = 0x91;
+    pub const SPEED: u8 = 0x92;
+    pub const SPIRITUAL_FERVOR: u8 = 0x94;
+    pub const STONESKIN: u8 = 0x97;
     pub const STONE_GAZE: u8 = 0x98;
+    pub const STRENGTH: u8 = 0x99;
+    pub const STUN: u8 = 0x9a;
+    pub const SUMMON_STINKBUG: u8 = 0xae;
+    pub const TERROR: u8 = 0xb4;
+    pub const VAMPIRIC_TOUCH: u8 = 0xb6;
+    pub const WEAKNESS: u8 = 0xb9;
+    pub const FROZEN: u8 = 0xba;
 }
 
-/// Bits of an effect record's +0x3c word, named by their confirmed use here.
-/// Some bits participate in other filters too; these names are not a full flag enum.
+/// Bits of an effect record's +0x3c word, one for each yes/no column of `table.Spells`
+/// ([`crate::spells`]). Only those the rules here use.
 pub mod flag {
+    /// May be put on enemies / on friends.
+    pub const ENEMIES: u32 = 0x04;
+    pub const FRIENDS: u32 = 0x08;
+    pub const BLESSING: u32 = 0x0200;
+    pub const CURSE: u32 = 0x1000;
+    pub const SUMMONING: u32 = 0x0400_0000;
+    pub const CANNOT_BE_DISPELLED: u32 = 0x0040_0000;
     pub const AFFECTS_ELEMENTALS: u32 = 0x02;
     pub const AFFECTS_MECHANICAL: u32 = 0x10;
     pub const AFFECTS_UNDEAD: u32 = 0x20;
     pub const COLD: u32 = 0x0400;
-    /// Includes the full-resistance gate even without RESISTIBLE. Its wider meaning
-    /// is unresolved (it also participates in the caster-effect-0x90 filter).
-    pub const CHECK_FULL_RESISTANCE: u32 = 0x2000;
+    /// Damage spells. Full resistance stops them even without RESISTIBLE.
+    pub const DAMAGE: u32 = 0x2000;
+    pub const CHECK_FULL_RESISTANCE: u32 = DAMAGE;
+    /// Fear: berserkers know none.
     pub const BLOCKED_BY_BERSERK: u32 = 0x4000;
     pub const FIRE: u32 = 0x8000;
-    /// Enables the caster's negate_mind_immunity exception to target-kind checks.
+    /// Spells of the mind. Enables the caster's negate_mind_immunity exception to target-kind checks.
     pub const NEGATE_MIND_IMMUNITY_APPLIES: u32 = 0x200000;
     pub const RESISTIBLE: u32 = 0x800000;
     pub const RESISTIBLE_BETWEEN_SIDES: u32 = 0x1000000;

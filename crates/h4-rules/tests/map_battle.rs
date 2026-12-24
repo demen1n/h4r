@@ -15,6 +15,7 @@ use h4_rules::map_battle::MapBattle;
 use h4_rules::movement::{self, MoveEvent};
 use h4_rules::obstacle_placement::ObstacleWeights;
 use h4_rules::random::GlobalRandom;
+use h4_rules::spells::SpellTable;
 use h4_state::army::{Army, ArmyId, Hero, Slot, Stack};
 use h4_state::map::AdventureMap;
 use h4_state::{GameState, Pos};
@@ -43,7 +44,7 @@ fn stats() -> Vec<CreatureStats> {
     vec![creature(30, 5, 8, 12, 6, 40), creature(5, 1, 2, 3, 4, 7)]
 }
 
-const BARE: BattleFiles = BattleFiles { scenery: None, footprint: &|_| Ok(4) };
+const BARE: BattleFiles = BattleFiles { scenery: None, spells: None, footprint: &|_| Ok(4) };
 
 fn at(row: i32, col: i32) -> Pos {
     Pos { level: 0, row, col }
@@ -215,7 +216,9 @@ fn play_game_battle(res: &Resources, n: usize, longest: &mut Longest) {
         let data = res.read(&format!("combat_actor.{name}.h4d")).map_err(|e| e.to_string())?;
         CombatActorModel::read(&data).map(|m| m.footprint_size()).map_err(|e| e.to_string())
     };
+    let spells = SpellTable::from_table(&table("Spells")).unwrap();
     let files = BattleFiles {
+        spells: Some(&spells),
         scenery: Some(SceneryFiles { models: &models, weights: &weights, segments: &segments }),
         footprint: &footprint,
     };

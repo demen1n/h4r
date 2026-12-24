@@ -1,0 +1,576 @@
+//! Effects on the units of a battle: spells, poison, stun... (`decomp/after_hit.md`).
+//!
+//! In the exe a unit has one place for every effect number with "is it on", the turns left
+//! and a strength; here it is a list of those that are on ([`Body::effects`]). This module
+//! puts them on and takes them off by the game's rules (who cancels whom, how long it
+//! lasts), asks whether an effect may touch a unit at all, and gives the numbers that
+//! effects change: speed, attack, defense, damage, luck.
+//!
+//! The rules look up what an effect is in the battle's spell table
+//! ([`BattleState::spells`]); without a table nothing takes effect.
+//!
+//! [`Body::effects`]: super::state::Body
+
+use serde::{Deserialize, Serialize};
+
+use super::initiative::defending_defense;
+use super::state::{BattleState, BattleUnit, CombatEvent, UnitId, UnitKind};
+use crate::damage::ability;
+use crate::effects::{effect, flag, Effectiveness, ImmunityFilters, ResistanceGate};
+use crate::hero_stats::skill;
+use crate::{abilities, creatures};
+
+/// One effect on a unit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnitEffect {
+    /// Number in the spell enum ([`crate::spells::KEYWORDS`]).
+    pub id: u8,
+    /// Turns of the unit until it wears off; 0 lasts until the end of the battle.
+    pub turns: u8,
+    /// What it means depends on the effect: damage a turn for poison, for many nothing.
+    pub strength: i32,
+}
+
+/// With one of these a unit loses its turn (`1eed50`).
+const CANNOT_ACT: [u8; 6] =
+    [effect::BLIND, effect::FROZEN, effect::STUN, effect::TERROR, effect::CONFUSION, effect::SUMMON_STINKBUG];
+
+/// Magic resistance by mastery of the skill, without the skill first (VA `0x989264`).
+const RESISTANCE_BY_SKILL: [i32; 6] = [0, 30, 50, 70, 80, 100];
+
+/// How many turns an effect lasts (`1efdd0`); most last until the battle ends.
+fn duration(id: u8) -> u8 {
+    match id {
+        effect::BLIND | effect::COWARDICE | effect::HYPNOTIZE => 3,
+        effect::QUICKNESS | effect::TERROR | effect::FROZEN => 2,
+        effect::CONFUSION | effect::STUN | effect::SUMMON_STINKBUG | effect::SHORT_HYPNOTISM | effect::SONG_OF_PEACE => 1,
+        effect::SANCTUARY => 6,
+        _ => 0,
+    }
+}
+
+/// Effects that a new one takes off first (`1efdd0`).
+fn cancels(id: u8) -> &'static [u8] {
+    match id {
+        effect::BERSERK => &[effect::SONG_OF_PEACE],
+        effect::SONG_OF_PEACE => &[effect::BERSERK],
+        effect::BLESS => &[effect::CURSE],
+        effect::CURSE => &[effect::BLESS],
+        effect::DESPAIR | effect::SORROW => &[effect::SPIRITUAL_FERVOR],
+        effect::SPIRITUAL_FERVOR | MIRTH => &[effect::SORROW],
+        effect::FORTUNE => &[effect::MISFORTUNE],
+        effect::MISFORTUNE => &[effect::FORTUNE],
+        effect::HASTE | effect::NATURE_HASTE => &[effect::SLOW, effect::ORDER_SLOW],
+        effect::SLOW | effect::ORDER_SLOW => &[effect::HASTE, effect::NATURE_HASTE],
+        _ => &[],
+    }
+}
+
+/// The spell `morale`.
+const MIRTH: u8 = 0x67;
+
+/// Resistance to magic that a unit has by itself, percent (`+0xac`; creatures `23e230`,
+/// heroes `3337e0`). A hero's artifacts would add to it (#106).
+fn own_resistance(unit: &BattleUnit) -> i32 {
+    match &unit.kind {
+        UnitKind::Creature { creature, .. } => match creatures::KEYWORDS.get(*creature) {
+            _ if unit.abilities().contains(&ability::MAGIC_IMMUNITY) => 100,
+            Some(&("dwarf" | "earth elemental" | "goblin knight" | "mega dragon")) => 50,
+            Some(&"gold golem") => 75,
+            _ => 0,
+        },
+        UnitKind::Hero { hero, .. } => {
+            let row = hero.skills.get(&skill::RESISTANCE).map_or(0, |&mastery| usize::from(mastery) + 1);
+            RESISTANCE_BY_SKILL.get(row).copied().unwrap_or(0)
+        }
+    }
+}
+
+impl BattleUnit {
+    pub fn effect(&self, id: u8) -> Option<&UnitEffect> {
+        self.body.effects.iter().find(|e| e.id == id)
+    }
+
+    pub fn has_effect(&self, id: u8) -> bool {
+        self.effect(id).is_some()
+    }
+
+    pub fn effect_ids(&self) -> Vec<u8> {
+        self.body.effects.iter().map(|e| e.id).collect()
+    }
+
+    fn has_ability(&self, id: u8) -> bool {
+        self.abilities().contains(&id)
+    }
+
+    /// Alive, and nothing takes its turn away.
+    pub fn can_act(&self) -> bool {
+        self.alive() && !CANNOT_ACT.iter().any(|&id| self.has_effect(id))
+    }
+
+    /// Speed with the effects.
+    pub fn effective_speed(&self) -> i32 {
+        speed_with_effects(self.speed(), &self.effect_ids())
+    }
+
+    /// Luck from effects alone; that of skills and artifacts is #66.
+    pub fn luck_of_effects(&self) -> i32 {
+        luck_with_effects(0, &self.effect_ids())
+    }
+
+    /// Resistance to an effect of this school, percent. `None` asks for the resistance to
+    /// magic in general, without the wards against a school.
+    pub fn resistance(&self, school: Option<u8>) -> i32 {
+        resistance(own_resistance(self), school, self.abilities(), &self.effect_ids())
+    }
+
+    /// How much of a stone gaze gets through, percent: weak creatures suffer the most
+    /// (`23ded0`, VA `0x984600`; heroes `331b90`).
+    pub fn stone_gaze_power(&self) -> i32 {
+        match &self.kind {
+            UnitKind::Creature { stats, .. } => match stats.level {
+                1 => 250,
+                2 => 100,
+                3 => 50,
+                4 => 20,
+                _ => 0,
+            },
+            UnitKind::Hero { hero, .. } => 500 / (i32::try_from(hero.level).unwrap_or(i32::MAX - 10) + 10),
+        }
+    }
+}
+
+/// Speed with effects (`1ed620`). The bonus of a battle at sea isn't here (#197).
+pub fn speed_with_effects(speed: i32, effects: &[u8]) -> i32 {
+    let any = |ids: &[u8]| ids.iter().any(|id| effects.contains(id));
+    let mut speed = speed;
+    if any(&[effect::SPEED]) {
+        speed += 3;
+    }
+    if any(&[effect::HASTE, effect::NATURE_HASTE]) {
+        speed += 3;
+    }
+    if any(&[effect::AGING]) {
+        speed >>= 1;
+    }
+    if any(&[effect::SLOW, effect::ORDER_SLOW, effect::BIND_FLYER]) {
+        speed >>= 1;
+    }
+    speed
+}
+
+/// Luck with effects, -10..10 (`1efb00`).
+pub fn luck_with_effects(luck: i32, effects: &[u8]) -> i32 {
+    if effects.contains(&effect::FORTUNE) {
+        10
+    } else if effects.contains(&effect::MISFORTUNE) {
+        -10
+    } else {
+        (luck + if effects.contains(&effect::LUCK) { 5 } else { 0 }).clamp(-10, 10)
+    }
+}
+
+/// Resistance in percent (`c8c0`) of a unit that has `own` by itself.
+pub fn resistance(own: i32, school: Option<u8>, abilities: &[u8], effects: &[u8]) -> i32 {
+    if abilities.contains(&ability::SPELL_VULNERABILITY) {
+        return 0;
+    }
+    let mut passes = 100 - own;
+    // Every ward halves what is left; an odd remainder is rounded up.
+    let mut ward = |on: bool| {
+        if on {
+            passes -= passes >> 1;
+        }
+    };
+    ward(effects.contains(&effect::MAGIC_RESISTANCE));
+    ward(match school {
+        Some(0) => abilities.contains(&crate::abilities::LIFE_PROTECTION),
+        Some(1) => effects.contains(&effect::PROTECTION_FROM_ORDER),
+        Some(2) => abilities.contains(&crate::abilities::DEATH_PROTECTION),
+        Some(3) => abilities.contains(&crate::abilities::CHAOS_PROTECTION),
+        Some(4) => effects.contains(&effect::PROTECTION_FROM_NATURE),
+        _ => false,
+    });
+    100 - passes.max(0)
+}
+
+/// What effects do to a unit's attack (`1edd20`), in the exe's order. `ranged`: for a shot.
+pub fn attack_with_effects(attack: f32, ranged: bool, effects: &[u8]) -> f32 {
+    let first = if ranged { effect::PRECISION } else { effect::BLOODLUST };
+    let factors = [
+        (first, 1.25),
+        (effect::PRAYER, 1.25),
+        (effect::BINDING, 0.5),
+        (effect::AGING, 0.75),
+        (effect::WEAKNESS, 0.75),
+        (effect::EVIL_HOUR, 0.8),
+        (effect::CHOKING_GAS, 0.85),
+    ];
+    multiply(attack, &factors, effects)
+}
+
+/// What the defensive stance and effects do to a unit's defense (`1f1a80`).
+pub fn defense_with_effects(defense: f32, ranged: bool, defending: bool, effects: &[u8]) -> f32 {
+    let blurred = ranged && effects.contains(&effect::BLUR);
+    let defense = if blurred { defense * 1.5 } else { defense };
+    let defense =
+        if defending { defending_defense(defense, effects.contains(&effect::DIVINE_PROTECTION)) } else { defense };
+    let factors = [
+        (effect::HOLY_ARMOR, 1.25),
+        (effect::STONESKIN, 1.25),
+        (effect::ACID, 0.8),
+        (effect::AGING, 0.8),
+        (effect::EVIL_HOUR, 0.8),
+        (effect::RAY_OF_SUFFERING, 0.8),
+        (effect::CHOKING_GAS, 0.85),
+    ];
+    multiply(defense, &factors, effects)
+}
+
+fn multiply(value: f32, factors: &[(u8, f32)], effects: &[u8]) -> f32 {
+    factors.iter().filter(|(id, _)| effects.contains(id)).fold(value, |v, (_, factor)| v * factor)
+}
+
+/// The damage range with effects (`1edcc0`, `1edb70`, `1edbd0`): a blessed unit always does
+/// its highest damage, a cursed one its lowest.
+pub fn damage_with_effects(low: i32, high: i32, effects: &[u8]) -> (i32, i32) {
+    let has = |id: u8| effects.contains(&id);
+    let grown = |damage: i32, highest: bool| {
+        let mut damage = if has(effect::DRAGON_STRENGTH) { damage * 2 } else { damage };
+        for id in [effect::STRENGTH, effect::GIANT_STRENGTH] {
+            if has(id) {
+                // A quarter more; the highest damage rounds it up, the lowest down.
+                damage += (damage + if highest { 3 } else { 0 }) / 4;
+            }
+        }
+        damage
+    };
+    let (lowest, highest) = (grown(low, false), grown(high, true));
+    (
+        if has(effect::BLESS) { highest } else { lowest },
+        if has(effect::CURSE) { lowest } else { highest },
+    )
+}
+
+/// Damage of a spell or an effect after the target's resistance, rounded up; in the evil
+/// hour a quarter more (`ce00`, without a caster's abilities).
+pub fn damage_through_resistance(target: &BattleUnit, school: Option<u8>, damage: i32) -> i32 {
+    let resistance = target.resistance(school);
+    if resistance > 99 {
+        return 0;
+    }
+    let passed = ((100 - resistance) * damage + 99) / 100;
+    if target.has_effect(effect::EVIL_HOUR) {
+        passed + (passed >> 2)
+    } else {
+        passed
+    }
+}
+
+impl BattleState {
+    /// Whether `id` may be put on `target` (`1b30a0`): immunities, whom the spell works
+    /// on, resistance, and whether it is there already. `caster` is `None` for effects
+    /// that come from an ability by themselves.
+    ///
+    /// Not here: artifacts (#106), and the conditions of spells that nothing in these
+    /// rules casts yet.
+    pub fn can_be_affected(&self, caster: Option<UnitId>, id: u8, target: UnitId) -> bool {
+        let (Some(record), Some(unit)) = (self.spells().get(id).copied(), self.unit(target)) else { return false };
+        let caster = caster.and_then(|c| self.unit(c));
+        if !unit.alive() {
+            return false;
+        }
+        let effects = unit.effect_ids();
+        let immunities = ImmunityFilters {
+            flags: record.flags,
+            caster_abilities: caster.map(|c| c.abilities()),
+            target_abilities: unit.abilities(),
+            target_effects: &effects,
+        };
+        // Hypnotism and berserk would tell enemies from the other side; they aren't here.
+        let same_side = caster.is_some_and(|c| c.side == unit.side);
+        let gate = ResistanceGate {
+            immunities,
+            hostile: !same_side,
+            same_side,
+            resistance: unit.resistance(record.school),
+        };
+        // `1b3cf0`: the spell has to be meant for enemies, or for friends.
+        let meant_for_it = caster.is_none_or(|c| {
+            let peaceful = c.has_effect(effect::SONG_OF_PEACE)
+                && record.flags & (flag::CURSE | flag::DAMAGE | flag::SUMMONING) != 0;
+            record.flags & if same_side { flag::FRIENDS } else { flag::ENEMIES } != 0 && (same_side || !peaceful)
+        });
+        // `1b5a80`: once is enough, unless this one is stronger.
+        let is_new = match unit.effect(id) {
+            Some(old) if !matches!(id, effect::HYPNOTIZE | effect::SHORT_HYPNOTISM) => {
+                caster.is_some_and(|_| self.spells().creature_power(id) > old.strength)
+            }
+            _ => true,
+        };
+        immunities.allows_general()
+            && immunities.allows_target_kind()
+            && gate.allows()
+            && self.makes_sense(id, unit, immunities)
+            && meant_for_it
+            && is_new
+    }
+
+    /// Conditions of single spells (`1b4770`), only of those that are in use here.
+    fn makes_sense(&self, id: u8, target: &BattleUnit, immunities: ImmunityFilters) -> bool {
+        match id {
+            effect::BLIND | effect::STONE_GAZE => immunities.allows_effect_98(),
+            // With a single damage number there is nothing to bless or curse.
+            effect::BLESS | effect::CURSE => match &target.kind {
+                UnitKind::Creature { stats, .. } => stats.damage_low != stats.damage_high,
+                UnitKind::Hero { stats, .. } => stats.damage_low != stats.damage_high,
+            },
+            effect::CANCELLATION => target.body.effects.iter().any(|e| self.can_be_cancelled(e.id)),
+            effect::FORGETFULNESS => target.has_ability(abilities::RANGED),
+            effect::FROZEN => match &target.kind {
+                UnitKind::Creature { creature, .. } => {
+                    !matches!(creatures::KEYWORDS.get(*creature), Some(&("fire elemental" | "phoenix")))
+                }
+                UnitKind::Hero { .. } => true,
+            },
+            _ => true,
+        }
+    }
+
+    /// Cancellation takes off blessings and summoning, unless they can't be dispelled.
+    fn can_be_cancelled(&self, id: u8) -> bool {
+        self.spells().has(id, flag::BLESSING | flag::SUMMONING) && !self.spells().has(id, flag::CANNOT_BE_DISPELLED)
+    }
+
+    /// How much of `id` cast by `caster` gets through to `target`, percent (`1f1de0`).
+    pub fn effectiveness(&self, caster: UnitId, id: u8, target: UnitId) -> i32 {
+        let (Some(from), Some(to), Some(record)) = (self.unit(caster), self.unit(target), self.spells().get(id)) else {
+            return 0;
+        };
+        Effectiveness {
+            eligible: self.can_be_affected(Some(caster), id, target),
+            resisted: record.flags & flag::RESISTIBLE != 0,
+            resisted_between_sides: record.flags & flag::RESISTIBLE_BETWEEN_SIDES != 0,
+            same_side: from.side == to.side,
+            bypass_resistance: from.has_ability(ability::IGNORE_MAGIC_RESISTANCE),
+            generic_resistance_only: from.has_ability(ability::IGNORE_WARDS),
+            effect_resistance: to.resistance(record.school),
+            generic_resistance: to.resistance(None),
+        }
+        .percent()
+    }
+
+    /// Whether the spell gets past the target's resistance (`175c80`): the check of
+    /// [`Self::can_be_affected`], then a die of purpose 1, which is rolled even if the
+    /// spell can't be resisted.
+    pub fn gets_through(&mut self, caster: UnitId, id: u8, target: UnitId) -> bool {
+        if !self.can_be_affected(Some(caster), id, target) {
+            return false;
+        }
+        let chance = self.effectiveness(caster, id, target);
+        let die = self.roll(target.0, caster.0, 1);
+        i64::from(die % 100) < i64::from(chance)
+    }
+
+    /// A creature's ability casts `id` (`365810`): it can be resisted, and a magic mirror
+    /// sends it back at the caster too. Returns who has the effect now.
+    pub(super) fn cast_by_ability(&mut self, caster: UnitId, id: u8, target: UnitId) -> Result<Vec<UnitId>, String> {
+        let mirror = self
+            .unit(target)
+            .is_some_and(|u| u.has_ability(abilities::MAGIC_MIRROR) || u.has_effect(effect::MAGIC_MIRROR));
+        if !self.gets_through(caster, id, target) {
+            return Ok(Vec::new());
+        }
+        let strength = self.spells().creature_power(id);
+        self.add_effect(target, id, strength)?;
+        let mut affected = vec![target];
+        if mirror && self.can_be_affected(None, id, caster) {
+            self.add_effect(caster, id, strength)?;
+            affected.push(caster);
+        }
+        Ok(affected)
+    }
+
+    /// Put an effect on a unit (`1efdd0`), without asking whether it may be there.
+    /// Effects against each other cancel; the same effect again starts anew.
+    pub fn add_effect(&mut self, unit: UnitId, id: u8, strength: i32) -> Result<(), String> {
+        if !self.unit(unit).ok_or("unknown battle unit")?.alive() {
+            return Err("a dead unit can't have effects".into());
+        }
+        // These three only take others away and leave nothing of their own, except that
+        // anti-magic stays.
+        if matches!(id, effect::CANCELLATION | effect::DISPEL | effect::ANTI_MAGIC) {
+            for old in self.unit(unit).map_or(Vec::new(), |u| u.effect_ids()) {
+                let goes = match id {
+                    effect::CANCELLATION => self.can_be_cancelled(old),
+                    _ => !self.spells().has(old, flag::CANNOT_BE_DISPELLED),
+                };
+                if goes {
+                    self.remove_effect(unit, old)?;
+                }
+            }
+            if id != effect::ANTI_MAGIC {
+                return Ok(());
+            }
+        }
+        for &other in cancels(id) {
+            self.remove_effect(unit, other)?;
+        }
+        let mut turns = duration(id);
+        // The turn it is on now doesn't count.
+        if turns > 0 && self.turns().active == Some(unit) {
+            turns += 1;
+        }
+        let before = self.speed_now(unit);
+        let effects = &mut self.unit_mut(unit)?.body.effects;
+        let new = UnitEffect { id, turns, strength };
+        match effects.iter_mut().find(|e| e.id == id) {
+            Some(old) => *old = new,
+            None => effects.push(new),
+        }
+        self.log(CombatEvent::EffectAdded { unit, effect: id, strength, turns });
+        self.speed_changed(unit, before)
+    }
+
+    /// Take an effect off (`1f1f80`). Nothing happens if it isn't there.
+    pub fn remove_effect(&mut self, unit: UnitId, id: u8) -> Result<(), String> {
+        let before = self.speed_now(unit);
+        let effects = &mut self.unit_mut(unit)?.body.effects;
+        let Some(index) = effects.iter().position(|e| e.id == id) else { return Ok(()) };
+        effects.remove(index);
+        self.log(CombatEvent::EffectRemoved { unit, effect: id });
+        self.speed_changed(unit, before)
+    }
+
+    fn speed_now(&self, unit: UnitId) -> i32 {
+        self.unit(unit).map_or(0, |u| u.effective_speed())
+    }
+
+    /// The order of turns looks at the speed as it is now, also in the middle of a round.
+    fn speed_changed(&mut self, unit: UnitId, before: i32) -> Result<(), String> {
+        let speed = self.speed_now(unit);
+        let in_round = self.turns().initiative.as_ref().is_some_and(|r| r.entries.iter().any(|e| e.unit == unit));
+        if speed != before && in_round {
+            self.set_turn_speed(unit, speed)?;
+        }
+        Ok(())
+    }
+
+    /// A unit's turn is over: one turn less for what lasts a number of turns (`1f22e0`).
+    pub(super) fn count_down_effects(&mut self, unit: UnitId) -> Result<(), String> {
+        let mut over = Vec::new();
+        for effect in &mut self.unit_mut(unit)?.body.effects {
+            if effect.turns > 0 {
+                effect.turns -= 1;
+                if effect.turns == 0 {
+                    over.push(effect.id);
+                }
+            }
+        }
+        over.into_iter().try_for_each(|id| self.remove_effect(unit, id))
+    }
+
+    /// A dead unit has no effects, holds nobody and nobody has to hold it.
+    pub(super) fn clear_effects(&mut self, unit: UnitId) -> Result<(), String> {
+        self.release_held(unit)?;
+        let body = &mut self.unit_mut(unit)?.body;
+        body.effects.clear();
+        body.pending_poison = 0;
+        let holders: Vec<UnitId> = self.units().iter().filter(|u| u.body.holds == Some(unit)).map(|u| u.id).collect();
+        for holder in holders {
+            self.unit_mut(holder)?.body.holds = None;
+        }
+        Ok(())
+    }
+
+    /// `holder` grabs `target` and lets go of whom it held (`1f4610`). The target can't
+    /// walk until the holder moves away, dies or grabs somebody else.
+    pub(super) fn hold(&mut self, holder: UnitId, target: UnitId) -> Result<(), String> {
+        if self.unit(holder).and_then(|u| u.body.holds) == Some(target) {
+            return Ok(());
+        }
+        self.release_held(holder)?;
+        if !self.unit(target).is_some_and(|u| u.has_effect(effect::BINDING)) {
+            self.add_effect(target, effect::BINDING, 0)?;
+        }
+        self.unit_mut(holder)?.body.holds = Some(target);
+        Ok(())
+    }
+
+    /// `holder` lets go (`1f4550`): it walks, or it is dead.
+    pub(super) fn release_held(&mut self, holder: UnitId) -> Result<(), String> {
+        let Some(held) = self.unit_mut(holder)?.body.holds.take() else { return Ok(()) };
+        if self.units().iter().any(|u| u.body.holds == Some(held)) {
+            return Ok(());
+        }
+        self.remove_effect(held, effect::BINDING)
+    }
+
+    /// Poison of a hit that isn't applied yet (`1fa9e0`).
+    pub(super) fn add_poison(&mut self, unit: UnitId, amount: i32) -> Result<(), String> {
+        self.unit_mut(unit)?.body.pending_poison += amount;
+        Ok(())
+    }
+
+    /// The poison of the hits becomes an effect together with their damage (`1eee40`). It
+    /// doesn't pile up on what is there: the stronger one counts.
+    pub(super) fn apply_poison(&mut self, unit: UnitId) -> Result<(), String> {
+        let target = self.unit_mut(unit)?;
+        let old = target.effect(effect::POISON).map_or(0, |e| e.strength);
+        let poison = std::mem::take(&mut target.body.pending_poison);
+        if poison > old && target.alive() {
+            self.add_effect(unit, effect::POISON, poison)?;
+        }
+        Ok(())
+    }
+
+    /// What happens to a unit before it may act (`167d10`): poison and plague hurt it,
+    /// once a round; then a unit that can't act loses its turn. Returns whether it can go
+    /// on; if not, its turn is over.
+    pub fn start_turn(&mut self) -> Result<bool, String> {
+        let unit = self.turns().active.ok_or("there is no active turn")?;
+        for id in [effect::POISON, effect::PLAGUE] {
+            let body = &mut self.unit_mut(unit)?.body;
+            let done = if id == effect::POISON { &mut body.poison_done } else { &mut body.plague_done };
+            let Some(strength) = body.effects.iter().find(|e| e.id == id).map(|e| e.strength) else { continue };
+            if std::mem::replace(done, true) {
+                continue;
+            }
+            self.add_damage(unit, strength, false)?;
+            if self.apply_damage(unit)?.died {
+                return Ok(false);
+            }
+        }
+        if self.unit(unit).is_some_and(|u| u.can_act()) {
+            return Ok(true);
+        }
+        self.log(CombatEvent::TurnSkipped { unit });
+        self.finish_turn()?;
+        Ok(false)
+    }
+
+    /// Give a stack `amount` hit points back (`1f34a0`): the wounds of the top creature
+    /// first; with `revive` also creatures that fell in this battle, except those that
+    /// died for good. Returns (creatures back, wounds healed).
+    pub(super) fn heal(&mut self, unit: UnitId, amount: i32, revive: bool) -> Result<(i32, i32), String> {
+        let target = self.unit_mut(unit)?;
+        let hit_points = target.hit_points();
+        let body = &mut target.body;
+        let revived = if revive {
+            let fallen = (body.initial_count - body.permanent_deaths - body.count).max(0);
+            ((hit_points - body.wounds - 1 + amount) / hit_points).clamp(0, fallen)
+        } else {
+            0
+        };
+        // Bringing a creature back takes a whole creature's hit points; the wounds of the
+        // top one stay on the new top one, less what is left of the amount. That can be
+        // negative: then the last one back isn't whole.
+        let healed = (amount - revived * hit_points).min(body.wounds);
+        body.wounds -= healed;
+        body.count += revived;
+        if revived != 0 || healed != 0 {
+            self.log(CombatEvent::Healed { unit, revived, healed });
+        }
+        Ok((revived, healed))
+    }
+}

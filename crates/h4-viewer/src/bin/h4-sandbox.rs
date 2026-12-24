@@ -39,7 +39,7 @@
 //! draw order of units and scenery is our own (by the near corner), not the game's.
 
 use h4_battle_view::files::BattleData;
-use h4_battle_view::orders::{action_at, describe, name, preview, Click};
+use h4_battle_view::orders::{action_at, describe, name, preview, turn_news, Click};
 use h4_battle_view::view::{BattleView, Layout, Marks};
 use h4_formats::archive::{data_dir, Resources};
 use h4_formats::table::Table;
@@ -179,7 +179,7 @@ fn new_battle(res: &Resources, files: &BattleData, seed: u32) -> Result<(BattleS
 
     let with_scenery = std::env::var("H4_OBSTACLES").map_or(true, |v| v != "0");
     files.with_files(res, |files| {
-        let files = BattleFiles { scenery: files.scenery.clone().filter(|_| with_scenery), footprint: files.footprint };
+        let files = BattleFiles { scenery: files.scenery.clone().filter(|_| with_scenery), ..*files };
         start(&map_army(1, 0, &a), &map_army(2, 1, &d), &creatures, &ground, seed, &files)
     })
 }
@@ -293,8 +293,15 @@ async fn main() {
         let over = battle.result();
         // Make sure someone is acting.
         if over.is_none() && battle.turns().active.is_none() {
+            let seen = battle.events().len();
             if let Err(e) = next_turn(&mut battle) {
                 log_lines.push(format!("error: {e}"));
+            }
+            let news = turn_news(&battle, &battle.events()[seen..]);
+            if !news.is_empty() {
+                news.iter().for_each(|line| println!("{line}"));
+                log_lines.extend(news);
+                view.skip(&battle); // poison has no animation yet
             }
         }
         let active = battle.turns().active;

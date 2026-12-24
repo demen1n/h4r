@@ -1,14 +1,16 @@
 //! Between a person and the rules: a click on the field as an [`Action`], and what an
 //! action did, in words. No drawing here.
 
+use h4_rules::battle::after_hit::AfterHit;
 use h4_rules::battle::action::{Action, ActionReport, Options, StrikeOption};
 use h4_rules::battle::melee::Striker;
 use h4_rules::battle::melee_command::StrikeReport;
 use h4_rules::battle::move_command::AttackOrder;
 use h4_rules::battle::path::flags;
-use h4_rules::battle::state::{BattleState, UnitId, UnitKind};
+use h4_rules::battle::state::{BattleState, CombatEvent, UnitId, UnitKind};
 use h4_rules::battlefield::CombatFootprint;
 use h4_rules::heroes::BASE_CLASSES;
+use h4_rules::spells::KEYWORDS as SPELLS;
 
 /// The living unit whose footprint covers a cell.
 pub fn unit_at(battle: &BattleState, cell: (i32, i32)) -> Option<UnitId> {
@@ -172,7 +174,42 @@ fn strike(s: &StrikeReport, verb: &str) -> String {
         1 => format!(", and one more: {} killed", s.others[0].losses.killed),
         n => format!(", and {n} more: {} killed", s.others.iter().map(|o| o.losses.killed).sum::<i32>()),
     };
-    format!("{who}{verb}{answer}: {} damage, {} killed{others}", s.damage, s.losses.killed)
+    let after: String = s.after.iter().map(|a| format!(", {}", after_hit(s, a))).collect();
+    format!("{who}{verb}{answer}: {} damage, {} killed{others}{after}", s.damage, s.losses.killed)
+}
+
+fn spell_name(id: u8) -> &'static str {
+    SPELLS.get(usize::from(id)).copied().unwrap_or("unknown effect")
+}
+
+fn after_hit(s: &StrikeReport, after: &AfterHit) -> String {
+    // The victim is who one expects; anybody else gets a word.
+    let whom = |unit: UnitId| if unit == s.striker { " on the striker" } else { "" };
+    match after {
+        AfterHit::Effect { unit, effect } => format!("{}{}", spell_name(*effect), whom(*unit)),
+        AfterHit::Damage { unit, effect, losses } => {
+            format!("{}{}: {} damage, {} killed", spell_name(*effect), whom(*unit), losses.damage, losses.killed)
+        }
+        AfterHit::Killed { by_stone: true, losses, .. } => format!("{} turned to stone", losses.killed),
+        AfterHit::Killed { losses, .. } => format!("{} devoured", losses.killed),
+        AfterHit::Healed { revived, healed, .. } => format!("drinks: {revived} back, {healed} hit points healed"),
+    }
+}
+
+/// What happened by itself while the next turn began: poison, lost turns. `events` are
+/// those the start of the turn has added ([`BattleState::events`]).
+pub fn turn_news(battle: &BattleState, events: &[CombatEvent]) -> Vec<String> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            CombatEvent::DamageApplied { unit, damage, killed, count, .. } => {
+                let end = if *count == 0 { ", nobody is left" } else { "" };
+                Some(format!("{}: poison, {damage} damage, {killed} killed{end}", name(battle, *unit)))
+            }
+            CombatEvent::TurnSkipped { unit } => Some(format!("{} can't act", name(battle, *unit))),
+            _ => None,
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -214,7 +251,7 @@ mod tests {
             movement_left: [0.; SLOTS],
             growth_remainder: [0; SLOTS],
         };
-        let files = BattleFiles { scenery: None, footprint: &|_| Ok(4) };
+        let files = BattleFiles { scenery: None, spells: None, footprint: &|_| Ok(4) };
         let (a, d) = (army(1, creature), army(2, creature));
         let mut battle = start(&a, &d, &stats, &BattleGround::plain(1), 1, &files).unwrap().0;
         next_turn(&mut battle).unwrap();

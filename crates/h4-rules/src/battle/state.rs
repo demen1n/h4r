@@ -20,16 +20,19 @@ use super::initiative::{
 use super::luck::{apply_target_luck, TargetLuck};
 use super::melee::RetaliationFlag;
 use super::outcome::{BattleResult, Left};
+use super::unit_effects::UnitEffect;
 use super::wounds;
 use super::Side;
 use crate::battlefield::{BattlefieldGrid, CellOccupant, CombatFootprint, PlacedObstacle};
 use crate::creatures::CreatureStats;
+use crate::effects::effect;
 use crate::hero_stats::{hero_stats, ArtifactBonuses, HeroStats};
 use crate::heroes::combat_model_name;
 use crate::random::{CombatDice, CombatRandom};
+use crate::spells::SpellTable;
 
 /// Version of our JSON fixture, not the original game's saved-battle format.
-pub const SNAPSHOT_VERSION: u32 = 9;
+pub const SNAPSHOT_VERSION: u32 = 10;
 
 /// Stable within one battle. Also the occupant ID in the collision grid and the
 /// ID passed to combat dice. IDs are never vector indices or adventure army IDs.
@@ -82,6 +85,16 @@ pub struct Body {
     pub shots: i32,
     /// "Already retaliated" and when it is forgotten (`battle::melee`).
     pub retaliation: RetaliationFlag,
+    /// Spells and other effects on the unit, in the order they came
+    /// ([`super::unit_effects`]).
+    pub effects: Vec<UnitEffect>,
+    /// Poison from hits whose damage isn't applied yet.
+    pub pending_poison: i32,
+    /// Poison, plague have already hurt it this round.
+    pub poison_done: bool,
+    pub plague_done: bool,
+    /// Whom it holds in place (`binding`).
+    pub holds: Option<UnitId>,
 }
 
 impl Body {
@@ -95,6 +108,11 @@ impl Body {
             permanent_deaths: 0,
             shots,
             retaliation: RetaliationFlag::default(),
+            effects: Vec::new(),
+            pending_poison: 0,
+            poison_done: false,
+            plague_done: false,
+            holds: None,
         }
     }
 }
@@ -283,6 +301,27 @@ pub enum CombatEvent {
         to: (i32, i32),
         cost: u32,
     },
+    /// An effect came on a unit or was renewed. `turns` 0: until the battle ends.
+    EffectAdded {
+        unit: UnitId,
+        effect: u8,
+        strength: i32,
+        turns: u8,
+    },
+    EffectRemoved {
+        unit: UnitId,
+        effect: u8,
+    },
+    /// Stunned, blind or frozen: the turn passes without an action.
+    TurnSkipped {
+        unit: UnitId,
+    },
+    /// Hit points and creatures that came back.
+    Healed {
+        unit: UnitId,
+        revived: i32,
+        healed: i32,
+    },
 }
 
 /// What `apply_damage` or `kill` did to a stack.
@@ -308,6 +347,8 @@ struct BattleData {
     events: Vec<CombatEvent>,
     /// The sides' strength at the first round and their current loss penalties (v6).
     morale: MoraleLosses,
+    /// The game's spell table (v10); empty without the game's files.
+    spells: SpellTable,
 }
 
 /// What the battlefield keeps for the morale of the two sides (index 0 attacker).
@@ -512,6 +553,7 @@ impl BattleState {
                 random: CombatRandom::new(seed, modulus),
                 events: vec![CombatEvent::Created { seed }],
                 morale: MoraleLosses::default(),
+                spells: SpellTable::default(),
             },
         };
         state.validate()?;
@@ -549,6 +591,20 @@ impl BattleState {
 
     pub fn field(&self) -> &BattlefieldGrid {
         &self.data.field
+    }
+    /// The spell table the effects are looked up in. Without one nothing takes effect.
+    pub fn spells(&self) -> &SpellTable {
+        &self.data.spells
+    }
+    pub fn set_spells(&mut self, spells: SpellTable) {
+        self.data.spells = spells;
+    }
+    /// For the other modules of the battle rules: they keep what `validate` checks.
+    pub(super) fn unit_mut(&mut self, id: UnitId) -> Result<&mut BattleUnit, String> {
+        self.data.units.iter_mut().find(|u| u.id == id).ok_or_else(|| "unknown battle unit".into())
+    }
+    pub(super) fn log(&mut self, event: CombatEvent) {
+        self.data.events.push(event);
     }
     /// The field itself, for setup code of this crate (scenery before deployment).
     /// The caller keeps the invariants that `validate` checks.
@@ -611,6 +667,8 @@ impl BattleState {
         place_unit(&mut field, id, position, self.data.units[index].alive())?;
         self.data.field = field;
         self.data.units[index].position = Some(position);
+        // Whoever walks lets go of the one it holds (`16bad0`).
+        self.release_held(id)?;
         self.data
             .events
             .push(CombatEvent::Deployed { unit: id, position });
@@ -639,6 +697,8 @@ impl BattleState {
         place_unit(&mut field, id, position, self.data.units[index].alive())?;
         self.data.field = field;
         self.data.units[index].position = Some(position);
+        // Whoever walks lets go of the one it holds (`16bad0`).
+        self.release_held(id)?;
         self.data.events.push(CombatEvent::Moved {
             unit: id,
             from: old.at,
@@ -1052,6 +1112,8 @@ impl BattleState {
     fn new_round_for_retaliation(&mut self) {
         for unit in &mut self.data.units {
             unit.body.retaliation.new_round();
+            unit.body.poison_done = false;
+            unit.body.plague_done = false;
         }
     }
 
@@ -1072,6 +1134,7 @@ impl BattleState {
             .ok_or("there is no active turn")?;
         self.data.turns.completed.push(unit);
         self.data.events.push(CombatEvent::TurnFinished { unit });
+        self.count_down_effects(unit)?;
         Ok(unit)
     }
 
@@ -1170,6 +1233,7 @@ impl BattleState {
     /// for the arithmetic). Without pending damage nothing happens and nothing is
     /// logged. A stack that loses its last creature dies: see [`Self::kill`].
     pub fn apply_damage(&mut self, target: UnitId) -> Result<Losses, String> {
+        self.apply_poison(target)?;
         let unit = self
             .data
             .units
@@ -1212,6 +1276,9 @@ impl BattleState {
         let died = resolved.killed > 0 && resolved.count == 0;
         if died {
             self.unit_died(target)?;
+        } else {
+            // Pain opens the eyes (`1eee40`).
+            self.remove_effect(target, effect::BLIND)?;
         }
         Ok(Losses {
             damage,
@@ -1279,6 +1346,7 @@ impl BattleState {
             place_unit(&mut self.data.field, id, position, false)?;
         }
         self.data.events.push(CombatEvent::Died { unit: id });
+        self.clear_effects(id)?;
         if self.data.turns.active == Some(id) {
             self.finish_turn()?;
         }
@@ -1363,6 +1431,9 @@ impl BattleState {
                 || permanent_deaths > initial_count - count
             {
                 return Err("invalid count, wounds or shots of a battle unit".into());
+            }
+            if !unit.alive() && (!unit.body.effects.is_empty() || unit.body.holds.is_some()) {
+                return Err("effects on a dead battle unit".into());
             }
             // `add_damage` never lets pending damage exceed what is left.
             if !(0..=wounds::total_hits(count, wounds, hit_points)?).contains(&pending_damage) {
@@ -1631,7 +1702,11 @@ impl BattleState {
                 | CombatEvent::Killed { unit, .. }
                 | CombatEvent::Died { unit }
                 | CombatEvent::Moved { unit, .. }
-                | CombatEvent::Turned { unit, .. } => ids.contains(unit),
+                | CombatEvent::Turned { unit, .. }
+                | CombatEvent::EffectAdded { unit, .. }
+                | CombatEvent::EffectRemoved { unit, .. }
+                | CombatEvent::TurnSkipped { unit }
+                | CombatEvent::Healed { unit, .. } => ids.contains(unit),
                 CombatEvent::RoundStarted { order, .. } => order.iter().all(|id| ids.contains(id)),
                 CombatEvent::InitiativeStarted { state } => {
                     state.entries.iter().all(|entry| ids.contains(&entry.unit))

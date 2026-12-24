@@ -7,7 +7,7 @@
 //! that tell what happened are ours, the game has only cursors and numbers.
 
 use h4_battle_view::files::BattleData;
-use h4_battle_view::orders::{action_at, describe, name, preview, Click, Preview};
+use h4_battle_view::orders::{action_at, describe, name, preview, turn_news, Click, Preview};
 use h4_battle_view::view::{BattleView, Layout, Marks};
 use h4_formats::archive::Resources;
 use h4_rules::battle::action::{options, perform, Action, ActionReport, Options};
@@ -121,7 +121,15 @@ impl BattleScreen {
             return Ok(false);
         }
         self.since_action += dt;
-        let Some(unit) = battle.begin_turn()? else { return Ok(self.left || self.settings.unattended && !self.settings.show_results) };
+        let seen = battle.battle.events().len();
+        let turn = battle.begin_turn()?;
+        let news = turn_news(&battle.battle, &battle.battle.events()[seen..]);
+        if !news.is_empty() {
+            news.into_iter().for_each(|line| self.say(line));
+            // Poison has no animation here yet: only the numbers change.
+            self.view.skip(&battle.battle);
+        }
+        let Some(unit) = turn else { return Ok(self.left || self.settings.unattended && !self.settings.show_results) };
         if self.options.is_some() {
             return Ok(false);
         }

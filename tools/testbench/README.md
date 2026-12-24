@@ -570,6 +570,15 @@ breath, arc breath, hydra and three-headed creatures through the original list b
 `16cf50` and `16d4c0`; the damage and the order of the whole strike are not executed.
 
 ```sh
+.venv/bin/python tools/testbench/unit_effects.py --exe bin/heroes4.exe \
+  --out crates/h4-rules/tests/unit_effects_vectors.tsv
+```
+
+`unit_effects.py`: what effects do to a battle unit's numbers (`decomp/after_hit.md`). The
+getters of attack, defense, damage, speed, luck and resistance executed whole on 532 sets of
+effects; the unit's own numbers and the lists of effects and abilities are the fixture's.
+
+```sh
 .venv/bin/python tools/testbench/text_wrap.py --exe bin/heroes4.exe \
   --out crates/h4-formats/tests/fixtures/text_wrap.tsv
 ```

@@ -71,7 +71,10 @@ impl MapBattle {
             return Ok(None);
         }
         if self.battle.turns().active.is_none() {
-            next_turn(&mut self.battle)?.ok_or("nobody can act")?;
+            // Nobody is right if poison has just killed the last one of a side.
+            if next_turn(&mut self.battle)?.is_none() && !self.is_over() {
+                return Err("nobody can act".into());
+            }
         }
         Ok(self.battle.turns().active)
     }
