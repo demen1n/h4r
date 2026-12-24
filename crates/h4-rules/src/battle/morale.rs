@@ -112,7 +112,7 @@ pub struct MoraleInputs {
     /// `+0xae8`: [`member_morale`] + [`army_morale`] at creation, plus the loss
     /// penalty changes since.
     pub base: i32,
-    /// `+0xaec`: the strongest aura of the battle's influences on it.
+    /// `+0xaec`: the best morale of its side's heroes ([`super::influence::Aura`]).
     pub influence: i32,
     /// The `undead` and `mechanical` abilities ([`crate::damage::ability`]).
     pub undead: bool,

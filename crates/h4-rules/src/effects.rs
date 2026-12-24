@@ -72,6 +72,7 @@ pub mod effect {
     pub const TERROR: u8 = 0xb4;
     pub const VAMPIRIC_TOUCH: u8 = 0xb6;
     pub const WEAKNESS: u8 = 0xb9;
+    pub const TERRAIN_WALK: u8 = 0xb3;
     pub const FROZEN: u8 = 0xba;
 }
 

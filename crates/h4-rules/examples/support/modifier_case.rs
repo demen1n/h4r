@@ -84,7 +84,6 @@ pub fn parse(
             moved: moved.parse()?,
             across_wall,
             wall_multiplier: multiplier,
-            ..HitOptions::default()
         },
     ))
 }

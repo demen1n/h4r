@@ -576,7 +576,9 @@ breath, arc breath, hydra and three-headed creatures through the original list b
 
 `unit_effects.py`: what effects do to a battle unit's numbers (`decomp/after_hit.md`). The
 getters of attack, defense, damage, speed, luck and resistance executed whole on 532 sets of
-effects; the unit's own numbers and the lists of effects and abilities are the fixture's.
+effects, half of them with the help of heroes, rivers, bushes and the sea
+(`decomp/influence.md`); the unit's own numbers and the lists of effects and abilities are
+the fixture's.
 
 ```sh
 .venv/bin/python tools/testbench/text_wrap.py --exe bin/heroes4.exe \

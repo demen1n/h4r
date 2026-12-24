@@ -46,6 +46,8 @@ pub struct Hit {
     pub victim: UnitId,
     /// Damage the victim accepted.
     pub damage: i32,
+    /// The victim blocked it ([`super::block`]): no damage, but the rest still happens.
+    pub blocked: bool,
     /// Creatures in the striking stack at that moment.
     pub strikers: i32,
     pub ranged: bool,
@@ -109,7 +111,7 @@ fn resolve_hit(
     after: &mut Vec<AfterHit>,
     delayed: &mut Vec<Delayed>,
 ) -> Result<Losses, String> {
-    let &Hit { striker, victim, damage, strikers, ranged } = hit;
+    let &Hit { striker, victim, damage, strikers, ranged, .. } = hit;
 
     if let Some(poison) = strength(state, striker, effect::POISON_ATTACK) {
         if state.can_be_affected(Some(striker), effect::POISON, victim) {

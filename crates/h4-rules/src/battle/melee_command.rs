@@ -14,7 +14,7 @@
 //!   lists in `CreatureStats`, so the caller passes them in [`StackRules`].
 
 use crate::battle::after_hit::{poison_from_hit, resolve_hits, AfterHit, Hit};
-use crate::battle::area_strike::others_struck;
+use crate::battle::area_strike::{others_struck, spread, Spread};
 use crate::battle::luck::TargetLuck;
 use crate::battle::melee::{
     abilities as melee_abilities, number_of_attacks, plan_melee_attack, plan_ranged_attack, AttackCount,
@@ -24,7 +24,7 @@ use crate::battle::retaliation::{
     can_retaliate, can_shoot, effects as retaliation_effects, Footprint, RetaliationCheck,
 };
 use crate::battle::state::{BattleState, Losses, UnitId, UnitKind};
-use crate::battle::unit_effects::{attack_with_effects, damage_with_effects, defense_with_effects};
+use crate::battle::unit_effects::{attack_with_effects, damage_with_effects, defense_with_effects, Surroundings};
 use crate::effects::effect;
 use crate::damage::{
     attack_hit, creature_defense_bonus, creature_offense, tenth, Attacker, Defender, HitOptions, School,
@@ -100,6 +100,8 @@ pub struct StrikeReport {
     pub simultaneous: bool,
     /// Damage the victim accepted (can be less than rolled).
     pub damage: i32,
+    /// The victim blocked the hit ([`crate::battle::block`]).
+    pub blocked: bool,
     pub losses: Losses,
     /// Everybody else the same blow hit: breath, hydra, three heads
     /// ([`crate::battle::area_strike`]). They don't strike back.
@@ -114,6 +116,7 @@ pub struct StrikeReport {
 pub struct Struck {
     pub victim: UnitId,
     pub damage: i32,
+    pub blocked: bool,
     pub losses: Losses,
 }
 
@@ -152,10 +155,17 @@ fn fighter(state: &BattleState, id: UnitId, rules: &StackRules, ranged: bool) ->
     };
     let effects: Vec<u8> = rules.effects.iter().filter_map(|&e| u8::try_from(e).ok()).collect();
     let (damage_low, damage_high) = damage_with_effects(damage_low, damage_high, &effects);
-    let offense = attack_with_effects(offense, ranged, &effects);
+    let aura = state.aura(id);
+    let around = Surroundings {
+        attack: aura.attack,
+        defense: aura.defense,
+        footing: state.footing(id),
+        at_sea: false, // battles at sea: #197
+    };
+    let offense = attack_with_effects(offense, ranged, &around, &effects);
     // The stance and the effects change the defense itself (`1f1a80`), not the separate
     // bonus that `defense_reduction` can cancel: a hero's skill doesn't help against them.
-    let defense_basic = defense_with_effects(defense_basic, ranged, state.is_defending(id), &effects);
+    let defense_basic = defense_with_effects(defense_basic, ranged, state.is_defending(id), &around, &effects);
     let total = unit.total_hits().ok_or("stack has no hit points")?;
     Ok(Fighter {
         id,
@@ -195,35 +205,52 @@ fn roll_strike(state: &mut BattleState, from: &Fighter, to: &Fighter, moved: i32
 
 /// One blow up to the pending damage: the victim, then everybody else it reaches
 /// (`16cfa0`, `16da90`), each with its own roll. The victim's hit comes first.
+/// `blocked`: the victim's block die, thrown before the blow. An arc blow (`16cfa0`)
+/// throws the dice of everybody it reaches itself, the victim's once more.
 fn blow(
     state: &mut BattleState,
     from: &Fighter,
     to: &Fighter,
     from_rules: &StackRules,
     moved: i32,
+    blocked: bool,
 ) -> Result<Vec<Hit>, String> {
+    let blocked = if matches!(spread(&from_rules.abilities), Some(Spread::Arc { .. })) { state.roll_block(to.id) } else { blocked };
     let others = others_struck(state, from.id, to.id, &from_rules.abilities);
     let damage = roll_strike(state, from, to, moved);
-    let mut hits = vec![melee_hit(state, from, to.id, damage)?];
+    let mut hits = vec![melee_hit(state, from, to.id, damage, blocked)?];
     for id in others {
         let other = fighter(state, id, &StackRules::of_unit(state, id), false)?;
+        let blocked = state.roll_block(id);
         let damage = roll_strike(state, from, &other, moved);
-        hits.push(melee_hit(state, from, id, damage)?);
+        hits.push(melee_hit(state, from, id, damage, blocked)?);
     }
     Ok(hits)
 }
 
-fn melee_hit(state: &mut BattleState, from: &Fighter, victim: UnitId, damage: i32) -> Result<Hit, String> {
-    let damage = state.add_damage(victim, damage, false)?;
-    let hit = Hit { striker: from.id, victim, damage, strikers: from.attacker.number, ranged: false };
+/// The end of the damage routine (`175ea0`): a blocked hit does nothing, any other goes
+/// through the victim's luck.
+fn melee_hit(
+    state: &mut BattleState,
+    from: &Fighter,
+    victim: UnitId,
+    damage: i32,
+    blocked: bool,
+) -> Result<Hit, String> {
+    let luck = state.luck(victim);
+    let damage = if blocked { 0 } else { state.add_damage_with_luck(victim, from.id, damage, false, luck)?.0 };
+    let hit = Hit { striker: from.id, victim, damage, blocked, strikers: from.attacker.number, ranged: false };
     poison_from_hit(state, &hit)?;
     Ok(hit)
 }
 
 /// The victims of one blow with their losses: the main one, then the others.
 fn struck(hits: &[Hit], losses: &[Losses]) -> (Struck, Vec<Struck>) {
-    let mut all: Vec<Struck> =
-        hits.iter().zip(losses).map(|(h, &losses)| Struck { victim: h.victim, damage: h.damage, losses }).collect();
+    let mut all: Vec<Struck> = hits
+        .iter()
+        .zip(losses)
+        .map(|(h, &losses)| Struck { victim: h.victim, damage: h.damage, blocked: h.blocked, losses })
+        .collect();
     let main = all.remove(0); // a blow always has its victim first
     (main, all)
 }
@@ -283,6 +310,9 @@ pub fn melee_attack(
         effects: &attacker_now.effects,
         shots: creature_shots(state, attacker),
     });
+    // The target's block die is thrown whether or not it can answer; the attacker's only
+    // if it will be struck back (`16ede0`).
+    let target_blocks = state.roll_block(target);
     let flag = state.retaliation_flag(target).ok_or("unknown target")?;
     let can_answer = can_retaliate(&RetaliationCheck {
         n: 1,
@@ -298,15 +328,17 @@ pub fn melee_attack(
         target: footprint(state, target)?,
         ..Default::default()
     });
+    let attacker_blocks = can_answer && state.roll_block(attacker);
     let target_can_act = can_act(state, target, &ctx.target);
     let plan = plan_melee_attack(&MeleeSituation {
         can_retaliate: can_answer,
         attacker_abilities: &ctx.attacker.abilities,
         defender_abilities: &ctx.target.abilities,
         defender_can_act: target_can_act,
+        attacker_blocks,
+        defender_blocks: target_blocks,
         moved: ctx.moved,
         attacks,
-        ..Default::default()
     });
     let unlimited = !plan.mark_retaliated.unwrap_or(true);
     if let Some(value) = plan.mark_retaliated {
@@ -328,8 +360,8 @@ pub fn melee_attack(
         face(state, target, attacker)?;
         let a = fighter(state, attacker, &ctx.attacker, false)?;
         let t = fighter(state, target, &ctx.target, false)?;
-        let by_attacker = blow(state, &a, &t, &ctx.attacker, ctx.moved)?;
-        let by_target = blow(state, &t, &a, &ctx.target, 0)?;
+        let by_attacker = blow(state, &a, &t, &ctx.attacker, ctx.moved, target_blocks)?;
+        let by_target = blow(state, &t, &a, &ctx.target, 0, attacker_blocks)?;
         let blows = [
             (Striker::Attacker, attacker, target, by_attacker, false),
             (Striker::Defender, target, attacker, by_target, true),
@@ -348,13 +380,15 @@ pub fn melee_attack(
                 retaliation: second,
                 simultaneous: second,
                 damage: main.damage,
+                blocked: main.blocked,
                 losses: main.losses,
                 others,
                 after: if second { std::mem::take(&mut after) } else { Vec::new() },
             });
         }
     } else if let Some(&(by, _, retaliation)) = rolled.first() {
-        strike(state, &mut report, attacker, target, ctx, by, retaliation)?;
+        let blocked = if by == Striker::Attacker { target_blocks } else { attacker_blocks };
+        strike(state, &mut report, attacker, target, ctx, (by, retaliation), blocked)?;
     }
 
     match plan.then {
@@ -367,7 +401,7 @@ pub fn melee_attack(
                 && state.unit(attacker).is_some_and(|u| u.alive());
             if alive && can_act(state, target, &ctx.target) {
                 state.set_retaliated(target, !unlimited)?;
-                strike(state, &mut report, attacker, target, ctx, Striker::Defender, true)?;
+                strike(state, &mut report, attacker, target, ctx, (Striker::Defender, true), attacker_blocks)?;
             }
             extra_strikes(state, &mut report, attacker, target, ctx, attacks - 1)?;
         }
@@ -397,8 +431,8 @@ fn strike(
     attacker: UnitId,
     target: UnitId,
     ctx: &MeleeContext,
-    by: Striker,
-    retaliation: bool,
+    (by, retaliation): (Striker, bool),
+    blocked: bool,
 ) -> Result<(), String> {
     let (from, to, from_rules, to_rules, moved) = match by {
         Striker::Attacker => (attacker, target, &ctx.attacker, &ctx.target, ctx.moved),
@@ -410,7 +444,7 @@ fn strike(
     face(state, from, to)?;
     let f = fighter(state, from, from_rules, false)?;
     let t = fighter(state, to, to_rules, false)?;
-    let hits = blow(state, &f, &t, from_rules, moved)?;
+    let hits = blow(state, &f, &t, from_rules, moved, blocked)?;
     let (losses, after) = resolve_hits(state, &hits)?;
     let (main, others) = struck(&hits, &losses);
     report.strikes.push(StrikeReport {
@@ -420,6 +454,7 @@ fn strike(
         retaliation,
         simultaneous: false,
         damage: main.damage,
+        blocked: main.blocked,
         losses: main.losses,
         others,
         after,
@@ -434,7 +469,7 @@ fn face(state: &mut BattleState, who: UnitId, whom: UnitId) -> Result<(), String
     state.turn(who, facing)
 }
 
-/// The attacker's further strikes: nobody answers them.
+/// The attacker's further strikes: nobody answers them, but the target may block each.
 fn extra_strikes(
     state: &mut BattleState,
     report: &mut MeleeReport,
@@ -444,7 +479,11 @@ fn extra_strikes(
     count: i32,
 ) -> Result<(), String> {
     for _ in 0..count.max(0) {
-        strike(state, report, attacker, target, ctx, Striker::Attacker, false)?;
+        if !can_act(state, attacker, &ctx.attacker) || !alive(state, target) {
+            break;
+        }
+        let blocked = state.roll_block(target);
+        strike(state, report, attacker, target, ctx, (Striker::Attacker, false), blocked)?;
     }
     Ok(())
 }
@@ -510,6 +549,7 @@ pub fn shoot(
         retaliation: false,
         simultaneous: false,
         damage: hit.damage,
+        blocked: hit.blocked,
         losses,
         others: Vec::new(),
         after,
@@ -555,14 +595,19 @@ fn fire(
     let f = fighter(state, from, from_rules, true)?;
     let t = fighter(state, to, to_rules, true)?;
     face(state, from, to)?;
+    let blocked = state.roll_block(to);
     let mut damage = roll_hit(state, &f, &t, HitOptions { ranged: true, ..HitOptions::default() });
     // `cmp ecx, 1; jle`: a penalty of 0 or 1 doesn't divide (a shot back needs no aim).
     if penalty > 1 {
         damage /= penalty;
     }
     damage = damage.max(1);
-    let (damage, luck) = state.add_damage_with_luck(to, from, damage, false, victim_luck)?;
-    let hit = Hit { striker: from, victim: to, damage, strikers: f.attacker.number, ranged: true };
+    let (damage, luck) = if blocked {
+        (0, TargetLuck::Normal)
+    } else {
+        state.add_damage_with_luck(to, from, damage, false, victim_luck)?
+    };
+    let hit = Hit { striker: from, victim: to, damage, blocked, strikers: f.attacker.number, ranged: true };
     poison_from_hit(state, &hit)?;
     Ok((hit, luck))
 }
@@ -652,7 +697,7 @@ pub fn ranged_attack(
         };
         // Only the shot back can fall together with another one.
         let simultaneous = retaliation && plan == ReturnFire::Simultaneous;
-        ShotReport { strike: StrikeReport { by, striker, victim, retaliation, simultaneous, damage: hit.damage, losses, others: Vec::new(), after }, luck }
+        ShotReport { strike: StrikeReport { by, striker, victim, retaliation, simultaneous, damage: hit.damage, blocked: hit.blocked, losses, others: Vec::new(), after }, luck }
     };
 
     let mut report = RangedReport::default();

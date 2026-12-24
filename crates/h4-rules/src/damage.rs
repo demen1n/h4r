@@ -376,8 +376,13 @@ pub struct Ability42Target {
     pub creature_hit_points: i32,
 }
 
-/// The whole last step of a hit (rva `1ee540`): ability 0x42's bonus, then the limits of
-/// [`finalize_damage`] (remaining hit points, then block).
+/// The last step of an **expected** hit (rva `1ee540`): ability 0x42's bonus, then the
+/// limits of [`finalize_damage`] (remaining hit points, then block).
+///
+/// The exe calls it only from the forecasts its AI compares (`1ee4d0`, `1eebf0`,
+/// `1ee6a0`), never for a real blow (`175ea0`): there the gaze kills after the hit
+/// (`battle::after_hit`), and `block` is a 30% chance to take nothing (`battle::block`),
+/// which the forecast turns into 30% less.
 ///
 /// Bonus of ability 0x42 (stone gaze), if the attacker has it, the target is none of
 /// undead / mechanical / elemental, and `effect` says the target is a creature the effect can touch:
@@ -415,7 +420,7 @@ pub fn finalize_attack_damage(
 
 /// Everything about one hit that isn't a property of the two creatures. Grouped in a struct
 /// so a caller names what it sets and leaves the rest at [`HitOptions::default`]
-/// (melee, no move, no wall in between, no damage dealt yet, ability 0x42 unknown).
+/// (melee, no move, no wall in between).
 #[derive(Debug, Clone)]
 pub struct HitOptions {
     /// A shot rather than a melee strike.
@@ -427,10 +432,6 @@ pub struct HitOptions {
     pub across_wall: AcrossWall,
     /// How strong the wall is, one of [`WALL_MULTIPLIERS`]; unused without a wall.
     pub wall_multiplier: f64,
-    /// Damage the target has already taken in this attack (see [`finalize_damage`]).
-    pub already_dealt: i32,
-    /// Answers for ability 0x42, or `None` if the caller can't give them (no bonus then).
-    pub ability_42: Option<Ability42Target>,
 }
 
 impl Default for HitOptions {
@@ -440,20 +441,19 @@ impl Default for HitOptions {
             moved: 0,
             across_wall: AcrossWall::No,
             wall_multiplier: WALL_MULTIPLIERS[0],
-            already_dealt: 0,
-            ability_42: None,
         }
     }
 }
 
-/// One hit from start to end, in the game's order: dice ([`roll_base_damage`]), modifiers
-/// ([`modify_damage`]), last step ([`finalize_attack_damage`]). All dice come from the one
-/// battle generator, so the order of the calls matters for the next roll too.
+/// The damage of one real hit (`1ee240`): dice ([`roll_base_damage`]), then modifiers
+/// ([`modify_damage`]). All dice come from the one battle generator, so the order of the
+/// calls matters for the next roll too.
 ///
 /// `dice` is any [`CombatDice`]: in a real battle pass the `BattleState`, which logs every
 /// roll; a bare `CombatRandom` is for exe vectors and tests.
 ///
-/// Not here (the caller's job): range and obstacle penalties, the target's luck.
+/// Not here (the caller's job): range and obstacle penalties, the target's block and luck;
+/// the target's hit points limit the damage when it is taken.
 pub fn attack_hit(
     attacker: &Attacker,
     defender: &Defender,
@@ -463,7 +463,7 @@ pub fn attack_hit(
 ) -> i32 {
     let base = roll_base_damage(attacker, defender.id, dice);
     log.push(DamageEvent::Rolled { damage: base });
-    let modified = modify_damage(
+    modify_damage(
         base,
         attacker,
         defender,
@@ -472,18 +472,10 @@ pub fn attack_hit(
         options.across_wall,
         options.wall_multiplier,
         log,
-    );
-    finalize_attack_damage(
-        modified,
-        attacker,
-        defender,
-        options.already_dealt,
-        options.ability_42.as_ref(),
-        log,
     )
 }
 
-/// The last limits (rva `1ee540`): no more than the target's remaining hit points
+/// The last limits of an expected hit (rva `1ee540`): no more than the target's remaining hit points
 /// (`already_dealt` is damage it has already taken in this attack), then `block` takes 30%
 /// off, rounding to nearest.
 ///
@@ -503,8 +495,7 @@ pub fn finalize_damage(damage: i32, defender: &Defender, already_dealt: i32, log
     damage
 }
 
-/// Convenience melee hit without resolved spell inputs. Use [`attack_hit`] when
-/// ability 0x42 needs an effect-targeting context.
+/// [`attack_hit`] for a melee blow.
 pub fn melee_hit(
     attacker: &Attacker,
     defender: &Defender,

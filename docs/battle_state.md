@@ -27,15 +27,15 @@ let mut restored = BattleState::from_json(&fixture)?;
 
 // Morale (#61, decomp/morale.md): the sides' strength on the first round, loss
 // penalties later; then each unit's effective morale. What the state doesn't keep
-// (abilities, effects, the member's map bonus, auras) comes from the caller.
+// (abilities, the member's map bonus) comes from the caller.
 restored.update_loss_penalties(|_| StrengthEffects::default());
 let nothing = |_: UnitId, _: u8| false;
 let sources = MoraleSources {
     member_bonus: 0,
     member_morale_effect: false,
-    influence: 0,
+    influence: restored.aura(ids[0]).morale,
     has_ability: &nothing,
-    has_effect: &|id| unit.has_effect(id),
+    has_effect: &|_| false,
 };
 restored.begin_initiative_round(&[
     (ids[0], InitiativeStats { speed: 5, morale: restored.morale(ids[0], &sources)? }),
@@ -270,6 +270,13 @@ if losses.died { /* the stack is gone; its body stays on the field */ }
 - последствия удара — в `StrikeReport::after`, для двух одновременных ударов — во втором.
 
 Правила — `decomp/after_hit.md`.
+
+## Герои и почва (#212)
+
+`aura(id)` — что дают существу герои его стороны (атака, защита, скорость, движение, удача,
+мораль), `footing(id)` — река, зыбучие пески, кусты на родной земле. `speed(id)` и `luck(id)` —
+с героями и эффектами. Удары, выстрелы, ходы и очередь учитывают всё это сами
+(`decomp/influence.md`).
 
 ## Действия и простой ИИ (#124, #125)
 

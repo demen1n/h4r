@@ -1347,6 +1347,7 @@ impl BattleState {
         }
         self.data.events.push(CombatEvent::Died { unit: id });
         self.clear_effects(id)?;
+        self.hero_fell(id)?;
         if self.data.turns.active == Some(id) {
             self.finish_turn()?;
         }

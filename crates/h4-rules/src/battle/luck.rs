@@ -2,8 +2,7 @@
 //! `1f2800`; read from the disassembly, `decomp/apply_damage.md`).
 //!
 //! One battle die with purpose `0x1b` is rolled per hit, and the **target's**
-//! luck decides what it means (the attacker's luck is a different thing: the
-//! multiplier in `damage::modify_damage`):
+//! luck decides what it means (the attacker's luck plays no part in the damage):
 //!
 //! ```text
 //! roll = dice(target, attacker, 0x1b) % 10
@@ -12,9 +11,9 @@
 //! ```
 //!
 //! Only one of them can happen: for a positive luck `-luck` is negative, and
-//! the roll is never below 0. Which callers ask for this roll is not known
-//! yet, so the caller decides; the luck number comes from the caller too
-//! (virtual slot `+0x34`, hero skills and artifacts are not ported).
+//! the roll is never below 0. Every blow and shot asks for it (`175ea0`), except a blocked
+//! one. The luck number (`1efb00`) is the bonus from the map, auras and effects; so far the
+//! battle doesn't know the first one ([`super::state::BattleState::luck`]; #213).
 
 /// What the roll did to the hit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

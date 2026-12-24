@@ -28,10 +28,16 @@ pub const SKILLS: [&str; 36] = [
 /// Numbers of the skills this module asks for. Mind the names: the interface calls
 /// `COMBAT` "melee", and `TOUGHNESS` is the primary skill "combat".
 pub mod skill {
+    pub const TACTICS: u8 = 0;
     pub const TOUGHNESS: u8 = 1;
+    pub const OFFENSE: u8 = 9;
+    pub const DEFENSE: u8 = 10;
+    pub const LEADERSHIP: u8 = 11;
     pub const COMBAT: u8 = 12;
     pub const ARCHERY: u8 = 13;
     pub const RESISTANCE: u8 = 14;
+    pub const PATHFINDING: u8 = 15;
+    pub const SEAMANSHIP: u8 = 16;
 }
 
 /// The secondary skills that add spell points (VA `0x989000`).

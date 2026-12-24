@@ -132,10 +132,10 @@ fn a_stunned_unit_loses_one_turn() {
 fn effects_against_each_other_cancel_and_change_the_numbers() {
     let (mut state, a, _) = battle(("peasant", 5), ("peasant", 5), 1);
     state.add_effect(a, effect::HASTE, 0).unwrap();
-    assert_eq!(state.unit(a).unwrap().effective_speed(), 9);
+    assert_eq!(state.speed(a), 9);
     state.add_effect(a, effect::SLOW, 0).unwrap();
     assert!(!has(&state, a, effect::HASTE));
-    assert_eq!(state.unit(a).unwrap().effective_speed(), 3);
+    assert_eq!(state.speed(a), 3);
 }
 
 #[test]
@@ -217,4 +217,58 @@ fn a_mantis_holds_its_prey_until_it_walks_away() {
     assert_eq!(state.unit(a).unwrap().body.holds, Some(t));
     state.kill(a, 200).unwrap();
     assert!(!has(&state, t, effect::BINDING), "a dead mantis holds nobody");
+}
+
+/// The dice of a purpose thrown so far, `(first, second)`.
+fn dice_of(state: &BattleState, wanted: u32) -> Vec<(u32, u32)> {
+    let of = |event: &CombatEvent| match event {
+        CombatEvent::Rolled { first, second, purpose, .. } if *purpose == wanted => Some((*first, *second)),
+        _ => None,
+    };
+    state.events().iter().filter_map(of).collect()
+}
+
+#[test]
+fn a_minotaur_blocks_a_third_of_the_hits_whole() {
+    let mut blocked = 0;
+    for seed in 0..300 {
+        let (mut state, peasant, minotaur) = battle(("peasant", 50), ("minotaur", 50), seed);
+        let report = strike(&mut state, peasant, minotaur);
+        let first = &report.strikes[0];
+        assert_eq!(first.victim, minotaur);
+        assert_eq!(dice_of(&state, 0x11), [(minotaur.0, 0)], "one die, the peasants can't block");
+        if first.blocked {
+            blocked += 1;
+            assert_eq!((first.damage, first.losses.killed), (0, 0));
+            // No luck die for it, and the answer comes after it, not together.
+            assert_eq!(dice_of(&state, 0x1b), [(peasant.0, minotaur.0)]);
+            assert!(!report.strikes[1].simultaneous);
+        } else {
+            assert!(first.damage > 0 && report.strikes[1].simultaneous);
+        }
+    }
+    assert!((70..=110).contains(&blocked), "about 30% of 300: {blocked}");
+}
+
+#[test]
+fn a_stunned_minotaur_blocks_nothing() {
+    let (mut state, peasant, minotaur) = battle(("peasant", 50), ("minotaur", 50), 1);
+    state.add_effect(minotaur, effect::STUN, 0).unwrap();
+    strike(&mut state, peasant, minotaur);
+    assert!(dice_of(&state, 0x11).is_empty());
+}
+
+#[test]
+fn fortune_makes_every_blow_weaker_and_misfortune_stronger() {
+    let damage = |luck: Option<u8>| {
+        let (mut state, peasant, squire) = battle(("peasant", 50), ("orc", 50), 5);
+        state.set_spells(SpellTable::from_records(&[]));
+        if let Some(id) = luck {
+            state.add_effect(squire, id, 0).unwrap();
+        }
+        strike(&mut state, peasant, squire).strikes[0].damage
+    };
+    let plain = damage(None);
+    assert_eq!(damage(Some(effect::FORTUNE)), plain * 2 / 3);
+    assert_eq!(damage(Some(effect::MISFORTUNE)), plain + plain / 2);
 }
