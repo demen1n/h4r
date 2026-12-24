@@ -492,7 +492,7 @@ virtual accessors and `t_battlefield_cell::get_creature`.
   --out crates/h4-rules/tests/battle_ground_vectors.tsv
 ```
 
-`battle_ground.py`: 60 grounds of an ordinary battlefield (`22bae0` from its start to the
+`battle_ground.py`: 60 grounds of an ordinary battlefield with the heights of their vertices (`22bae0` from its start to the
 drawing) on small maps with patches of ground, rivers, bridges and sieges. The native parts
 include the terrain map's constructor (`185300`), the row layout, the vertex heights and the
 combat RNG. Boundaries: the adventure map is a fixture, preset loading, the metatile layout

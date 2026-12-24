@@ -66,6 +66,11 @@ pub trait Clips {
     fn muzzle(&mut self, unit: &BattleUnit, facing: u8) -> Option<(i32, i32, i32)>;
     /// The unit's height in pixels.
     fn height(&mut self, unit: &BattleUnit) -> i32;
+
+    /// How far the ground is raised at a point in cells, in pixels.
+    fn ground(&self, _at: (f32, f32)) -> f32 {
+        0.
+    }
 }
 
 /// A missile or its impact as it looks now.
@@ -403,16 +408,20 @@ impl Playback {
         let corner = |unit: &BattleUnit| unit.position.map(|p| (p.at.0 * 16, p.at.1 * 16, i32::from(p.size)));
         let shooter = battle.unit(shooter)?;
         let muzzle = clips.muzzle(shooter, self.shown.get(&shooter.id)?.facing)?;
-        let (x, y, _) = corner(shooter)?;
-        let from = (x + muzzle.0, y + muzzle.1, muzzle.2);
+        let (x, y, size) = corner(shooter)?;
+        // Heights count from the ground under whoever shoots and is shot at.
+        let ground = |x: i32, y: i32| clips.ground((x as f32 / 16., y as f32 / 16.)) as i32;
+        let from = (x + muzzle.0, y + muzzle.1, muzzle.2 + ground(x + size * 8, y + size * 8));
         let to = match fell_on {
             // An area shot falls on the ground (`169130`).
-            Some((x, y)) => (x, y, 0),
+            Some((x, y)) => (x, y, ground(x, y)),
             // It aims at the middle of the victim, half its height up (`168ae0`).
             None => {
                 let victim = battle.unit(hits.first()?.victim)?;
                 let (x, y, size) = corner(victim)?;
-                (x + size * 8, y + size * 8, clips.height(victim) / 2)
+                let (x, y) = (x + size * 8, y + size * 8);
+                let ground = ground(x, y);
+                (x, y, clips.height(victim) / 2 + ground)
             }
         };
 
@@ -442,7 +451,7 @@ impl Playback {
             let Some(model) = flight.missile.impact else { continue };
             if let Some(clip) = clips.effect_clip(model, "cast_spell", 0) {
                 let at = (flight.to.0 as f32 / 16., flight.to.1 as f32 / 16.);
-                let effect = Effect { model: model.into(), action: "cast_spell", facing: 0, frame: 0, at, height: 0. };
+                let effect = Effect { model: model.into(), action: "cast_spell", facing: 0, frame: 0, at, height: flight.to.2 as f32 };
                 impacts.push(Impact { effect, clip, clock: 0. });
             }
         }

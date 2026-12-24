@@ -14,6 +14,7 @@ use h4_state::GameState;
 
 use crate::battle::action::{next_turn, options, perform, ActionReport};
 use crate::battle::ground::{BattleGround, BattlePlace};
+use crate::battle::ground_heights::Heights;
 use crate::battle::scenery::Scenery;
 use crate::battle::start::{start, BattleFiles};
 use crate::battle::state::UnitId;
@@ -30,6 +31,8 @@ pub struct MapBattle {
     pub battle: BattleState,
     /// What stands on the field, for drawing it.
     pub scenery: Scenery,
+    /// How far the ground is raised, for drawing it.
+    pub heights: Heights,
     attacker: ArmyId,
     defender: ArmyId,
 }
@@ -54,7 +57,7 @@ impl MapBattle {
         let place = BattlePlace { at: d.at, on_bridge: false, siege: false };
         let ground = BattleGround::from_map(&state.map, place, seed);
         let (battle, scenery) = start(a, d, creatures, &ground, seed, files)?;
-        Ok(MapBattle { battle, scenery, attacker, defender })
+        Ok(MapBattle { battle, scenery, heights: ground.heights, attacker, defender })
     }
 
     pub fn is_over(&self) -> bool {

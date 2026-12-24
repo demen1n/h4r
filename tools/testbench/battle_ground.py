@@ -15,6 +15,7 @@ the global random numbers (4ed0af) of the constructor are skipped; the direction
 
 A line of the output: seed siege bridge row col, the map's rows and the field's rows, each
 `start:tiles`, joined by `/`. A tile is a letter, `a` + terrain id; upper case = second kind.
+Then the vertex heights, rows of `start:heights`, two hex digits each.
 See decomp/battle_ground.md.
 """
 import argparse
@@ -137,7 +138,18 @@ class Bench:
         for r in range(o.read_word(impl + 4)):
             offset, start, end = struct.unpack('<iii', self.uc.mem_read(table + 12 * r, 12))
             field.append((start, [o.read_word(tiles + 8 * (offset + c)) & 0x3f for c in range(start, end)]))
-        return field
+        return field, self.vertices(impl)
+
+    def vertices(self, impl):
+        """Vertex heights by row: a second grid of the same kind at +0x30, 4 bytes a vertex."""
+        o, grid = self.o, impl + 0x30
+        table = o.read_word(o.read_word(grid + 0x14) + 8)
+        heights = []
+        for r in range(o.read_word(grid)):
+            offset, start, end = struct.unpack('<iii', self.uc.mem_read(table + 12 * r, 12))
+            data = self.uc.mem_read(o.read_word(grid + 0x20) + 4 * (offset + start), 4 * (end - start))
+            heights.append((start, list(struct.unpack('<%dH' % (2 * (end - start)), data))[::2]))
+        return heights
 
     def start(self, rva, args, this):
         """Like `call`, but the function is left at DRAWING instead of its return."""
@@ -157,6 +169,10 @@ def text(rows):
         c = chr(ord('a') + (tile & 0x1f))
         return c.upper() if tile & 0x20 else c
     return '/'.join('%d:%s' % (start, ''.join(map(letter, tiles))) for start, tiles in rows)
+
+
+def height_text(heights):
+    return '/'.join('%d:%s' % (start, bytes(row).hex()) for start, row in heights)
 
 
 def scenario(rng, i):
@@ -197,11 +213,11 @@ def main():
     parser.add_argument('--count', type=int, default=60)
     args = parser.parse_args()
     bench, rng = Bench(args.exe), random.Random(202)
-    lines = ['# tools/testbench/battle_ground.py: seed siege bridge row col map field']
+    lines = ['# tools/testbench/battle_ground.py: seed siege bridge row col map field heights']
     for i in range(args.count):
         rows, at, seed, siege, bridge = scenario(rng, i)
-        field = bench.run(rows, at, seed, siege, bridge)
-        lines.append(' '.join(map(str, (seed, siege, bridge, *at, text(rows), text(field)))))
+        field, heights = bench.run(rows, at, seed, siege, bridge)
+        lines.append(' '.join(map(str, (seed, siege, bridge, *at, text(rows), text(field), height_text(heights)))))
     args.out.write_text('\n'.join(lines) + '\n')
     print(len(lines) - 1, 'scenarios')
 

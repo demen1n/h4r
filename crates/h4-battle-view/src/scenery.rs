@@ -59,6 +59,9 @@ pub struct SceneryPart {
 
 /// A scenery model: its pictures and its segments for the battlefield grid.
 pub struct Scenery {
+    /// The middle of the whole model, in cells from its origin. All its pieces are raised
+    /// like the ground there (`237940`).
+    pub middle: (f32, f32),
     pub parts: Vec<SceneryPart>,
     pub details: String,
     /// Every segment, relative to the model origin, with occupant IDs 1, 2, … in
@@ -104,7 +107,9 @@ pub fn load_scenery(res: &Resources, name: &str, shadow: bool) -> Result<Scenery
             segment: index,
         });
     }
+    let [rows, columns] = model.header.properties.map(f32::from);
     Ok(Scenery {
+        middle: (rows / 2., columns / 2.),
         parts,
         collision: PlacedObstacle::all_segments(&model)?,
         details: format!(
