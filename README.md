@@ -238,6 +238,7 @@ cargo run -p h4-formats --example check_combat_actors -- "/path/to/Heroes IV/dat
 | `h4-state` | Game state as plain data, without graphics or rules |
 | `h4-rules` | Game rules and state transitions, without graphics |
 | `h4-terrain` | Ground pictures from the game's metatiles, shared by the map and the battlefield |
+| `h4-ui` | Interface foundation: coordinates, clicks, focus, text in the game's fonts |
 | `h4-battle-view` | Battlefield drawing and clicks, shared by the game and the viewers |
 | `h4-game` | Adventure map prototype with the battle screen, rendering, and input |
 | `h4-viewer` | Animation and battlefield viewers, the battle sandbox, and PNG export |

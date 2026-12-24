@@ -25,7 +25,8 @@ The foundation is in place: we read most of the graphics and data, the exe is an
 | Tables (creatures, spells, skills, artifacts, buildings, heroes) | 13 of 13 in TSV |
 | Creature and hero animations (`actor_sequence`) | 13,336 of 13,336, with shadows and anchor point |
 | Map animation descriptions (`adv_actor`) | 154 of 154: speeds, step lengths |
-| Interface (`layers`), some fonts | read |
+| Interface (`layers`) | read |
+| Fonts (`font`) | 21 of 21, line breaking checked against the executed exe |
 | Terrain (`terrain`) | 61 of 61, tiling rule found |
 | Terrain transitions | format and mask codes worked out, priority from the exe |
 | `heroes4.exe` in Ghidra | ~55k functions, 5293 names transferred from the English version |
@@ -81,7 +82,7 @@ The stage is closed when every resource in the archives reads without errors and
 | `.h4c` maps | 106 maps | real maps and campaigns | stage 3 |
 | `combat_actor`, `combat_object`, `battlefield_preset_map` | 158 + 1048 + 24 | combat: creatures, obstacles, battlefield backgrounds | stage 4 |
 | `castle` | 19 | town screens | stage 5 |
-| `strings.*`, `bitmap_raw`, remaining fonts | 5 + 3 + 21 | interface texts, menu backgrounds, labels | stage 6 |
+| `strings.*`, `bitmap_raw`, fonts (all read) | 5 + 3 + 21 | interface texts, menu backgrounds, labels | stage 6 |
 | sound (PCM/MP3), Bink video | 1028 sounds, videos | sound is already understood; Bink via a ready-made decoder or ffmpeg | stage 9 |
 
 The method is the same as before: look at the bytes, find the function that reads it in the exe (by cross-references and RTTI), decompile it, write a reader in `h4-formats` and run it over all files of that type.
@@ -196,8 +197,10 @@ The result: all game screens built from the original graphics, with the Russian 
 
 A full screen system isn't needed for early prototypes. Only the UI foundation is developed alongside the map and combat: mouse and keyboard input, a single coordinate and scaling system, text and image output, clicks and focus, basic windows and tooltips. On Retina and non-standard resolutions we check right away that a click lands on the right element (the prototype already converts mouse coordinates to map tiles with scale taken into account).
 
+The foundation is done (#108): the `h4-ui` crate has interface units (a whole number of real pixels each, at least 800×600 units on a screen), what is under the mouse and clicks, the keyboard focus, and text. The texts of the map and the battle in `h4-game` use it.
+
 1. Window system: buttons (`layers.button.*`, already read), scrolling, lists, right-click tooltips.
-2. The original's fonts and cp1251 text output.
+2. The original's fonts and cp1251 text output: done (#24, #109).
 3. The adventure map frame: heroes and towns panel, resources, date, minimap.
 4. Screens: town, hero, spellbook, army exchange, kingdom overview, object dialogs.
 5. Combat interface: panel, log, surrender/retreat, results.
@@ -329,6 +332,7 @@ Real maps, the state model, the vertical slice and the minimal testbench already
 - [x] `combat_actor` v5/v6: 158 resources, reference and decoding checks, the `--combat` viewer; derived animations aren't implemented yet
 - [x] Animations in battle (#58): walks, flights, blows, shots, flinches and deaths from the action's report, with the game's timing (`h4_battle_view::playback`, `decomp/combat_animation.md`), with missiles (#243, `decomp/missiles.md`)
 - [x] Strikes at several targets (#220): breaths, hydra, three heads (`battle::area_strike`, `decomp/area_strike.md`), checked against the executed exe
+- [x] The interface foundation and fonts (#108, #109, #24): `h4-ui`, `h4_formats::font`, `decomp/font.md`; next are buttons (#110) and the battle panel (#115)
 - [x] CI for macOS, Linux and Windows: build of all targets and tests without game data
 - [x] English and Russian READMEs, status table, map screenshots and a CI badge
 - [x] GPL-3.0-or-later, `LICENSING.md`, dependency check in `THIRD_PARTY.md`

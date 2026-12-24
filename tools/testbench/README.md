@@ -559,3 +559,12 @@ effect 0x1f. The getter's other modifiers are absent from the fixture.
 `area_strike.py`: who a spreading melee blow hits (`decomp/area_strike.md`). 400 random blows of
 breath, arc breath, hydra and three-headed creatures through the original list builders `16cc40`,
 `16cf50` and `16d4c0`; the damage and the order of the whole strike are not executed.
+
+```sh
+.venv/bin/python tools/testbench/text_wrap.py --exe bin/heroes4.exe \
+  --out crates/h4-formats/tests/fixtures/text_wrap.tsv
+```
+
+`text_wrap.py`: the width of a line (`31bb60`) and breaking a text into lines (`31be80`),
+executed whole with the exe's own `std::string` and `std::vector` code: 7 made-up fonts,
+322 lines and 966 texts. No game fonts or texts are used.

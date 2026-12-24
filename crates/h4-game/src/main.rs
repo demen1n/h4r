@@ -14,6 +14,7 @@
 mod actor_view;
 mod armies;
 mod battle_screen;
+mod fonts;
 mod mover;
 mod object_view;
 mod play;
@@ -36,11 +37,13 @@ use h4_rules::placement::{place_random_objects, Setup};
 use h4_rules::random::GlobalRandom;
 use h4_state::army::{Army, Hero, Slot, Stack};
 use h4_state::{GameState, Player};
+use h4_ui::{Align, Ink, Input, Screen, Ui};
 use macroquad::prelude::*;
 
 use actor_view::Actors;
 use armies::ArmyLooks;
 use battle_screen::BattleOrder;
+use fonts::{Fonts, BAND, MARGIN};
 use mover::Mover;
 use object_view::{ObjectKind, Placed, Strip};
 use play::{view_pos, BattleSettings, Hover, Play};
@@ -50,6 +53,11 @@ use world::{Pos, Terrain, World};
 
 /// Until there is a menu to choose it: "intermediate" (see `GameState::difficulty`).
 const DIFFICULTY: usize = 1;
+
+/// Heights of the bands with text over the map, in interface units. The lower one has room
+/// for two lines, for narrow windows.
+const TOP: f32 = 72.;
+const BOTTOM: f32 = 40.;
 
 /// What part of the map is on screen: `pos` is the map pixel at the window's top-left.
 pub struct Camera {
@@ -386,6 +394,11 @@ async fn main() {
         log::error!("battle data: {e}");
         std::process::exit(1);
     });
+    let fonts = Fonts::load(&res).unwrap_or_else(|e| {
+        log::error!("fonts: {e}");
+        std::process::exit(1);
+    });
+    let mut ui = Ui::new(Screen::current());
     let actors = Actors::new(&res);
     let looks = ArmyLooks::new(&res);
     // H4_SCREENSHOT=file.png: save one frame after things have loaded, then quit (for testing)
@@ -431,6 +444,7 @@ async fn main() {
         let dt = get_frame_time();
         time += dt;
         let mouse = Vec2::from(mouse_position());
+        ui.begin(Screen::current(), Input::read());
 
         // a battle takes the whole window and all orders until it is over
         if play.in_battle() {
@@ -442,10 +456,10 @@ async fn main() {
                     None => {}
                 }
             }
-            play.read_battle_input();
+            play.read_battle_input(&mut ui);
             play.update(&res, &actors, &looks, dt);
             log_new_message(&play, &mut last_message);
-            play.draw_battle(&res);
+            play.draw_battle(&res, &ui, &fonts);
             frames += 1;
             let idle = orders.is_empty() && play.battle_waits_for_order();
             idle_battle_frames = if idle { idle_battle_frames + 1 } else { 0 };
@@ -459,6 +473,10 @@ async fn main() {
             next_frame().await;
             continue;
         }
+
+        // the text lies over the map: a click on it is not a click on the map
+        ui.cover(ui.screen.top_band(TOP));
+        ui.cover(ui.screen.bottom_band(BOTTOM));
 
         // scrolling and zoom
         let mut scroll = Vec2::ZERO;
@@ -526,7 +544,7 @@ async fn main() {
             }
         }
         let hover = relief.pick(&iso, camera.to_map(mouse));
-        if is_mouse_button_pressed(MouseButton::Left) {
+        if is_mouse_button_pressed(MouseButton::Left) && ui.pointer_is_free() {
             play.walk_to(hover);
         }
         if let Some(Order::At(col, row)) = order {
@@ -612,25 +630,25 @@ async fn main() {
         draw_diamond(&camera, &iso, &relief, hover, color);
 
         // a dark band under the text, so it reads over trees and snow
-        draw_rectangle(0.0, 0.0, screen_width(), 78.0, Color::new(0.0, 0.0, 0.0, 0.55));
-        draw_rectangle(0.0, screen_height() - 30.0, screen_width(), 30.0, Color::new(0.0, 0.0, 0.0, 0.55));
-        draw_text(play.status(), 12.0, 24.0, 24.0, WHITE);
+        let screen = &ui.screen;
+        let (top, bottom) = (screen.top_band(TOP), screen.bottom_band(BOTTOM));
+        screen.fill(top, BAND);
+        screen.fill(bottom, BAND);
+        fonts.title.draw(screen, &play.status(), vec2(MARGIN, 5.), Ink::light(WHITE));
         let under = play.army_at(hover).unwrap_or_default();
-        draw_text(
-            format!("level {level} (U: switch)   tile {},{}   zoom x{:.2}   {} fps   {under}", hover.col, hover.row, camera.zoom, get_fps()),
-            12.0,
-            46.0,
-            18.0,
-            LIGHTGRAY,
+        let place = format!(
+            "level {level} (U: switch)   tile {},{}   zoom x{:.2}   {} fps   {under}",
+            hover.col,
+            hover.row,
+            camera.zoom,
+            get_fps()
         );
-        draw_text(&play.message, 12.0, 68.0, 20.0, YELLOW);
-        draw_text(
-            "click: walk / attack   tab: next army   U: level   enter: end turn   space: centre   right drag / arrows: scroll   wheel / - =: zoom",
-            12.0,
-            screen_height() - 12.0,
-            18.0,
-            LIGHTGRAY,
-        );
+        fonts.text.draw(screen, &place, vec2(MARGIN, 30.), Ink::light(LIGHTGRAY));
+        fonts.text.draw(screen, &play.message, vec2(MARGIN, 50.), Ink::light(YELLOW));
+        let keys = "click: walk / attack   tab: next army   U: level   enter: end turn   space: centre   \
+                    right drag / arrows: scroll   wheel / - =: zoom";
+        let area = Rect::new(MARGIN, bottom.y + 4., bottom.w - 2. * MARGIN, bottom.h - 4.);
+        fonts.text.draw_in(screen, keys, area, Align::Left, Ink::light(LIGHTGRAY));
 
         frames += 1;
         if let Some(path) = &screenshot {

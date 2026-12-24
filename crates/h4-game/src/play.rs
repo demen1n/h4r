@@ -25,10 +25,12 @@ use h4_rules::random::GlobalRandom;
 use h4_rules::turns;
 use h4_state::army::{Army, ArmyId, Slot, Stack};
 use h4_state::GameState;
+use h4_ui::Ui;
 
 use crate::actor_view::Actors;
 use crate::armies::ArmyLooks;
 use crate::battle_screen::{BattleOrder, BattleScreen};
+use crate::fonts::Fonts;
 use crate::mover::Mover;
 use crate::world::Pos;
 
@@ -289,9 +291,9 @@ impl Play {
     }
 
     /// Mouse and keyboard during a battle on screen.
-    pub fn read_battle_input(&mut self) {
+    pub fn read_battle_input(&mut self, ui: &mut Ui) {
         let Some(Fight { battle, screen: Some(screen), .. }) = &mut self.battle else { return };
-        if let Some(order) = screen.read_input(battle) {
+        if let Some(order) = screen.read_input(ui, battle) {
             screen.order(battle, order);
         }
     }
@@ -303,9 +305,9 @@ impl Play {
         }
     }
 
-    pub fn draw_battle(&mut self, res: &Resources) {
+    pub fn draw_battle(&mut self, res: &Resources, ui: &Ui, fonts: &Fonts) {
         if let Some(Fight { battle, screen: Some(screen), .. }) = &mut self.battle {
-            screen.draw(res, battle);
+            screen.draw(res, ui, fonts, battle);
         }
     }
 

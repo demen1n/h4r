@@ -12,14 +12,17 @@ use h4_formats::archive::Resources;
 use h4_rules::battle::action::{options, perform, Action, ActionReport, Options};
 use h4_rules::battle::Side;
 use h4_rules::map_battle::MapBattle;
+use h4_ui::{Align, Ink, Screen, Ui};
 use macroquad::prelude::*;
+
+use crate::fonts::{Fonts, BAND, MARGIN};
 
 /// Seconds between one action's end and the computer's next one.
 const AI_PAUSE: f32 = 0.3;
-/// Room for the text above the field.
-const TOP: f32 = 130.;
-/// The line with the keys below the field.
-const BOTTOM: f32 = 30.;
+/// Room for the text above the field, in interface units.
+const TOP: f32 = 118.;
+/// The keys below the field: two lines, for narrow windows.
+const BOTTOM: f32 = 40.;
 const LOG_LINES: usize = 4;
 
 /// What the player can say during a battle.
@@ -157,7 +160,10 @@ impl BattleScreen {
     }
 
     /// The order the mouse or the keyboard gives in this frame.
-    pub fn read_input(&mut self, battle: &MapBattle) -> Option<BattleOrder> {
+    pub fn read_input(&mut self, ui: &mut Ui, battle: &MapBattle) -> Option<BattleOrder> {
+        // the text lies over the field: a click on it is not a click on the field
+        ui.cover(ui.screen.top_band(TOP));
+        ui.cover(ui.screen.bottom_band(BOTTOM));
         if is_key_pressed(KeyCode::G) {
             self.grid = !self.grid;
         }
@@ -177,29 +183,35 @@ impl BattleScreen {
         } else if is_key_pressed(KeyCode::D) {
             Some(BattleOrder::Defend)
         } else if clicked {
-            click_under_mouse(&layout()).map(BattleOrder::Click)
+            click_under_mouse(ui).map(BattleOrder::Click)
         } else {
             None
         }
     }
 
-    pub fn draw(&mut self, res: &Resources, battle: &MapBattle) {
-        let layout = layout();
+    /// Uses the pointer as [`Self::read_input`] left it in this frame.
+    pub fn draw(&mut self, res: &Resources, ui: &Ui, fonts: &Fonts, battle: &MapBattle) {
+        let screen = &ui.screen;
+        let layout = layout(screen);
         let state = &battle.battle;
-        let under_mouse = self.options.as_ref().and_then(|options| preview(state, options, click_under_mouse(&layout)?));
+        let under_mouse = self.options.as_ref().and_then(|options| preview(state, options, click_under_mouse(ui)?));
         let place = under_mouse.as_ref().and_then(|p| p.place);
         let marks = Marks { active: state.turns().active, place, grid: self.grid };
         self.view.draw(res, state, &layout, &marks, self.clock);
 
-        draw_rectangle(0., 0., screen_width(), TOP, Color::new(0., 0., 0., 0.55));
-        draw_text(self.headline(battle, under_mouse.as_ref()), 12., 24., 22., WHITE);
+        let top = screen.top_band(TOP);
+        screen.fill(top, BAND);
+        fonts.title.draw(screen, &self.headline(battle, under_mouse.as_ref()), vec2(MARGIN, 6.), Ink::light(WHITE));
         for (i, line) in self.log.iter().rev().take(LOG_LINES).enumerate() {
-            draw_text(line, 12., 48. + 19. * i as f32, 18., LIGHTGRAY);
+            let at = vec2(MARGIN, 32. + fonts.text.line_height() * i as f32);
+            fonts.text.draw(screen, line, at, Ink::light(LIGHTGRAY));
         }
-        draw_rectangle(0., screen_height() - BOTTOM, screen_width(), BOTTOM, Color::new(0., 0., 0., 0.55));
+        let bottom = screen.bottom_band(BOTTOM);
+        screen.fill(bottom, BAND);
         let auto = if self.auto { "A: take command" } else { "A: let the computer play" };
         let keys = format!("click: move / attack   Shift+click: strike, don't shoot   W: wait   D: defend   {auto}   G: grid");
-        draw_text(&keys, 12., screen_height() - 11., 18., LIGHTGRAY);
+        let area = Rect::new(MARGIN, bottom.y + 4., bottom.w - 2. * MARGIN, bottom.h - 4.);
+        fonts.text.draw_in(screen, &keys, area, Align::Left, Ink::light(LIGHTGRAY));
     }
 
     fn headline(&self, battle: &MapBattle, under_mouse: Option<&Preview>) -> String {
@@ -226,13 +238,15 @@ impl BattleScreen {
     }
 }
 
-/// What a click would be now. `None` over the text above the field.
-fn click_under_mouse(layout: &Layout) -> Option<Click> {
-    let mouse = Vec2::from(mouse_position());
+/// What a click would be now. `None` when the mouse is over the text, not the field.
+fn click_under_mouse(ui: &Ui) -> Option<Click> {
     let melee = is_key_down(KeyCode::LeftShift) || is_key_down(KeyCode::RightShift);
-    (mouse.y >= TOP).then(|| Click { cell: layout.cell_at(mouse), melee })
+    let cell = layout(&ui.screen).cell_at(mouse_position().into());
+    ui.pointer_is_free().then_some(Click { cell, melee })
 }
 
-fn layout() -> Layout {
-    Layout::fit(vec2(screen_width(), screen_height() - BOTTOM), TOP)
+/// The field fills the window between the two bands of text.
+fn layout(screen: &Screen) -> Layout {
+    let window = screen.size * screen.scale;
+    Layout::fit(window - vec2(0., BOTTOM * screen.scale), TOP * screen.scale)
 }

@@ -10,12 +10,13 @@ use std::collections::HashMap;
 use h4_formats::adv_actor::DIRECTIONS;
 use h4_formats::archive::Resources;
 use h4_formats::combat_actor::CombatActorModel;
-use h4_formats::sprite::{ActorSequence, Rect};
+use h4_formats::sprite::{ActorSequence, Rect as Area};
 use h4_rules::battle::action::ActionReport;
 use h4_rules::battle::scenery::Scenery as PlacedScenery;
 use h4_rules::battle::state::{BattleState, BattleUnit, CombatEvent, UnitId};
 use h4_rules::battle::Side;
 use h4_rules::battlefield::CombatFootprint;
+use h4_ui::{Ink, Screen, TextFont};
 use macroquad::prelude::*;
 
 use crate::files::BattleData;
@@ -83,7 +84,7 @@ fn field_point(x: f32, y: f32) -> Vec2 {
 /// One loaded animation: frames with their placement relative to the feet.
 struct Animation {
     frames: Vec<Texture2D>,
-    area: Rect,
+    area: Area,
     offset: Vec2,
     fps: u8,
     /// See [`Clip::key_frame`].
@@ -203,6 +204,8 @@ pub struct BattleView {
     pictures: HashMap<usize, Scenery>,
     sprites: Sprites,
     playback: Playback,
+    /// For the stack sizes.
+    numbers: TextFont,
 }
 
 /// A unit as it is on the screen now.
@@ -254,6 +257,7 @@ impl BattleView {
             pictures,
             sprites: Sprites::default(),
             playback: Playback::new(battle),
+            numbers: TextFont::load(res, "prose_antique.14")?,
         })
     }
 
@@ -356,7 +360,7 @@ impl BattleView {
 
         // Stack sizes on top, so trees don't hide them.
         for picture in &standing {
-            draw_count(picture, layout);
+            draw_count(&self.numbers, picture, layout);
         }
     }
 }
@@ -407,11 +411,16 @@ fn draw_frame(anim: &Animation, frame: usize, feet: Vec2, layout: &Layout) {
     });
 }
 
-/// How many creatures, or how many hit points the hero has left.
-fn draw_count(picture: &UnitPicture, layout: &Layout) {
-    let center = layout.to_window(picture.feet());
-    draw_rectangle(center.x - 14., center.y + 4., 28., 16., Color::new(0., 0., 0., 0.7));
-    draw_text(picture.shown.number.to_string(), center.x - 11., center.y + 17., 18., WHITE);
+/// How many creatures, or how many hit points the hero has left. The place and the size are
+/// ours, not checked against the game.
+fn draw_count(font: &TextFont, picture: &UnitPicture, layout: &Layout) {
+    let screen = Screen::current();
+    let number = picture.shown.number.to_string();
+    let size = vec2(font.width(&number) + 6., font.line_height() + 1.);
+    let feet = screen.to_units(layout.to_window(picture.feet()));
+    let corner = (feet + vec2(-size.x / 2., 4.)).round();
+    screen.fill(Rect::new(corner.x, corner.y, size.x, size.y), Color::new(0., 0., 0., 0.7));
+    font.draw(&screen, &number, corner + vec2(3., 0.), Ink::light(WHITE));
 }
 
 #[cfg(test)]

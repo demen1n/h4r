@@ -27,6 +27,11 @@ pub fn encode_char(c: char) -> Option<u8> {
     HIGH.iter().position(|&h| h == c).map(|i| 0x80 + i as u8)
 }
 
+/// Text as cp1251 bytes, for the game's fonts. Characters cp1251 lacks become `?`.
+pub fn encode(text: &str) -> Vec<u8> {
+    text.chars().map(|c| encode_char(c).unwrap_or(b'?')).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -47,5 +52,6 @@ mod tests {
         }
         assert_eq!(encode_char('€'), Some(0x88));
         assert_eq!(encode_char('中'), None);
+        assert_eq!(encode("Ёж 中"), [0xa8, 0xe6, b' ', b'?']);
     }
 }
