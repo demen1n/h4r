@@ -429,6 +429,26 @@ fn a_new_day_in_a_town_brings_dead_heroes_back() {
 }
 
 #[test]
+fn a_dead_hero_is_not_left_alone() {
+    let mut g = game();
+    let castle = put(&mut g, Some(0), Content::Town(town(&[])));
+    let mut army = soldiers(10);
+    army.slots[6] = Some(Slot::Hero(Hero { dead: true, ..Hero::new(0, true) }));
+    let id = come(&mut g, army);
+    // the last living may not go, but a part of them or the dead hero first
+    let to = Place::Garrison(castle);
+    assert_eq!(armies::transfer(&mut g, id, 0, None, to), Err(TransferError::DeadLeftAlone));
+    assert_eq!(armies::transfer(&mut g, id, 0, Some(4), to), Ok(()));
+    assert_eq!(armies::transfer(&mut g, id, 6, None, to), Ok(()));
+    assert_eq!(armies::transfer(&mut g, id, 0, None, to), Ok(()));
+    assert!(g.army(id).is_none());
+    // a town may keep one, but it doesn't march out alone
+    let garrison = g.garrison(castle).unwrap().id;
+    g.army_mut(garrison).unwrap().army.slots[0] = None;
+    assert_eq!(armies::march_out(&mut g, castle), Err(TransferError::DeadLeftAlone));
+}
+
+#[test]
 fn a_mill_pays_at_once_and_every_week() {
     let tables = tables();
     let mut rng = GlobalRandom::new(1);

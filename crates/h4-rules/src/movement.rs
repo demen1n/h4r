@@ -170,7 +170,7 @@ fn modifier(_army: &Army, slot: &Slot, creatures: &[CreatureStats]) -> f64 {
 }
 
 /// The members that count: stacks with creatures and living heroes.
-fn living(army: &Army) -> impl Iterator<Item = (usize, &Slot)> {
+pub(crate) fn living(army: &Army) -> impl Iterator<Item = (usize, &Slot)> {
     army.slots.iter().enumerate().filter_map(|(i, s)| match s {
         Some(Slot::Creatures(c)) if c.count > 0 => Some((i, s.as_ref().expect("matched Some"))),
         Some(Slot::Hero(h)) if !h.dead => Some((i, s.as_ref().expect("matched Some"))),

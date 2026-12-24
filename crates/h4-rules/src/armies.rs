@@ -7,6 +7,8 @@ use h4_state::army::{Army, ArmyId, MapArmy, Slot, Stack, SLOTS};
 use h4_state::map::{terrain, ObjectId};
 use h4_state::{GameState, Pos};
 
+use crate::movement::living;
+
 /// Where a member goes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Place {
@@ -24,6 +26,8 @@ pub enum TransferError {
     /// The slot is empty, or has fewer creatures.
     NoSuchMember,
     NoRoom,
+    /// Only dead heroes would be left on the map, and nobody could fight or move them.
+    DeadLeftAlone,
 }
 
 impl std::fmt::Display for TransferError {
@@ -33,6 +37,7 @@ impl std::fmt::Display for TransferError {
             TransferError::TooFar => "too far away",
             TransferError::NoSuchMember => "nobody to move",
             TransferError::NoRoom => "no room there",
+            TransferError::DeadLeftAlone => "a dead hero can't stay alone",
         })
     }
 }
@@ -121,6 +126,13 @@ pub fn transfer(state: &mut GameState, from: ArmyId, slot: usize, count: Option<
         (whole, _) => (whole.clone(), None),
     };
     let left = giver.movement_left[slot];
+    if giver.garrison_of.is_none() && staying.is_none() {
+        let mut others = giver.army.clone();
+        others.slots[slot] = None;
+        if !others.is_empty() && living(&others).next().is_none() {
+            return Err(TransferError::DeadLeftAlone);
+        }
+    }
 
     let there = receiver.and_then(|id| state.army(id));
     let (mut army, mut movement) = there.map(|a| (a.army.clone(), a.movement_left)).unwrap_or_default();
@@ -151,7 +163,11 @@ pub fn transfer(state: &mut GameState, from: ArmyId, slot: usize, count: Option<
 /// The garrison marches out and stands at a door as an army of the map.
 pub fn march_out(state: &mut GameState, object: ObjectId) -> Result<ArmyId, TransferError> {
     own_object(state, object)?;
-    let garrison = state.garrison(object).ok_or(TransferError::NoSuchMember)?.id;
+    let garrison = state.garrison(object).ok_or(TransferError::NoSuchMember)?;
+    if living(&garrison.army).next().is_none() {
+        return Err(TransferError::DeadLeftAlone);
+    }
+    let garrison = garrison.id;
     let doors = state.object(object).map(|o| o.doors.clone()).unwrap_or_default();
     let free = |at: Pos| {
         let ok = state.map.tile(at).is_some_and(|t| t.inside && !t.blocked && (t.bridge || t.terrain != terrain::WATER));
