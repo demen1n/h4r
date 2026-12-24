@@ -59,6 +59,9 @@ struct Fight {
     enemy: String,
     /// `None`: the computer plays both sides and only the result is told.
     screen: Option<BattleScreen>,
+    /// The battle has a person in it but its screen could not be opened: it waits until they
+    /// let the computer play or try again. Losing an army unseen would be a nasty surprise.
+    waits_for_consent: bool,
 }
 
 /// How battles are played.
@@ -258,22 +261,46 @@ impl Play {
                 return;
             }
         };
-        let mut by_hand = Vec::new();
-        for (side, army) in [(Side::Attacker, attacker), (Side::Defender, defender)] {
-            if self.is_human_army(army) {
-                by_hand.push(side);
+        self.message = format!("fighting {enemy}...");
+        self.battle = Some(Fight { battle, attacker, enemy, screen: None, waits_for_consent: false });
+        self.open_battle_screen(res);
+    }
+
+    /// Show the battle if a person plays in it.
+    fn open_battle_screen(&mut self, res: &Resources) {
+        let Some(fight) = &self.battle else { return };
+        let sides = [(Side::Attacker, fight.battle.attacker), (Side::Defender, fight.battle.defender)];
+        let by_hand: Vec<Side> = sides.into_iter().filter(|&(_, id)| self.is_human_army(id)).map(|(side, _)| side).collect();
+        if self.battle_settings.auto || by_hand.is_empty() {
+            return;
+        }
+        let screen = BattleScreen::new(res, &self.battle_data, &fight.battle, by_hand, self.battle_settings);
+        let Some(fight) = &mut self.battle else { return };
+        fight.waits_for_consent = false;
+        match screen {
+            Ok(screen) => fight.screen = Some(screen),
+            Err(e) => {
+                log::error!("cannot show the battle: {e}");
+                // a script has nobody to ask
+                fight.waits_for_consent = !self.battle_settings.unattended;
+                self.message = format!("cannot show the battle: {e}. Y: let the computer play it, R: try again");
             }
         }
-        let screen = if self.battle_settings.auto || by_hand.is_empty() {
-            None
-        } else {
-            BattleScreen::new(res, &self.battle_data, &battle, by_hand, self.battle_settings)
-                // a battle without pictures is still better than none
-                .map_err(|e| log::error!("cannot show the battle: {e}"))
-                .ok()
-        };
-        self.message = format!("fighting {enemy}...");
-        self.battle = Some(Fight { battle, attacker, enemy, screen });
+    }
+
+    /// The battle can't be shown, and the player lets the computer play it.
+    pub fn accept_auto_battle(&mut self) {
+        if let Some(fight) = self.battle.as_mut().filter(|f| f.waits_for_consent) {
+            fight.waits_for_consent = false;
+            self.message = format!("fighting {}...", fight.enemy);
+        }
+    }
+
+    /// The battle couldn't be shown; perhaps it can now.
+    pub fn retry_battle_screen(&mut self, res: &Resources) {
+        if self.battle.as_ref().is_some_and(|f| f.waits_for_consent) {
+            self.open_battle_screen(res);
+        }
     }
 
     /// Whether a person plays the army's owner. Neutral armies belong to nobody.
@@ -323,6 +350,9 @@ impl Play {
     /// After the battle the result is written to the map.
     fn update_battle(&mut self, res: &Resources, actors: &Actors, looks: &ArmyLooks, dt: f32) {
         let Some(fight) = &mut self.battle else { return };
+        if fight.waits_for_consent {
+            return;
+        }
         let done = match &mut fight.screen {
             Some(screen) => screen.update(res, &mut fight.battle, dt),
             None => fight.battle.play_turn().map(|_| fight.battle.is_over()),
