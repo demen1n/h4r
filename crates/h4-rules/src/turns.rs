@@ -5,17 +5,21 @@
 //! - every member of every army gets its full movement back (new day of
 //!   a `t_creature_stack`, rva `250ca0`);
 //! - neutral monsters on the map grow a little every day (new day of a
-//!   `t_creature`, rva `23de10`).
+//!   `t_creature`, rva `23de10`);
+//! - mines and towns bring income, dwellings fill up ([`crate::objects::new_day`]).
 //!
-//! Not modelled yet: the neutral turn between players (monsters don't move anyway), weeks
-//! and months (dwellings, the "week of ..." creature), income, towns, timed bonuses
-//! running out, and the order in which the game visits objects on a new day.
+//! Not modelled yet: the neutral turn between players (monsters don't move anyway), the
+//! creature of the month, and timed bonuses running out.
 
 use h4_state::army::{Slot, SLOTS};
+use h4_state::map::Content;
 use h4_state::GameState;
 
 use crate::creatures::CreatureStats;
-use crate::movement;
+use crate::random::GlobalRandom;
+use crate::standing::{self, StandingEvent};
+use crate::tables::Tables;
+use crate::{movement, objects};
 
 /// What a call to [`end_turn`] did, in order.
 #[derive(Debug, Clone, PartialEq)]
@@ -26,6 +30,8 @@ pub enum TurnEvent {
     NewDay { day: u32 },
     /// A neutral stack grew by `by` creatures.
     Grew { army: h4_state::army::ArmyId, slot: usize, by: i32 },
+    /// The day brought a team nearer to its victory.
+    Standing(StandingEvent),
 }
 
 /// Get a game made by `new_game::from_map` ready for day 1: every army gets its
@@ -39,13 +45,13 @@ pub fn begin_game(state: &mut GameState, creatures: &[CreatureStats]) {
 /// The current player ends their turn. The next player still in the game moves next; if
 /// there is none after them, a new day begins and the first player still in the game
 /// moves.
-pub fn end_turn(state: &mut GameState, creatures: &[CreatureStats]) -> Vec<TurnEvent> {
+pub fn end_turn(state: &mut GameState, tables: &Tables, rng: &mut GlobalRandom) -> Vec<TurnEvent> {
     let mut events = Vec::new();
     let next = (state.current_player + 1..state.players.len()).find(|&i| state.players[i].alive);
     let player = match next {
         Some(p) => p,
         None => {
-            new_day(state, creatures, &mut events);
+            new_day(state, tables, rng, &mut events);
             // with nobody left alive the turn stays where it is
             (0..state.players.len()).find(|&i| state.players[i].alive).unwrap_or(state.current_player)
         }
@@ -56,12 +62,17 @@ pub fn end_turn(state: &mut GameState, creatures: &[CreatureStats]) -> Vec<TurnE
 }
 
 /// Everything that happens when a day begins.
-fn new_day(state: &mut GameState, creatures: &[CreatureStats], events: &mut Vec<TurnEvent>) {
+fn new_day(state: &mut GameState, tables: &Tables, rng: &mut GlobalRandom, events: &mut Vec<TurnEvent>) {
+    let creatures = &tables.creatures;
     state.day += 1;
     events.push(TurnEvent::NewDay { day: state.day });
+    objects::new_day(state, tables, rng);
+    // garrisons of towns get their recruits from the town instead (`499c10`)
+    let towns: Vec<_> =
+        state.objects.iter().filter(|o| matches!(o.content, Content::Town(_))).map(|o| Some(o.id)).collect();
     for army in &mut state.armies {
         // monsters belonging to nobody grow; the game checks the stack has no owner
-        if army.owner.is_none() {
+        if army.owner.is_none() && !towns.contains(&army.garrison_of) {
             for slot in 0..SLOTS {
                 let Some(Slot::Creatures(stack)) = &mut army.army.slots[slot] else { continue };
                 let Some(stats) = creatures.get(stack.creature) else { continue };
@@ -83,6 +94,7 @@ fn new_day(state: &mut GameState, creatures: &[CreatureStats], events: &mut Vec<
         }
         movement::refresh_movement(army, creatures);
     }
+    events.extend(standing::new_day(state).into_iter().map(TurnEvent::Standing));
 }
 
 /// One day's growth of a neutral stack of `count` (rva `23de10`): a tenth of the stack,
@@ -141,26 +153,28 @@ mod tests {
     }
 
     fn player(color: u8) -> Player {
-        Player { color, human: true, resources: [0; 7], alive: true }
+        Player { color, team: color, human: true, resources: [0; 7], alive: true }
     }
 
     #[test]
     fn turns_pass_and_days_begin() {
-        let stats = vec![creature(20)];
+        let tables = Tables { creatures: vec![creature(20)], ..Tables::default() };
+        let stats = &tables.creatures;
+        let mut rng = GlobalRandom::new(1);
         let mut g = GameState::new(AdventureMap::new(8, 1), vec![player(0), player(1), player(2)]);
         g.players[1].alive = false;
         let mine = g.add_army(Some(0), Pos { level: 0, row: 1, col: 1 }, Army::of(&[Stack { creature: 0, count: 5 }]));
         let wild = g.add_army(None, Pos { level: 0, row: 6, col: 6 }, Army::of(&[Stack { creature: 0, count: 70 }]));
-        begin_game(&mut g, &stats);
-        let full = movement::movement_left(g.army(mine).unwrap(), &stats);
+        begin_game(&mut g, stats);
+        let full = movement::movement_left(g.army(mine).unwrap(), stats);
         assert!(full > 0);
-        movement::spend_movement(g.army_mut(mine).unwrap(), &stats, 500);
+        movement::spend_movement(g.army_mut(mine).unwrap(), stats, 500);
 
         // player 1 is out: from 0 straight to 2, same day
-        assert_eq!(end_turn(&mut g, &stats), [TurnEvent::TurnOf { player: 2 }]);
+        assert_eq!(end_turn(&mut g, &tables, &mut rng), [TurnEvent::TurnOf { player: 2 }]);
         assert_eq!(g.day, 1);
         // after the last player a new day: movement back, monsters grew
-        let events = end_turn(&mut g, &stats);
+        let events = end_turn(&mut g, &tables, &mut rng);
         assert_eq!(
             events,
             [
@@ -169,7 +183,7 @@ mod tests {
                 TurnEvent::TurnOf { player: 0 },
             ]
         );
-        assert_eq!(movement::movement_left(g.army(mine).unwrap(), &stats), full);
+        assert_eq!(movement::movement_left(g.army(mine).unwrap(), stats), full);
         // our own creatures don't grow
         assert_eq!(g.army(mine).unwrap().army.stacks().next().unwrap().count, 5);
         assert_eq!(g.army(wild).unwrap().army.stacks().next().unwrap().count, 71);

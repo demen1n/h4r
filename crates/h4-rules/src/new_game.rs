@@ -6,25 +6,72 @@
 
 use std::collections::BTreeMap;
 
+use h4_formats::adv_object::{ObjectModel, TriggerEdges};
 use h4_formats::map::MapFile;
 use h4_formats::map_army::{self, Stack as MapStack};
-use h4_formats::map_body::ObjectKind;
+use h4_formats::map_body::{ObjectKind, Placed};
 use h4_state::army::{Army, Hero, HeroBonuses, Slot, Stack, SLOTS};
-use h4_state::map::{AdventureMap, MapObject, Tile};
-use h4_state::{Color, GameState, Player, Pos};
+use h4_state::map::{AdventureMap, Content, Door, MapObject, ObjectId, Tile};
+use h4_state::{Color, GameState, Player, Pos, Resources};
 
 use crate::battle::rewards::experience_for_level;
+use crate::creatures::{KEYWORDS, TOWN_TYPES};
+use crate::objects::STOCK_UNIT;
 use crate::placement::Placement;
+use crate::random::GlobalRandom;
+use crate::tables::Tables;
+use crate::towns;
 
 /// Which cells of an object model can't be walked through, as `ObjectModel` stores them
 /// (`h4_formats::adv_object`): `width` × `height` flags, index `y * width + x`.
+#[derive(Debug, Clone)]
 pub struct Footprint {
     pub width: i32,
     pub height: i32,
     pub impassable: Vec<bool>,
+    pub trigger_edges: TriggerEdges,
 }
 
 impl Footprint {
+    pub fn of(model: &ObjectModel) -> Footprint {
+        Footprint {
+            width: i32::from(model.width),
+            height: i32::from(model.height),
+            impassable: model.impassable.clone(),
+            trigger_edges: model.trigger_edges.clone(),
+        }
+    }
+
+    /// The doors of an object whose first cell is at `at`: a step across a marked edge into a
+    /// cell of the object. A diagonal step into the cell counts if it passes a corner of such
+    /// an edge (our reading; the exe's rule for diagonals isn't found).
+    pub fn doors(&self, at: Pos) -> Vec<Door> {
+        let (w, h) = (self.width, self.height);
+        let marked = |edges: &[bool], i: i32| edges.get(i as usize).copied().unwrap_or(false);
+        let mut doors = Vec::new();
+        for (inside, x, y) in (0..h).flat_map(|y| (0..w).map(move |x| (x, y))).map(|(x, y)| (self.tile(at, x, y), x, y)) {
+            let edges = &self.trigger_edges;
+            // the four sides of the cell, as steps from it to the outside
+            let sides = [
+                ((0, -1), marked(&edges.across_y, x + w * y)),
+                ((0, 1), marked(&edges.across_y, x + w * (y + 1))),
+                ((-1, 0), marked(&edges.across_x, y + h * x)),
+                ((1, 0), marked(&edges.across_x, y + h * (x + 1))),
+            ];
+            let open = |dx: i32, dy: i32| sides.iter().any(|&(side, marked)| marked && side == (dx, dy));
+            for (dx, dy) in (-1..=1).flat_map(|dx| (-1..=1).map(move |dy| (dx, dy))) {
+                if (dx, dy) != (0, 0) && (open(dx, 0) || open(0, dy)) {
+                    doors.push(Door { outside: self.tile(at, x + dx, y + dy), inside });
+                }
+            }
+        }
+        doors
+    }
+
+    fn tile(&self, at: Pos, x: i32, y: i32) -> Pos {
+        Pos { level: at.level, row: at.row + x, col: at.col + y }
+    }
+
     /// The tiles covered when the first cell is at `at`, each with whether it blocks.
     /// The model's x runs along our rows and y along our columns (checked against the
     /// art in `h4-game`, `H4_FOOTPRINTS=1`).
@@ -32,7 +79,7 @@ impl Footprint {
         (0..self.height).flat_map(move |y| {
             (0..self.width).map(move |x| {
                 let blocked = self.impassable.get((y * self.width + x) as usize).copied().unwrap_or(false);
-                (Pos { level: at.level, row: at.row + x, col: at.col + y }, blocked)
+                (self.tile(at, x, y), blocked)
             })
         })
     }
@@ -66,6 +113,8 @@ impl std::error::Error for NewGameError {}
 /// - `placements`: what [`crate::placement::place_random_objects`] chose, one entry per
 ///   map object (an empty list leaves random objects as they are and drops random
 ///   monsters).
+/// - `setup`: what is chosen before a game.
+/// - `rng`: towns the map leaves to the game roll their first buildings and garrison.
 /// - `footprint`: the footprint of an object model by name, `None` if the model can't be
 ///   loaded. It is a function so the rules don't need to open the game archives
 ///   themselves: the caller reads `adv_object.<model>` however it likes.
@@ -74,6 +123,9 @@ impl std::error::Error for NewGameError {}
 pub fn from_map(
     map: &MapFile,
     placements: &[Option<Placement>],
+    setup: &GameSetup,
+    tables: &Tables,
+    rng: &mut GlobalRandom,
     mut footprint: impl FnMut(&str) -> Option<Footprint>,
 ) -> Result<GameState, NewGameError> {
     let body = map.body.as_ref().map_err(|e| NewGameError::UnreadObjects(e.clone()))?;
@@ -81,9 +133,16 @@ pub fn from_map(
         .header
         .players
         .iter()
-        .map(|p| Player { color: p.color, human: p.playable, resources: [0; 7], alive: true })
+        .map(|p| {
+            let human = setup.humans.map_or(p.playable, |colors| colors.contains(&p.color));
+            let team = map.header.teams.iter().position(|mask| mask >> p.color & 1 == 1);
+            // a color in no team plays for itself: numbers after those of the map's teams
+            let team = team.map_or(map.header.teams.len() as u8 + p.color, |t| t as u8);
+            Player { color: p.color, team, human, resources: starting_resources(human, setup.difficulty), alive: true }
+        })
         .collect();
     let mut state = GameState::new(ground(map), players);
+    state.difficulty = setup.difficulty;
 
     for (i, o) in body.objects.iter().enumerate() {
         let at = Pos { level: o.level.clamp(0, u8::MAX as i32) as u8, row: o.x, col: o.y };
@@ -104,29 +163,126 @@ pub fn from_map(
             }
             ObjectKind::Placed(p) => {
                 let model = placement.and_then(Placement::model).unwrap_or(&p.model);
+                let owner = p.owner.and_then(owner);
+                let (content, garrison) = content_of(p, placement, owner.is_some(), tables, rng);
+                let (mut blocks, mut doors) = (Vec::new(), Vec::new());
                 if let Some(f) = footprint(model) {
                     let bridge = p.type_name == "bridge";
                     for (cell, blocked) in f.cells(at) {
-                        let Some(tile) = state.map.tile_mut(cell) else { continue };
                         // a bridge's cells are its deck: walkable, and over water too
                         if bridge {
-                            tile.bridge = true;
-                        } else {
-                            tile.blocked |= blocked;
+                            if let Some(tile) = state.map.tile_mut(cell) {
+                                tile.bridge = true;
+                            }
+                        } else if blocked {
+                            blocks.push(cell);
                         }
                     }
+                    if content != Content::Plain {
+                        doors = f.doors(at);
+                    }
                 }
-                state.objects.push(MapObject {
+                let id = state.add_object(MapObject {
+                    id: ObjectId(0), // given by the state
                     model: model.to_string(),
                     type_name: p.type_name.clone(),
                     at,
-                    owner: p.owner.and_then(owner),
+                    owner,
                     map_index: Some(i),
+                    blocks,
+                    doors,
+                    content,
                 });
+                towns::set_garrison(&mut state, id, garrison);
             }
         }
     }
     Ok(state)
+}
+
+/// What is chosen before a game starts.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct GameSetup<'a> {
+    /// 0..=4, see `GameState::difficulty`.
+    pub difficulty: usize,
+    /// The colors people play; `None`: all that the map lets them.
+    pub humans: Option<&'a [Color]>,
+}
+
+/// What players begin with, by difficulty (`3e1320`, VA `0x98e9e8`): the harder the game,
+/// the less for people and the more for the computer.
+fn starting_resources(human: bool, difficulty: usize) -> Resources {
+    const FUNDS: [Resources; 5] = [
+        [20000, 20, 20, 10, 10, 10, 10],
+        [15000, 15, 15, 7, 7, 7, 7],
+        [10000, 10, 10, 5, 5, 5, 5],
+        [5000, 10, 10, 5, 5, 5, 5],
+        [0, 10, 10, 5, 5, 5, 5],
+    ];
+    let level = difficulty.min(FUNDS.len() - 1);
+    FUNDS[if human { level } else { FUNDS.len() - 1 - level }]
+}
+
+/// What an object is to the rules, and who guards it.
+fn content_of(p: &Placed, placement: Option<&Placement>, owned: bool, tables: &Tables, rng: &mut GlobalRandom) -> (Content, Army) {
+    let guards = p.garrison.as_ref().map(|g| army_of(g, None)).unwrap_or_default();
+    let town = |town_type, rng: &mut GlobalRandom| {
+        let name = p.name.clone().unwrap_or_default();
+        let (town, usual) = towns::new_town(name, town_type, p.buildings, owned, tables, rng);
+        (Content::Town(town), if p.garrison.is_some() { guards.clone() } else { usual })
+    };
+    let dwelling = |creature: usize| {
+        let Some(stats) = tables.creatures.get(creature) else { return (Content::Plain, Army::default()) };
+        // guards of a dwelling nobody owns, worth this much experience by level (`3c520`)
+        const GUARDS: [i32; 5] = [0, 0, 166, 750, 2000];
+        let worth = GUARDS.get(stats.level as usize).copied().unwrap_or(0);
+        let count = if owned || stats.experience <= 0 { 0 } else { (stats.experience / 2 + worth) / stats.experience };
+        let guards = if count > 0 { Army::of(&[Stack { creature, count }]) } else { Army::default() };
+        (Content::Dwelling { creature, stock: stats.weekly_growth * STOCK_UNIT }, guards)
+    };
+    let alone = |content| (content, Army::default());
+    match placement {
+        Some(Placement::Town { town_type, .. }) => return town(*town_type, rng),
+        Some(&Placement::Dwelling { creature, .. }) => return dwelling(creature),
+        Some(&Placement::MaterialPile { material, amount, .. }) => return alone(Content::Pile { material, amount }),
+        Some(&Placement::Campfire { gold, material, amount, .. }) => return alone(Content::Campfire { gold, material, amount }),
+        Some(&Placement::Chest { gold, .. }) => return alone(Content::Chest { gold }),
+        Some(&Placement::Artifact { artifact, .. }) => return alone(Content::Artifact { artifact }),
+        Some(&Placement::WeeklyGenerator { source, material, amount, .. }) => {
+            return alone(Content::Weekly { source, material, amount, days_left: 0 })
+        }
+        _ => {}
+    }
+    match p.type_name.as_str() {
+        "town" => match crate::placement::town_type_of_model(&p.model) {
+            Some(t) if t < TOWN_TYPES.len() => town(t, rng),
+            _ => alone(Content::Plain),
+        },
+        "mine" => {
+            const MINES: [&str; 7] =
+                ["gold_mine", "sawmill", "ore_pit", "crystal_mine", "sulfur_mine", "alchemists_lab", "gem_mine"];
+            match MINES.iter().position(|m| *m == p.major) {
+                Some(material) => (Content::Mine { material }, guards),
+                None => alone(Content::Plain),
+            }
+        }
+        "creature_dwelling" => {
+            let name = p.major.trim_end_matches("_dwelling").replace('_', " ");
+            // three are named differently here than in the creature table
+            let keyword = match name.as_str() {
+                "angel" => "archangel",
+                "devil" => "archdevil",
+                "saytr" => "satyr",
+                other => other,
+            };
+            KEYWORDS.iter().position(|k| *k == keyword).map_or_else(|| alone(Content::Plain), dwelling)
+        }
+        "artifact" => {
+            let found = crate::artifacts::KEYWORDS.iter().position(|k| k.eq_ignore_ascii_case(&p.major));
+            found.map_or_else(|| alone(Content::Plain), |artifact| alone(Content::Artifact { artifact }))
+        }
+        _ => alone(Content::Plain),
+    }
 }
 
 /// Terrain and roads of all levels. Tiles outside the map's diamond are marked as such.
@@ -231,11 +387,23 @@ mod tests {
     #[test]
     fn footprint_axes() {
         // 2 wide (rows), 3 high (columns), only the last cell blocks
-        let f = Footprint { width: 2, height: 3, impassable: vec![false, false, false, false, false, true] };
+        let f = Footprint { width: 2, height: 3, impassable: vec![false, false, false, false, false, true], trigger_edges: TriggerEdges::default() };
         let cells: Vec<(Pos, bool)> = f.cells(Pos { level: 0, row: 10, col: 20 }).collect();
         assert_eq!(cells.len(), 6);
         assert_eq!(cells[1], (Pos { level: 0, row: 11, col: 20 }, false));
         assert_eq!(cells[5], (Pos { level: 0, row: 11, col: 22 }, true));
+    }
+
+    #[test]
+    fn doors_are_marked_edges() {
+        // the gold mine: 1 row, 2 columns, both blocked, a door on the side of the next row
+        let edges = TriggerEdges { across_y: vec![false; 3], across_x: vec![false, false, true, false] };
+        let mine = Footprint { width: 1, height: 2, impassable: vec![true; 2], trigger_edges: edges };
+        let at = Pos { level: 0, row: 10, col: 20 };
+        let doors = mine.doors(at);
+        assert!(doors.iter().all(|d| d.inside == at));
+        let outside: Vec<(i32, i32)> = doors.iter().map(|d| (d.outside.row, d.outside.col)).collect();
+        assert_eq!(outside, [(11, 19), (11, 20), (11, 21)]);
     }
 
     #[test]

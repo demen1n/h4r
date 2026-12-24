@@ -23,7 +23,7 @@ fn army(id: u32, sizes: &[u8]) -> MapArmy {
         },
         army,
         movement_left: [123.; SLOTS],
-        growth_remainder: [17; SLOTS],
+        growth_remainder: [17; SLOTS], garrison_of: None,
     }
 }
 

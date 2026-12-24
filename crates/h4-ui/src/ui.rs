@@ -10,7 +10,22 @@ use macroquad::prelude::*;
 use crate::{ButtonLook, Screen};
 
 /// Tells the elements of a screen apart from one frame to the next.
-pub type WidgetId = &'static str;
+///
+/// A name, and a number for the lines of a list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WidgetId(pub &'static str, pub usize);
+
+impl From<&'static str> for WidgetId {
+    fn from(name: &'static str) -> WidgetId {
+        WidgetId(name, 0)
+    }
+}
+
+impl From<(&'static str, usize)> for WidgetId {
+    fn from((name, line): (&'static str, usize)) -> WidgetId {
+        WidgetId(name, line)
+    }
+}
 
 /// What the mouse and the keyboard did in this frame, as far as the interface cares.
 #[derive(Debug, Clone, Copy, Default)]
@@ -133,7 +148,8 @@ impl Ui {
     }
 
     /// Something to click on: a button, a line of a list.
-    pub fn clickable(&mut self, id: WidgetId, area: Rect) -> Response {
+    pub fn clickable(&mut self, id: impl Into<WidgetId>, area: Rect) -> Response {
+        let id = id.into();
         self.named.push(id);
         let hovered = self.take_pointer(area) && self.held.is_none_or(|held| held == id);
         if hovered && self.input.pressed {
@@ -147,7 +163,7 @@ impl Ui {
 
     /// A button: how it looks now and whether it was clicked. A disabled one only hides what
     /// is below it.
-    pub fn button(&mut self, id: WidgetId, area: Rect, enabled: bool) -> (ButtonLook, bool) {
+    pub fn button(&mut self, id: impl Into<WidgetId>, area: Rect, enabled: bool) -> (ButtonLook, bool) {
         if !enabled {
             self.cover(area);
             return (ButtonLook::Disabled, false);

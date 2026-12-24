@@ -1,0 +1,462 @@
+//! The windows over the adventure map: a town's buildings, troops of a town, a dwelling or
+//! two armies, a treasure chest, and the end of the game.
+//!
+//! They only show and ask: every click becomes a [`WindowOrder`], which [`crate::play::Play`]
+//! carries out, the same as one from a script. The building window is the game's own picture
+//! (`dialog.buy_building`); the others are plain panels until the originals are done (#116).
+
+use std::collections::HashMap;
+
+use h4_formats::archive::Resources;
+use h4_rules::creatures::{KEYWORDS, TOWN_TYPES};
+use h4_rules::heroes::BASE_CLASSES;
+use h4_rules::objects::dwelling_stock;
+use h4_rules::tables::Tables;
+use h4_rules::towns::{self, building, TownError};
+use h4_state::army::{Army, ArmyId, Slot, SLOTS};
+use h4_state::map::{Content, ObjectId};
+use h4_state::town::{Town, DWELLINGS};
+use h4_state::{Color, GameState, Resources as Funds, Standing};
+use h4_ui::{Align, Button, Ink, Layers, Screen, Ui};
+use macroquad::prelude::{is_key_down, vec2, Color as Paint, KeyCode, Rect, Vec2, GRAY, GREEN, LIGHTGRAY, WHITE, YELLOW};
+
+use crate::fonts::Fonts;
+use crate::portraits::{PortraitSize, Portraits};
+
+/// Names of the player colors in the game's order; the flags are called so too.
+pub const COLORS: [&str; 6] = ["Red", "Blue", "Green", "Orange", "Purple", "Teal"];
+
+pub fn color_name(color: Color) -> &'static str {
+    COLORS.get(usize::from(color)).copied().unwrap_or("Gray")
+}
+
+/// Pictures of materials by their index in [`Funds`].
+const MATERIALS: [&str; 7] = ["Gold", "Wood", "Ore", "Crystal", "Sulfur", "Mercury", "Gems"];
+
+/// What is open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Window {
+    Buildings { town: ObjectId },
+    /// Creatures for hire in `object`, its garrison or the army `other`, and below them the
+    /// army they can pass to. At least one of `object` and `other` is there.
+    Troops { object: Option<ObjectId>, other: Option<ArmyId>, army: Option<ArmyId> },
+    Chest { army: ArmyId, object: ObjectId, gold: i32, experience: i32 },
+    /// Somebody has won.
+    End { team: u8 },
+}
+
+/// What the player wants from the open window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WindowOrder {
+    /// A building by its number in the game's enum.
+    Build(usize),
+    /// From a dwelling (always 0 on the map), so many or all that can be paid for.
+    Hire { dwelling: usize, count: Option<i32> },
+    /// A member of the lower army goes up, or one of the upper army comes down. `half`: only
+    /// half of the stack.
+    Give { slot: usize, half: bool },
+    Take { slot: usize, half: bool },
+    /// The garrison leaves the town.
+    MarchOut,
+    /// Between a town's buildings and its troops.
+    OtherPage,
+    TakeGold,
+    Learn,
+    Close,
+}
+
+/// Size of all windows, in units; the smallest screen has just that.
+const SIZE: Vec2 = vec2(800., 600.);
+const PANEL: Paint = Paint::new(0.09, 0.07, 0.05, 0.97);
+const CELL: Paint = Paint::new(0.2, 0.16, 0.11, 1.);
+const BUTTON: Paint = Paint::new(0.3, 0.2, 0.08, 1.);
+const HOVERED: Paint = Paint::new(0.48, 0.36, 0.17, 1.);
+
+/// Buildings stand in rows of four on the game's picture.
+const COLUMNS: usize = 4;
+const STEP: Vec2 = vec2(183., 101.);
+/// Places of the lower and upper row of members, and of the first creatures for hire.
+const LOWER: f32 = 500.;
+const UPPER: f32 = 400.;
+const HIRE: f32 = 50.;
+
+/// The pictures of the windows. Town pictures are loaded when first needed.
+pub struct WindowArt {
+    buildings: Layers,
+    materials: Layers,
+    ok: Button,
+    thumbnails: HashMap<usize, Option<Layers>>,
+    portraits: Portraits,
+}
+
+/// What windows are drawn with and from.
+pub struct Scene<'a> {
+    pub res: &'a Resources,
+    pub fonts: &'a Fonts,
+    pub state: &'a GameState,
+    pub tables: &'a Tables,
+}
+
+impl WindowArt {
+    pub fn load(res: &Resources) -> Result<WindowArt, String> {
+        Ok(WindowArt {
+            buildings: Layers::load(res, "dialog.buy_building")?,
+            materials: Layers::load(res, "icons.materials.32")?,
+            ok: Button::load(res, "ok")?,
+            thumbnails: HashMap::new(),
+            portraits: Portraits::default(),
+        })
+    }
+
+    /// Name what can be clicked in the window, draw it, and tell what was clicked. Hiding
+    /// everything below it is part of it.
+    pub fn show(&mut self, window: Window, scene: &Scene, ui: &mut Ui) -> Option<WindowOrder> {
+        let corner = ((ui.screen.size - SIZE) / 2.).max(Vec2::ZERO).floor();
+        let order = match window {
+            Window::Buildings { town } => self.show_buildings(town, scene, ui, corner),
+            Window::Troops { object, other, army } => self.show_troops(object, other, army, scene, ui, corner),
+            Window::Chest { gold, experience, .. } => show_chest(gold, experience, scene, ui, corner),
+            Window::End { team } => show_end(team, scene, ui, corner),
+        };
+        ui.cover(ui.screen.top_band(ui.screen.size.y));
+        order
+    }
+
+    fn ok_button(&mut self, ui: &mut Ui, at: Vec2) -> bool {
+        let (look, clicked) = ui.button("window_ok", self.ok.area(at), true);
+        self.ok.draw(&ui.screen, at, look);
+        clicked
+    }
+
+    fn show_buildings(&mut self, id: ObjectId, scene: &Scene, ui: &mut Ui, corner: Vec2) -> Option<WindowOrder> {
+        let object = scene.state.object(id)?;
+        let Content::Town(town) = &object.content else { return None };
+        let mut order = None;
+        self.buildings.draw(&ui.screen, "Background", corner);
+        let pictures = self.thumbnails.entry(town.town_type).or_insert_with(|| {
+            let name = SECTIONS.get(town.town_type)?;
+            Layers::load(scene.res, &format!("town.{name}.thumbnails")).map_err(|e| log::error!("{e}")).ok()
+        });
+        let mut hovered = None;
+        for (i, b) in shown_buildings(town).into_iter().take(COLUMNS * 5).enumerate() {
+            let at = corner + vec2((i % COLUMNS) as f32, (i / COLUMNS) as f32) * STEP;
+            let frame = Rect::new(at.x + 33., at.y + 31., 183., 101.);
+            let state = building_state(scene, object.owner, town, b);
+            let response = ui.clickable(("build", b), frame);
+            if response.hovered {
+                hovered = Some(b);
+            }
+            if response.clicked && state == Ok(()) {
+                order = Some(WindowOrder::Build(b));
+            }
+            let keyword = towns::building(town.town_type, b).map_or("", |b| b.keyword);
+            if let (Some(pictures), Some(place)) = (pictures.as_ref(), self.buildings.place("thumbnail")) {
+                pictures.draw(&ui.screen, keyword, at + place.point());
+            }
+            self.buildings.draw(&ui.screen, "Frame", at);
+            let bar = match state {
+                Ok(()) => "Green Bar",
+                Err(TownError::AlreadyBuilt) => "Gold Bar",
+                Err(TownError::TooExpensive | TownError::BuiltToday) => "Gray Bar",
+                Err(_) => "Red Bar",
+            };
+            self.buildings.draw(&ui.screen, bar, at);
+            let name = scene.tables.buildings.info(town.town_type, b).map_or(keyword, |i| &i.name);
+            if let Some(place) = self.buildings.place("Building_Text") {
+                scene.fonts.text.draw_centered(&ui.screen, name, place.offset(at), Ink::RAISED);
+            }
+        }
+        if let Some(place) = self.buildings.place("Title") {
+            let title = town_title(town);
+            scene.fonts.title.draw_centered(&ui.screen, &title, place.offset(corner), Ink::RAISED);
+        }
+        // the price of the building under the mouse, or else what there is
+        let funds = object.owner.and_then(|c| scene.state.player(c)).map_or(Funds::default(), |p| p.resources);
+        let info = hovered.and_then(|b| scene.tables.buildings.info(town.town_type, b));
+        for (i, material) in MATERIALS.iter().enumerate() {
+            self.buildings.draw(&ui.screen, material, corner);
+            if let Some(place) = self.buildings.place(&format!("{material}_number")) {
+                let text = info.map_or(funds[i].to_string(), |b| format!("-{}", b.cost[i]));
+                scene.fonts.text.draw_centered(&ui.screen, &text, place.offset(corner), Ink::RAISED);
+            }
+        }
+        if let (Some(b), Some(info)) = (hovered, info) {
+            let mut text = info.help.clone();
+            if let Err(e) = building_state(scene, object.owner, town, b) {
+                text += &format!(" ({e}{})", missing(scene, town, b));
+            }
+            // over the bottom of the last row, where few towns have anything
+            let area = Rect::new(corner.x + 235., corner.y + 440., 535., 90.);
+            ui.screen.fill(area, PANEL);
+            scene.fonts.text.draw_in(&ui.screen, &text, inset(area, 6.), Align::Left, Ink::light(WHITE));
+        }
+        if text_button(ui, scene, "troops", Rect::new(corner.x + 620., corner.y + 3., 160., 24.), "Troops (B)") {
+            order = Some(WindowOrder::OtherPage);
+        }
+        let ok = self.buildings.place("OK_Button").map_or(corner, |r| r.point() + corner);
+        if self.ok_button(ui, ok) {
+            order = Some(WindowOrder::Close);
+        }
+        order
+    }
+
+    fn show_troops(
+        &mut self,
+        object: Option<ObjectId>,
+        other: Option<ArmyId>,
+        army: Option<ArmyId>,
+        scene: &Scene,
+        ui: &mut Ui,
+        corner: Vec2,
+    ) -> Option<WindowOrder> {
+        let mut order = None;
+        ui.screen.fill(Rect::new(corner.x, corner.y, SIZE.x, SIZE.y), PANEL);
+        let object = object.and_then(|id| scene.state.object(id));
+        let color = scene.state.players.get(scene.state.current_player).map(|p| p.color);
+        let funds = color.and_then(|c| scene.state.player(c)).map_or(Funds::default(), |p| p.resources);
+        let town = object.and_then(|o| match &o.content {
+            Content::Town(town) => Some(town),
+            _ => None,
+        });
+        let title = match (town, object) {
+            (Some(town), _) => town_title(town),
+            (None, Some(_)) => "Creatures for hire".into(),
+            (None, None) => "Two armies".into(),
+        };
+        let title_area = Rect::new(corner.x, corner.y + 8., SIZE.x, 28.);
+        scene.fonts.title.draw_centered(&ui.screen, &title, title_area, Ink::light(YELLOW));
+
+        // creatures for hire: (dwelling, creature, how many)
+        let for_hire: Vec<(usize, usize, i32)> = match (town, object) {
+            (Some(town), _) => (0..DWELLINGS)
+                .filter(|&d| town.built.contains(building::DWELLING + d))
+                .filter_map(|d| Some((d, towns::resident(town.town_type, d)?, towns::available(town, d))))
+                .collect(),
+            (None, Some(o)) => dwelling_stock(&o.content).map(|(creature, n)| (0, creature, n)).into_iter().collect(),
+            (None, None) => Vec::new(),
+        };
+        for (i, &(dwelling, creature, available)) in for_hire.iter().enumerate() {
+            let at = corner + vec2(20. + (i % 2) as f32 * 385., HIRE + (i / 2) as f32 * 78.);
+            let cost = scene.tables.creature_cost(creature);
+            ui.screen.fill(Rect::new(at.x, at.y, 375., 72.), CELL);
+            self.portraits.draw_creature(scene.res, &ui.screen, creature, PortraitSize::Small, at + vec2(34., 36.));
+            let name = scene.tables.creatures.get(creature).map_or("?", |c| c.name.as_str());
+            let line = format!("{name}: {available}");
+            scene.fonts.text.draw(&ui.screen, &line, at + vec2(68., 6.), Ink::light(WHITE));
+            self.draw_cost(scene, &ui.screen, &cost, at + vec2(68., 30.));
+            let affordable = towns::affordable(&funds, &cost, available);
+            let mut hire = |ui: &mut Ui, name, x: f32, label: String, count| {
+                if affordable > 0 && text_button(ui, scene, (name, dwelling), Rect::new(at.x + x, at.y + 5., 62., 22.), &label) {
+                    order = Some(WindowOrder::Hire { dwelling, count });
+                }
+            };
+            hire(ui, "hire_one", 240., "+1".into(), Some(1));
+            hire(ui, "hire_all", 307., format!("+{affordable}"), None);
+        }
+
+        let upper = other.or(object.and_then(|o| scene.state.garrison(o.id)).map(|g| g.id)).and_then(|id| scene.state.army(id));
+        let lower = army.and_then(|id| scene.state.army(id));
+        let half = is_key_down(KeyCode::LeftShift) || is_key_down(KeyCode::RightShift);
+        let has_garrison = town.is_some() || object.is_some_and(|o| matches!(o.content, Content::Mine { .. }));
+        if has_garrison || other.is_some() {
+            let label = if other.is_some() { "The other army" } else { "Garrison" };
+            if let Some(slot) = self.show_members(scene, ui, "take", label, upper.map(|a| &a.army), corner + vec2(20., UPPER)) {
+                order = Some(WindowOrder::Take { slot, half });
+            }
+        }
+        let label = if lower.is_some() { "Army at the door" } else { "No army at the door" };
+        if let Some(slot) = self.show_members(scene, ui, "give", label, lower.map(|a| &a.army), corner + vec2(20., LOWER)) {
+            order = Some(WindowOrder::Give { slot, half });
+        }
+        let button = |row: f32| Rect::new(corner.x + 640., corner.y + row, 140., 24.);
+        if town.is_some() && text_button(ui, scene, "build_page", button(8.), "Buildings (B)") {
+            order = Some(WindowOrder::OtherPage);
+        }
+        if has_garrison && upper.is_some() && lower.is_none() && text_button(ui, scene, "march_out", button(UPPER - 4.), "March out (O)") {
+            order = Some(WindowOrder::MarchOut);
+        }
+        scene.fonts.text.draw(&ui.screen, "Click a member: move it. Shift: half of it.", corner + vec2(330., LOWER), Ink::light(GRAY));
+        self.draw_cost(scene, &ui.screen, &funds, corner + vec2(20., UPPER - 36.));
+        if self.ok_button(ui, corner + vec2(710., 552.)) {
+            order = Some(WindowOrder::Close);
+        }
+        order
+    }
+
+    /// Seven slots of an army; the one that was clicked.
+    fn show_members(
+        &mut self,
+        scene: &Scene,
+        ui: &mut Ui,
+        id: &'static str,
+        label: &str,
+        army: Option<&Army>,
+        at: Vec2,
+    ) -> Option<usize> {
+        scene.fonts.text.draw(&ui.screen, label, at, Ink::light(LIGHTGRAY));
+        let mut clicked = None;
+        for slot in 0..SLOTS {
+            let area = Rect::new(at.x + slot as f32 * 88., at.y + 20., 82., 74.);
+            let member = army.and_then(|a| a.slots[slot].as_ref());
+            let response = member.map(|_| ui.clickable((id, slot), area));
+            ui.screen.fill(area, if response.is_some_and(|r| r.hovered) { HOVERED } else { CELL });
+            if response.is_some_and(|r| r.clicked) {
+                clicked = Some(slot);
+            }
+            let center = area.point() + vec2(41., 28.);
+            let text = match member {
+                None => continue,
+                Some(Slot::Creatures(s)) => {
+                    self.portraits.draw_creature(scene.res, &ui.screen, s.creature, PortraitSize::Small, center);
+                    s.count.to_string()
+                }
+                Some(Slot::Hero(h)) => {
+                    self.portraits.draw_hero(scene.res, &ui.screen, h, PortraitSize::Small, center);
+                    if h.dead { "dead".into() } else { format!("level {}", h.level) }
+                }
+            };
+            let line = Rect::new(area.x, area.y + 54., area.w, 20.);
+            scene.fonts.text.draw_centered(&ui.screen, &text, line, Ink::light(WHITE));
+        }
+        clicked
+    }
+
+    /// Materials that aren't zero, each with its picture; also for the treasury in the panel.
+    pub fn draw_cost(&self, scene: &Scene, screen: &Screen, cost: &Funds, at: Vec2) {
+        let mut x = at.x;
+        for (material, &amount) in MATERIALS.iter().zip(cost).filter(|(_, &amount)| amount != 0) {
+            self.materials.draw(screen, material, vec2(x, at.y));
+            let text = amount.to_string();
+            scene.fonts.text.draw(screen, &text, vec2(x + 35., at.y + 8.), Ink::light(WHITE));
+            x += 45. + scene.fonts.text.width(&text);
+        }
+    }
+}
+
+/// Parts of the names of the towns' pictures, in the order of `TOWN_TYPES`.
+const SECTIONS: [&str; 6] = ["life", "order", "death", "chaos", "nature", "might"];
+
+fn town_title(town: &Town) -> String {
+    let kind = TOWN_TYPES.get(town.town_type).copied().unwrap_or("town");
+    if town.name.is_empty() { kind.to_string() } else { format!("{} ({kind})", town.name) }
+}
+
+/// The buildings the window has room for: of the halls, forts and guilds only the best one
+/// that stands and the next.
+fn shown_buildings(town: &Town) -> Vec<usize> {
+    // each of these needs the one before it
+    const CHAINS: [&[usize]; 3] = [&[0, 1, 2], &[3, 4, 5], &[20, 21, 22, 23, 24]];
+    let mut shown: Vec<usize> = Vec::new();
+    for b in towns::buildings(town.town_type) {
+        let Some(chain) = CHAINS.iter().find(|c| c.contains(&b.number)) else {
+            shown.push(b.number);
+            continue;
+        };
+        let next = chain.iter().copied().find(|&n| !town.built.contains(n)).unwrap_or(chain[chain.len() - 1]);
+        if b.number == next {
+            shown.push(b.number);
+        }
+    }
+    shown
+}
+
+/// Whether the owner can build it now, money included.
+fn building_state(scene: &Scene, owner: Option<Color>, town: &Town, number: usize) -> Result<(), TownError> {
+    towns::can_build(town, number)?;
+    let funds = owner.and_then(|c| scene.state.player(c)).map_or(Funds::default(), |p| p.resources);
+    let info = scene.tables.buildings.info(town.town_type, number).ok_or(TownError::NotAllowed)?;
+    if towns::affordable(&funds, &info.cost, 1) < 1 { Err(TownError::TooExpensive) } else { Ok(()) }
+}
+
+/// ": archery range, tavern" for what a building still needs.
+fn missing(scene: &Scene, town: &Town, number: usize) -> String {
+    if town.built.contains(number) || towns::requirements_met(town, number) {
+        return String::new();
+    }
+    let name = |&n: &usize| scene.tables.buildings.info(town.town_type, n).map_or("?", |i| i.name.as_str());
+    let Some(b) = towns::building(town.town_type, number) else { return String::new() };
+    let needs = b.needs.iter().filter(|any| !any.iter().any(|&n| town.built.contains(n)));
+    let needs: Vec<String> = needs.map(|any| any.iter().map(name).collect::<Vec<_>>().join(" / ")).collect();
+    if needs.is_empty() { String::new() } else { format!(": {}", needs.join(", ")) }
+}
+
+fn inset(r: Rect, by: f32) -> Rect {
+    Rect::new(r.x + by, r.y + by, r.w - 2. * by, r.h - 2. * by)
+}
+
+fn text_button(ui: &mut Ui, scene: &Scene, id: impl Into<h4_ui::WidgetId>, area: Rect, label: &str) -> bool {
+    let response = ui.clickable(id, area);
+    ui.screen.fill(area, if response.hovered || response.focused { HOVERED } else { BUTTON });
+    scene.fonts.text.draw_centered(&ui.screen, label, area, Ink::light(WHITE));
+    response.clicked
+}
+
+fn show_chest(gold: i32, experience: i32, scene: &Scene, ui: &mut Ui, corner: Vec2) -> Option<WindowOrder> {
+    let area = Rect::new(corner.x + 220., corner.y + 210., 360., 150.);
+    ui.screen.fill(area, PANEL);
+    let title = Rect::new(area.x, area.y + 12., area.w, 40.);
+    scene.fonts.title.draw_centered(&ui.screen, "A treasure chest", title, Ink::light(YELLOW));
+    let button = |x: f32| Rect::new(area.x + x, area.y + 75., 160., 44.);
+    let mut order = None;
+    if text_button(ui, scene, "chest_gold", button(15.), &format!("{gold} gold (G)")) {
+        order = Some(WindowOrder::TakeGold);
+    }
+    if text_button(ui, scene, "chest_learn", button(185.), &format!("{experience} experience (E)")) {
+        order = Some(WindowOrder::Learn);
+    }
+    order
+}
+
+/// Who has won, and how everybody stands.
+fn show_end(team: u8, scene: &Scene, ui: &mut Ui, corner: Vec2) -> Option<WindowOrder> {
+    let state = scene.state;
+    let area = Rect::new(corner.x + 120., corner.y + 100., 560., 380.);
+    ui.screen.fill(area, PANEL);
+    let winners: Vec<&str> = state.players.iter().filter(|p| p.team == team).map(|p| color_name(p.color)).collect();
+    let title = format!("Victory of {} on day {}", winners.join(", "), state.day);
+    scene.fonts.title.draw_centered(&ui.screen, &title, Rect::new(area.x, area.y + 15., area.w, 40.), Ink::light(YELLOW));
+    for (i, player) in state.players.iter().enumerate() {
+        let color = Some(player.color);
+        let owns = |want: fn(&Content) -> bool| state.objects.iter().filter(|o| o.owner == color && want(&o.content)).count();
+        let line = format!(
+            "{}{}:  towns {}, mines {}, armies {}, gold {}",
+            color_name(player.color),
+            if player.alive { "" } else { " (defeated)" },
+            owns(|c| matches!(c, Content::Town(_))),
+            owns(|c| matches!(c, Content::Mine { .. })),
+            state.armies.iter().filter(|a| a.owner == color).count(),
+            player.resources[0],
+        );
+        let ink = Ink::light(if player.team == team { GREEN } else { LIGHTGRAY });
+        scene.fonts.text.draw(&ui.screen, &line, vec2(area.x + 30., area.y + 80. + i as f32 * 28.), ink);
+    }
+    let ok = Rect::new(area.x + 180., area.y + 325., 200., 34.);
+    text_button(ui, scene, "end_ok", ok, "Look at the map (Esc)").then_some(WindowOrder::Close)
+}
+
+/// "Red wins in 2 days unless..." for the status line.
+pub fn standing_line(state: &GameState) -> String {
+    let team_name = |team: u8| {
+        state.players.iter().filter(|p| p.team == team).map(|p| color_name(p.color)).collect::<Vec<_>>().join(", ")
+    };
+    match state.standing {
+        Standing::Open => String::new(),
+        Standing::Winning { team, days_left } => {
+            format!("only {} has towns: victory in {days_left} days", team_name(team))
+        }
+        Standing::Won { team } => format!("the game is over, {} has won", team_name(team)),
+    }
+}
+
+/// Members in words, for messages: "knight (level 1), 20 crossbowman".
+pub fn describe(army: &Army) -> String {
+    let member = |s: &Slot| match s {
+        Slot::Hero(h) => {
+            let class = BASE_CLASSES.get(h.class).map_or("hero", |c| c.keyword);
+            let dead = if h.dead { ", dead" } else { "" };
+            format!("{class} (level {}, exp {}{dead})", h.level, h.experience)
+        }
+        Slot::Creatures(c) => format!("{} {}", c.count, KEYWORDS.get(c.creature).unwrap_or(&"?")),
+    };
+    army.slots.iter().flatten().map(member).collect::<Vec<_>>().join(", ")
+}

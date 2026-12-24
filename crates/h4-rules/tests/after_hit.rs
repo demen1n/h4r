@@ -58,7 +58,7 @@ fn battle(attacker: (&str, i32), defender: (&str, i32), seed: u32) -> (BattleSta
         at: Pos { level: 0, row: 3, col: 4 },
         army: Army::of(&[Stack { creature: creature(name), count }]),
         movement_left: [0.; SLOTS],
-        growth_remainder: [0; SLOTS],
+        growth_remainder: [0; SLOTS], garrison_of: None,
     };
     let field = BattlefieldGrid::standard(CellSurface::default());
     let mut state = BattleState::from_armies(&army(10, attacker), &army(20, defender), &stats(), field, seed).unwrap();

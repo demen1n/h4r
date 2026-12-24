@@ -275,7 +275,7 @@ fn experience_for(killed: &[Slot], creatures: &[CreatureStats], difficulty: Opti
 
 /// Share the experience among the living heroes and raise their levels (`240e40`,
 /// `32bc30`).
-fn give_experience(army: &mut MapArmy, amount: i32) -> Result<Vec<HeroGain>, String> {
+pub(crate) fn give_experience(army: &mut MapArmy, amount: i32) -> Result<Vec<HeroGain>, String> {
     let levels = std::array::from_fn(|i| match &army.army.slots[i] {
         Some(Slot::Hero(h)) if !h.dead => Some(h.level),
         _ => None,

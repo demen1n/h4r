@@ -5,6 +5,7 @@
 //! the data apart lets both sides (and tests) share it without depending on each other.
 //!
 //! - [`map`]: the ground (terrain, roads, what blocks movement) and the objects on it.
+//! - [`town`]: what is inside a town.
 //! - [`army`]: creature stacks, heroes and armies walking on the map.
 //!
 //! What's here is the minimum for a first end-to-end scenario (a hero walks, fights a
@@ -12,13 +13,15 @@
 
 pub mod army;
 pub mod map;
+pub mod town;
 
-use army::{ArmyId, MapArmy};
-use map::{AdventureMap, MapObject};
+use army::{Army, ArmyId, MapArmy};
+use map::{AdventureMap, Content, MapObject, ObjectId};
+use serde::{Deserialize, Serialize};
 
 /// Version of the state layout. Saved games will store it, so an old save can be told
 /// apart from a new one; raise it whenever a field changes meaning or is added.
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
 
 /// Player color as in the game and its maps: 0..=5. Objects with no owner have `None`
 /// in our state (the maps store 6 for "nobody").
@@ -26,7 +29,7 @@ pub type Color = u8;
 
 /// A place on the map. `row` and `col` are the tile, `level` 0 is the surface and 1 the
 /// underground. Column grows towards the screen's lower right, row towards the lower left.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Pos {
     pub level: u8,
     pub row: i32,
@@ -37,9 +40,11 @@ pub struct Pos {
 /// sulfur, mercury, gems).
 pub type Resources = [i32; 7];
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Player {
     pub color: Color,
+    /// Players of one team win and lose together.
+    pub team: u8,
     /// Whether a person may play this color (the map's "playable" flag). Who actually
     /// plays it is chosen when the game starts; for now a playable color is human.
     pub human: bool,
@@ -48,8 +53,19 @@ pub struct Player {
     pub alive: bool,
 }
 
+/// How the game stands between its players.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Standing {
+    #[default]
+    Open,
+    /// Only this team has towns. If that is still so in `days_left` days, it wins.
+    Winning { team: u8, days_left: u32 },
+    /// The game is over.
+    Won { team: u8 },
+}
+
 /// The whole game.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GameState {
     /// [`VERSION`] at the time the state was made.
     pub version: u32,
@@ -69,6 +85,9 @@ pub struct GameState {
     /// The id the next new army gets. Ids are never reused, so an id kept in a log or
     /// in an event still means the same army after others are removed.
     pub next_army_id: u32,
+    /// The same for objects.
+    pub next_object_id: u32,
+    pub standing: Standing,
 }
 
 impl GameState {
@@ -84,6 +103,42 @@ impl GameState {
             objects: Vec::new(),
             armies: Vec::new(),
             next_army_id: 1,
+            next_object_id: 1,
+            standing: Standing::Open,
+        }
+    }
+
+    /// Whether the parts fit together, for a state read from a file: anything wrong here would
+    /// make the rules read past the end of something.
+    pub fn check(&self) -> Result<(), String> {
+        if self.version != VERSION {
+            return Err(format!("version {} of the state, not {VERSION}", self.version));
+        }
+        let size = usize::try_from(self.map.size).map_err(|_| "negative map size")?;
+        if size > 1024 || self.map.tile_count() != size * size * usize::from(self.map.levels) {
+            return Err(format!("{} tiles don't make a map of size {size}", self.map.tile_count()));
+        }
+        if self.day == 0 {
+            return Err("day 0".into());
+        }
+        if self.current_player >= self.players.len().max(1) {
+            return Err(format!("it is the turn of player {}, there are {}", self.current_player, self.players.len()));
+        }
+        if self.armies.iter().any(|a| a.id.0 >= self.next_army_id) || self.objects.iter().any(|o| o.id.0 >= self.next_object_id) {
+            return Err("an id that wasn't given yet".into());
+        }
+        if let Some(a) = self.armies.iter().find(|a| a.garrison_of.is_some_and(|o| self.object(o).is_none())) {
+            return Err(format!("army {} guards an object that isn't there", a.id.0));
+        }
+        let materials = Resources::default().len();
+        let odd = self.objects.iter().find(|o| match &o.content {
+            Content::Mine { material } | Content::Pile { material, .. } | Content::Campfire { material, .. } => *material >= materials,
+            Content::Weekly { source, material, .. } => source.unwrap_or(0).max(*material) >= materials,
+            _ => false,
+        });
+        match odd {
+            Some(o) => Err(format!("object {} has an unknown material", o.id.0)),
+            None => Ok(()),
         }
     }
 
@@ -98,11 +153,74 @@ impl GameState {
     }
 
     /// Put a new army on the map and return its id.
-    pub fn add_army(&mut self, owner: Option<Color>, at: Pos, army: army::Army) -> ArmyId {
+    pub fn add_army(&mut self, owner: Option<Color>, at: Pos, army: Army) -> ArmyId {
         let id = ArmyId(self.next_army_id);
         self.next_army_id += 1;
-        self.armies.push(MapArmy { id, owner, at, army, movement_left: [0.0; army::SLOTS], growth_remainder: [0; army::SLOTS] });
+        let (movement_left, growth_remainder) = ([0.0; army::SLOTS], [0; army::SLOTS]);
+        self.armies.push(MapArmy { id, owner, at, army, movement_left, growth_remainder, garrison_of: None });
         id
+    }
+
+    /// Put an army inside an object, as its garrison. `None` if there is no such object.
+    pub fn add_garrison(&mut self, object: ObjectId, army: Army) -> Option<ArmyId> {
+        let (owner, at) = self.object(object).map(|o| (o.owner, o.at))?;
+        let id = self.add_army(owner, at, army);
+        self.army_mut(id)?.garrison_of = Some(object);
+        Some(id)
+    }
+
+    /// The army guarding an object from inside.
+    pub fn garrison(&self, object: ObjectId) -> Option<&MapArmy> {
+        self.armies.iter().find(|a| a.garrison_of == Some(object))
+    }
+
+    /// Put an object on the map: its id is given here, its tiles become blocked.
+    pub fn add_object(&mut self, mut object: MapObject) -> ObjectId {
+        object.id = ObjectId(self.next_object_id);
+        self.next_object_id += 1;
+        for &at in &object.blocks {
+            if let Some(tile) = self.map.tile_mut(at) {
+                tile.blocked = true;
+            }
+        }
+        let id = object.id;
+        self.objects.push(object);
+        id
+    }
+
+    pub fn object(&self, id: ObjectId) -> Option<&MapObject> {
+        self.objects.iter().find(|o| o.id == id)
+    }
+
+    pub fn object_mut(&mut self, id: ObjectId) -> Option<&mut MapObject> {
+        self.objects.iter_mut().find(|o| o.id == id)
+    }
+
+    /// Take an object off the map (a chest was opened). Its tiles can be walked on again,
+    /// unless another object covers them too.
+    pub fn remove_object(&mut self, id: ObjectId) -> Option<MapObject> {
+        let i = self.objects.iter().position(|o| o.id == id)?;
+        let gone = self.objects.remove(i);
+        for &at in &gone.blocks {
+            let still = self.objects.iter().any(|o| o.blocks.contains(&at));
+            if let Some(tile) = self.map.tile_mut(at) {
+                tile.blocked = still;
+            }
+        }
+        Some(gone)
+    }
+
+    /// The object an army enters by stepping from one tile onto the next.
+    pub fn door_between(&self, outside: Pos, inside: Pos) -> Option<&MapObject> {
+        self.objects.iter().find(|o| o.doors.contains(&map::Door { outside, inside }))
+    }
+
+    pub fn player(&self, color: Color) -> Option<&Player> {
+        self.players.iter().find(|p| p.color == color)
+    }
+
+    pub fn player_mut(&mut self, color: Color) -> Option<&mut Player> {
+        self.players.iter_mut().find(|p| p.color == color)
     }
 
     pub fn army(&self, id: ArmyId) -> Option<&MapArmy> {
@@ -113,9 +231,10 @@ impl GameState {
         self.armies.iter_mut().find(|a| a.id == id)
     }
 
-    /// The army standing on `at`, if any. Only one army fits on a tile.
+    /// The army standing on `at`, if any. Only one army fits on a tile. Garrisons stand
+    /// inside their objects, not on tiles.
     pub fn army_at(&self, at: Pos) -> Option<&MapArmy> {
-        self.armies.iter().find(|a| a.at == at)
+        self.armies.iter().find(|a| a.at == at && a.garrison_of.is_none())
     }
 
     /// Take an army off the map (it was defeated, or joined another). Returns it, or
@@ -129,7 +248,7 @@ impl GameState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use army::{Army, Stack};
+    use army::Stack;
 
     fn empty_game() -> GameState {
         GameState::new(AdventureMap::new(8, 1), Vec::new())
@@ -157,5 +276,36 @@ mod tests {
         assert!(g.army(a).is_none());
         let b = g.add_army(None, at, Army::default());
         assert_ne!(a, b);
+    }
+
+    #[test]
+    fn objects_come_and_go() {
+        let mut g = empty_game();
+        let at = Pos { level: 0, row: 2, col: 2 };
+        let outside = Pos { col: 3, ..at };
+        let chest = map::MapObject {
+            id: ObjectId(0),
+            model: String::new(),
+            type_name: "treasure".into(),
+            at,
+            owner: None,
+            map_index: None,
+            blocks: vec![at],
+            doors: vec![map::Door { outside, inside: at }],
+            content: map::Content::Chest { gold: 1000 },
+        };
+        let (first, second) = (g.add_object(chest.clone()), g.add_object(chest));
+        assert_eq!(g.door_between(outside, at).map(|o| o.id), Some(first));
+        assert!(g.door_between(at, outside).is_none());
+        // a garrison is not on the tile
+        let guard = g.add_garrison(first, Army::default()).expect("the object is there");
+        assert!(g.army_at(at).is_none());
+        assert_eq!(g.garrison(first).map(|a| a.id), Some(guard));
+        // the tile is free only when both are gone
+        assert!(g.remove_object(first).is_some());
+        assert!(g.map.tile(at).expect("on the map").blocked);
+        assert!(g.remove_object(second).is_some());
+        assert!(!g.map.tile(at).expect("on the map").blocked);
+        assert!(g.remove_object(second).is_none());
     }
 }

@@ -35,7 +35,7 @@ fn army(id: u32, stacks: &[Stack]) -> MapArmy {
         at: Pos { level: 0, row: 3, col: 4 },
         army: Army::of(stacks),
         movement_left: [0.; SLOTS],
-        growth_remainder: [0; SLOTS],
+        growth_remainder: [0; SLOTS], garrison_of: None,
     }
 }
 

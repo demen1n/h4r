@@ -16,6 +16,12 @@
 //! - [`placement`]: what the random objects of a map become when a game starts.
 //! - [`new_game`]: the [`h4_state::GameState`] of a map on day 1.
 //! - [`movement`]: armies walking on the map: step costs, movement points, paths.
+//! - [`armies`]: moving creatures and heroes between armies and garrisons.
+//! - [`objects`]: visiting mines, chests and mills, and what they bring.
+//! - [`towns`]: building, hiring and growth in towns.
+//! - [`save`]: our own saved games.
+//! - [`standing`]: who is out of the game and who has won.
+//! - [`tables`]: the game's tables gathered for these rules.
 //! - [`turns`]: ending a turn and what a new day brings.
 //! - [`combat_ai`]: a simple computer player for battles (ours, not the game's).
 //! - [`battlefield`]: combat field cells, presets and obstacle footprints.
@@ -23,6 +29,7 @@
 //! - [`obstruction`]: clearing ways to parts of the field the scenery cut off.
 
 pub mod abilities;
+pub mod armies;
 pub mod artifacts;
 pub mod battle;
 pub mod battlefield;
@@ -36,10 +43,15 @@ pub mod map_battle;
 pub mod missiles;
 pub mod movement;
 pub mod new_game;
+pub mod objects;
 pub mod obstacle_placement;
 pub mod obstruction;
 pub mod placement;
 pub mod portraits;
 pub mod random;
+pub mod save;
 pub mod spells;
+pub mod standing;
+pub mod tables;
+pub mod towns;
 pub mod turns;

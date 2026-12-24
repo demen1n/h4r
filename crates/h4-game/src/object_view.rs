@@ -13,6 +13,7 @@ use std::rc::Rc;
 use h4_formats::adv_object::ObjectModel;
 use h4_formats::archive::Resources;
 use h4_formats::sprite::{Layer, Rect};
+use h4_state::map::ObjectId;
 use macroquad::prelude::*;
 
 use crate::terrain_view::Iso;
@@ -105,6 +106,8 @@ impl ObjectKind {
 
 /// An object standing on the map.
 pub struct Placed {
+    /// The object of the game state; `None` on the test map, where they are only scenery.
+    pub id: Option<ObjectId>,
     pub kind: Rc<ObjectKind>,
     pub at: Pos,
     /// How many pixels the object stands above flat ground (`Relief::object_height`).
@@ -133,6 +136,12 @@ impl Placed {
             let bottom_right = camera.to_screen(anchor + vec2(area.right as f32, area.bottom as f32));
             bottom_right.x >= 0.0 && bottom_right.y >= 0.0 && top_left.x <= screen_width() && top_left.y <= screen_height()
         })
+    }
+
+    /// Where the owner's flag stands (map pixels), if the model has a place for it.
+    pub fn flag(&self, iso: &Iso) -> Option<Vec2> {
+        let (x, y) = self.kind.model.flag_offset?;
+        Some(self.anchor(iso) + vec2(x as f32, y as f32))
     }
 
     /// Flat on the ground, so drawn right after the terrain and before anything upright.
@@ -201,5 +210,5 @@ pub fn place(world: &mut World, kind: &Rc<ObjectKind>, at: Pos) -> Option<Placed
     for (p, blocked) in cells {
         world.take(p, blocked);
     }
-    Some(Placed { kind: kind.clone(), at, lift: 0.0 })
+    Some(Placed { id: None, kind: kind.clone(), at, lift: 0.0 })
 }

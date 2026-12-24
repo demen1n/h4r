@@ -42,8 +42,12 @@ pub enum Placement {
     Dwelling { creature: usize, model: String },
     /// A pile of `amount` of a resource (index into [`MATERIALS`]).
     MaterialPile { material: usize, amount: i32, model: String },
-    /// A building that gives `amount` of `material` every week.
-    WeeklyGenerator { material: usize, amount: i32, model: String },
+    /// A building that gives `amount` of `material` every week; `source` as in
+    /// `h4_state::map::Content::Weekly`.
+    WeeklyGenerator { source: Option<usize>, material: usize, amount: i32, model: String },
+    /// A treasure chest full of gold. (One in ten holds an artifact: [`Placement::Artifact`].)
+    Chest { gold: i32, model: String },
+    Campfire { gold: i32, material: usize, amount: i32, model: String },
     /// A shrine of a magic school (index into [`TOWN_TYPES`] order: life, order, death,
     /// chaos, nature) and spell level.
     Shrine { school: usize, level: u32, model: String },
@@ -72,6 +76,8 @@ impl Placement {
             | Placement::Shrine { model, .. }
             | Placement::Temple { model, .. }
             | Placement::Artifact { model, .. }
+            | Placement::Chest { model, .. }
+            | Placement::Campfire { model, .. }
             | Placement::Teacher { model, .. } => Some(model),
             Placement::Monster { .. } | Placement::Army { .. } => None,
         }
@@ -260,6 +266,15 @@ pub fn place_random_objects(
     for (i, o) in body.objects.iter().enumerate() {
         if let ObjectKind::Placed(p) = &o.kind {
             state.place(i, p, o.x, o.y, o.level, rng);
+        }
+    }
+
+    // 4. What real objects hold. The game rolls it as it makes each object, among the rolls
+    // above; the order of all of them isn't known anyway, and here they don't disturb the
+    // choices of the random objects.
+    for (i, o) in body.objects.iter().enumerate() {
+        if let ObjectKind::Placed(p) = &o.kind {
+            state.fill(i, p, rng);
         }
     }
     state.result
@@ -499,11 +514,7 @@ impl State<'_> {
             "random_material_pile" => {
                 // rva `3920a0`, the pile's constructor `391380`
                 let material = (rng.next() % 7) as usize;
-                let amount = match material {
-                    0 => (rng.next() % 5 + 4) as i32 * 100,
-                    1 | 2 => (rng.next() % 5 + 4) as i32,
-                    _ => (rng.next() % 3 + 2) as i32,
-                };
+                let amount = pile_amount(material, rng);
                 let model = PILE_MODELS[material].to_string();
                 self.result[i] = Some(Placement::MaterialPile { material, amount, model });
             }
@@ -511,9 +522,9 @@ impl State<'_> {
                 // rva `4ccf30`: never gold; the constructor (`4cbc20`) then turns it into a
                 // 500-gold generator on an even roll, keeping the look of the first choice
                 let chosen = (rng.next() % 6 + 1) as usize;
-                let (material, amount) = if rng.next() & 1 == 0 { (0, 500) } else { (chosen, WEEKLY_AMOUNTS[chosen]) };
+                let (material, amount) = weekly_gift(chosen, rng);
                 let model = WEEKLY_MODELS[chosen].to_string();
-                self.result[i] = Some(Placement::WeeklyGenerator { material, amount, model });
+                self.result[i] = Some(Placement::WeeklyGenerator { source: Some(chosen), material, amount, model });
             }
             "random_monster" | "random_random_monster" => {
                 // the link was resolved in pre-placement; ask again with the last pass
@@ -548,6 +559,49 @@ impl State<'_> {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// Roll the contents of an object the map maker put down himself (`decomp/economy.md`).
+    fn fill(&mut self, i: usize, p: &Placed, rng: &mut GlobalRandom) {
+        let model = p.model.clone();
+        let artifact = |artifact| Placement::Artifact { artifact, model: p.model.clone() };
+        let filled = match p.type_name.as_str() {
+            "material_pile" => position(&PILE_TYPES, &p.major)
+                .map(|material| Placement::MaterialPile { material, amount: pile_amount(material, rng), model }),
+            "campfire" => {
+                // rva `1ae8c0`: gold, and as much of a material as the gold allows
+                let gold = (rng.next() % 3 + 3) as i32 * 100;
+                let material = (rng.next() % 6 + 1) as usize;
+                let amount = if material < 3 { gold / 50 } else { gold / 100 };
+                Some(Placement::Campfire { gold, material, amount, model })
+            }
+            // rva `752d0`, `43f00`, `44220`, `44190`; levels are `artifacts::LEVELS`
+            "treasure" => match p.major.as_str() {
+                "treasure_chest" => match rng.next() % 10 {
+                    9 => self.artifacts.pick_level(1, rng).map(artifact),
+                    roll => Some(Placement::Chest { gold: 1000 + (roll / 3) as i32 * 500, model }),
+                },
+                "mages_chest" => self.artifacts.pick_level(2, rng).map(artifact),
+                "travelers_backpack" => self.artifacts.pick_level(0, rng).map(artifact),
+                _ => None,
+            },
+            "corpse" => self.artifacts.pick_level(1, rng).map(artifact),
+            "windmill" => {
+                let (material, amount) = windmill_gift(rng);
+                Some(Placement::WeeklyGenerator { source: None, material, amount, model })
+            }
+            "weekly_material_generator" => {
+                let known = WEEKLY_MODELS.iter().position(|m| !m.is_empty() && m.eq_ignore_ascii_case(&p.model));
+                known.map(|source| {
+                    let (material, amount) = weekly_gift(source, rng);
+                    Placement::WeeklyGenerator { source: Some(source), material, amount, model }
+                })
+            }
+            _ => None,
+        };
+        if filled.is_some() {
+            self.result[i] = filled;
         }
     }
 
@@ -676,6 +730,39 @@ impl State<'_> {
     }
 }
 
+/// The major types of resource piles by material, as maps spell them.
+const PILE_TYPES: [&str; 7] =
+    ["gold_pile", "wood_pile", "ore_pile", "crystal_pile", "sulfur_pile", "pot_of_mecury", "gem_pile"];
+
+fn position(names: &[&str], name: &str) -> Option<usize> {
+    names.iter().position(|n| n.eq_ignore_ascii_case(name))
+}
+
+/// How much lies in a pile (rva `391380`).
+fn pile_amount(material: usize, rng: &mut GlobalRandom) -> i32 {
+    match material {
+        0 => (rng.next() % 5 + 4) as i32 * 100,
+        1 | 2 => (rng.next() % 5 + 4) as i32,
+        _ => (rng.next() % 3 + 2) as i32,
+    }
+}
+
+/// What a windmill gives next (rva `783e0`): some of a rare material.
+pub fn windmill_gift(rng: &mut GlobalRandom) -> (usize, i32) {
+    let material = (rng.next() & 3) as usize + 3;
+    (material, (rng.next() % 3 + 4) as i32)
+}
+
+/// What a weekly generator of `source` gives next (rva `4ccaf0`): its material, or 500 gold
+/// on an even roll.
+pub fn weekly_gift(source: usize, rng: &mut GlobalRandom) -> (usize, i32) {
+    if source != 0 && rng.next() & 1 == 0 {
+        (0, 500)
+    } else {
+        (source, WEEKLY_AMOUNTS[source])
+    }
+}
+
 /// Default strength range of a random monster of `level` 1..=4 (rva `3f44c0`): a base of
 /// 155, 310, 620, 1240 (VA `0x99004c`) times 2, 2.5, 3, 4 (VA `0x990058`), from 0.8 to 1.2
 /// of that. The exe multiplies in x87 registers set to double precision (the MSVC default),
@@ -700,7 +787,7 @@ fn level_of(major: &str) -> u32 {
 }
 
 /// The town type a real town's model shows: `castle.Asylum.Fort` is an asylum.
-fn town_type_of_model(model: &str) -> Option<usize> {
+pub(crate) fn town_type_of_model(model: &str) -> Option<usize> {
     let faction = model.to_lowercase().strip_prefix("castle.")?.split('.').next()?.to_string();
     TOWN_TYPES.iter().position(|t| *t == faction)
 }

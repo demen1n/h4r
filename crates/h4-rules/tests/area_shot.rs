@@ -42,7 +42,7 @@ fn battle(attackers: &[(&str, (i32, i32))], defenders: &[(&str, (i32, i32))]) ->
             at: Pos { level: 0, row: 3, col: 4 },
             army,
             movement_left: [0.; SLOTS],
-            growth_remainder: [0; SLOTS],
+            growth_remainder: [0; SLOTS], garrison_of: None,
         }
     };
     let field = BattlefieldGrid::standard(CellSurface { terrain: 1, flags: 0 });

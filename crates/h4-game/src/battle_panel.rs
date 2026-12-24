@@ -7,7 +7,7 @@
 use h4_formats::archive::Resources;
 use h4_rules::abilities::{RANGED, UNLIMITED_SHOTS};
 use h4_rules::battle::state::BattleUnit;
-use h4_ui::{font_for_height, Button, ButtonLook, Ink, Layers, Screen, TextFont, Ui, WidgetId};
+use h4_ui::{font_for_height, Button, ButtonLook, Ink, Layers, Screen, TextFont, Ui};
 use macroquad::prelude::*;
 
 use crate::portraits::{PortraitSize, Portraits};
@@ -46,7 +46,7 @@ const BUTTONS: [PanelButton; 8] = [
 
 impl PanelButton {
     /// The layer that tells its place, and its name for [`Ui`].
-    fn place(self) -> WidgetId {
+    fn place(self) -> &'static str {
         match self {
             PanelButton::CastSpell => "cast_spell",
             PanelButton::Defend => "defend",

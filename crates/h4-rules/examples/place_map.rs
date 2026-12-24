@@ -41,7 +41,9 @@ fn main() {
             }
             Placement::Dwelling { creature, model } => format!("{} dwelling ({model})", by_id[*creature].keyword),
             Placement::MaterialPile { material, amount, .. } => format!("{amount} {}", MATERIALS[*material]),
-            Placement::WeeklyGenerator { material, amount, model } => format!("{amount} {} a week ({model})", MATERIALS[*material]),
+            Placement::Chest { gold, .. } => format!("{gold} gold"),
+            Placement::Campfire { gold, material, amount, .. } => format!("{gold} gold, {amount} {}", MATERIALS[*material]),
+            Placement::WeeklyGenerator { material, amount, model, .. } => format!("{amount} {} a week ({model})", MATERIALS[*material]),
             Placement::Shrine { model, .. } => model.clone(),
             Placement::Temple { model, .. } => model.clone(),
             Placement::Teacher { model, .. } => model.clone(),

@@ -51,6 +51,18 @@ pub struct ObjectType {
     pub minor: String,
 }
 
+/// Edges of the footprint's cells that trigger the object: the door of a building, all sides
+/// of a chest. Empty in models without edges.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TriggerEdges {
+    /// `width * (height + 1)`, index `x + width * y`: the edge between cells (x, y - 1) and
+    /// (x, y).
+    pub across_y: Vec<bool>,
+    /// `(width + 1) * height`, index `y + height * x`: the edge between cells (x - 1, y) and
+    /// (x, y).
+    pub across_x: Vec<bool>,
+}
+
 #[derive(Debug, Clone)]
 pub struct ObjectModel {
     pub version: u16,
@@ -63,6 +75,8 @@ pub struct ObjectModel {
     /// Older trigger cells, stored when there are no edge triggers. The game reads and drops
     /// them (rva 0x4c860); kept here only for inspection.
     pub trigger: Vec<bool>,
+    /// Edges between cells that open the object when an army crosses them.
+    pub trigger_edges: TriggerEdges,
     pub object_type: ObjectType,
     /// Which footprint cells need flat ground (rva `4c6f0`): 0 none, 1 the impassable
     /// ones, 2 all.
@@ -108,9 +122,10 @@ impl ObjectModel {
         }
         let impassable = bits(r, w * h)?;
         let mut trigger = Vec::new();
+        let mut trigger_edges = TriggerEdges::default();
         if edge_triggers == 1 {
-            bits(r, w * (h + 1))?;
-            bits(r, (w + 1) * h)?;
+            trigger_edges.across_y = bits(r, w * (h + 1))?;
+            trigger_edges.across_x = bits(r, (w + 1) * h)?;
         } else {
             trigger = bits(r, w * h)?;
         }
@@ -161,6 +176,7 @@ impl ObjectModel {
             height,
             impassable,
             trigger,
+            trigger_edges,
             object_type,
             flat_mode,
             flag_offset,

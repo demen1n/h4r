@@ -1,0 +1,69 @@
+//! What the game's tables say, gathered for the rules of the adventure map.
+
+use h4_formats::table::Table;
+use h4_state::Resources;
+
+use crate::creatures::{self, CreatureStats, KEYWORDS};
+use crate::towns::BuildingTable;
+
+#[derive(Debug, Clone, Default)]
+pub struct Tables {
+    /// By creature id.
+    pub creatures: Vec<CreatureStats>,
+    /// What one creature costs, by creature id.
+    pub creature_costs: Vec<Resources>,
+    pub buildings: BuildingTable,
+}
+
+impl Tables {
+    /// From `table.creatures` and `table.buildings`.
+    pub fn read(creature_table: &Table, building_table: &Table) -> Result<Tables, String> {
+        let columns = PriceColumns::of(creature_table, "table.creatures")?;
+        let keyword = creature_table.column("Keyword").ok_or("table.creatures has no column \"Keyword\"")?;
+        let creature_costs = KEYWORDS
+            .iter()
+            .map(|k| {
+                let row = creature_table.data_rows().iter().find(|r| r.get(keyword).is_some_and(|c| c.trim().eq_ignore_ascii_case(k)));
+                columns.read(row.ok_or(format!("table.creatures has no {k:?}"))?)
+            })
+            .collect::<Result<_, _>>()?;
+        Ok(Tables {
+            creatures: creatures::in_enum_order(&creatures::from_table(creature_table)?)?,
+            creature_costs,
+            buildings: BuildingTable::from_table(building_table)?,
+        })
+    }
+
+    /// Nothing for a creature the tables don't know.
+    pub fn creature_cost(&self, creature: usize) -> Resources {
+        self.creature_costs.get(creature).copied().unwrap_or_default()
+    }
+}
+
+/// The columns of a price, which the tables name alike.
+pub(crate) struct PriceColumns {
+    columns: [usize; 7],
+    table: &'static str,
+}
+
+impl PriceColumns {
+    pub(crate) fn of(table: &Table, name: &'static str) -> Result<PriceColumns, String> {
+        let mut columns = [0; 7];
+        for (c, title) in columns.iter_mut().zip(["Gold", "Wood", "Ore", "Crystal", "Sulfur", "Mercury", "Gems"]) {
+            *c = table.column(title).ok_or(format!("{name} has no column {title:?}"))?;
+        }
+        Ok(PriceColumns { columns, table: name })
+    }
+
+    /// Empty cells are zeros.
+    pub(crate) fn read(&self, row: &[String]) -> Result<Resources, String> {
+        let mut price = Resources::default();
+        for (p, &c) in price.iter_mut().zip(&self.columns) {
+            let text = row.get(c).map_or("", |s| s.trim());
+            if !text.is_empty() {
+                *p = text.parse().map_err(|_| format!("{}: price {text:?} is not a number", self.table))?;
+            }
+        }
+        Ok(price)
+    }
+}

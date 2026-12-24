@@ -10,10 +10,16 @@ use h4_formats::map_army::Stack;
 use h4_formats::map_body::ObjectKind;
 use h4_formats::table::Table;
 use h4_rules::movement;
-use h4_rules::new_game::{self, Footprint, NewGameError};
+use h4_rules::new_game::{self, Footprint, GameSetup, NewGameError};
 use h4_rules::placement::{place_random_objects, Setup};
 use h4_rules::random::GlobalRandom;
-use h4_rules::{artifacts, creatures, turns};
+use h4_rules::tables::Tables;
+use h4_rules::{artifacts, turns};
+use h4_rules::towns::{building, building::GRAIL};
+use h4_state::map::Content;
+
+/// Nobody builds a prison, but maps have them.
+const PRISON: usize = 8;
 
 fn collect(dir: &Path, out: &mut Vec<PathBuf>) {
     for entry in std::fs::read_dir(dir).expect("read maps dir").flatten() {
@@ -37,7 +43,7 @@ fn a_map_without_its_objects_is_not_a_game() {
     collect(&dir.parent().unwrap().join("maps"), &mut files);
     let mut map = MapFile::read(&std::fs::read(&files[0]).unwrap(), "map").unwrap();
     map.body = Err("a new object type".into());
-    let error = new_game::from_map(&map, &[], |_| None).unwrap_err();
+    let error = new_game::from_map(&map, &[], &GameSetup::default(), &Tables::default(), &mut GlobalRandom::new(1), |_| None).unwrap_err();
     assert_eq!(error, NewGameError::UnreadObjects("a new object type".into()));
 }
 
@@ -50,30 +56,32 @@ fn states_of_all_maps() {
     }
     let res = Resources::open(&dir).expect("open resources");
     let table = |name: &str| Table::read(&res.read(&format!("table.{name}.h4d")).unwrap(), name).unwrap();
-    let stats = creatures::in_enum_order(&creatures::from_table(&table("creatures")).unwrap()).unwrap();
+    let tables = Tables::read(&table("creatures"), &table("buildings")).unwrap();
+    let stats = &tables.creatures;
     let arts = artifacts::from_table(&table("Artifacts")).unwrap();
 
     // models are shared by many maps: read each once
-    let mut models: HashMap<String, Option<(i32, i32, Vec<bool>)>> = HashMap::new();
+    let mut models: HashMap<String, Option<ObjectModel>> = HashMap::new();
     let mut files = Vec::new();
     collect(&dir.parent().unwrap().join("maps"), &mut files);
     assert!(!files.is_empty());
     let mut failures = Vec::new();
-    let (mut armies, mut blocked_tiles) = (0, 0);
+    let (mut armies, mut blocked_tiles, mut towns, mut odd_towns) = (0, 0, 0, 0);
     let mut on_objects = Vec::new();
     let (mut paths, mut unreachable_monsters) = (0, 0);
     let (mut grown, mut neutrals) = (0_i64, 0_i64);
     for path in &files {
         let name = path.file_name().unwrap().to_string_lossy().to_string();
         let map = MapFile::read(&std::fs::read(path).unwrap(), &name).unwrap();
-        let placements = place_random_objects(&map, &stats, &arts, &Setup::from_header(&map.header, 1), &mut GlobalRandom::new(1));
-        let state = new_game::from_map(&map, &placements, |model| {
+        let mut rng = GlobalRandom::new(1);
+        let placements = place_random_objects(&map, stats, &arts, &Setup::from_header(&map.header, 1), &mut rng);
+        let setup = GameSetup { difficulty: 1, humans: None };
+        let state = new_game::from_map(&map, &placements, &setup, &tables, &mut rng, |model| {
             let entry = models.entry(model.to_string()).or_insert_with(|| {
                 let data = res.read(&format!("adv_object.{model}.h4d")).ok()?;
-                let m = ObjectModel::read(&data).ok()?;
-                Some((m.width as i32, m.height as i32, m.impassable))
+                ObjectModel::read(&data).ok()
             });
-            entry.as_ref().map(|(w, h, imp)| Footprint { width: *w, height: *h, impassable: imp.clone() })
+            entry.as_ref().map(Footprint::of)
         })
         .unwrap();
 
@@ -87,13 +95,34 @@ fn states_of_all_maps() {
             .filter(|o| matches!(&o.kind, ObjectKind::Army { army, .. } if army.stacks.iter().any(|s| !matches!(s, Stack::Empty))))
             .count();
         let monsters = placements.iter().flatten().filter(|p| matches!(p, h4_rules::placement::Placement::Monster { .. })).count();
-        if state.armies.len() != stored + monsters {
-            failures.push(format!("{name}: {} armies, the file has {stored} + {monsters} random", state.armies.len()));
+        let on_map = state.armies.iter().filter(|a| a.garrison_of.is_none()).count();
+        if on_map != stored + monsters {
+            failures.push(format!("{name}: {on_map} armies, the file has {stored} + {monsters} random"));
         }
-        armies += state.armies.len();
+        armies += on_map;
+
+        // What the rules know about must be understood, and have a way in.
+        const KNOWN: [&str; 10] = [
+            "town", "random_town", "mine", "windmill", "campfire", "material_pile", "random_material_pile",
+            "creature_dwelling", "random_creature_dwelling", "artifact",
+        ];
+        for o in &state.objects {
+            if KNOWN.contains(&o.type_name.as_str()) && o.content == Content::Plain {
+                failures.push(format!("{name}: nothing known about {} {} at {:?}", o.type_name, o.model, o.at));
+            }
+            if o.content != Content::Plain && o.doors.is_empty() {
+                failures.push(format!("{name}: no door in {} {} at {:?}", o.type_name, o.model, o.at));
+            }
+            if let Content::Town(town) = &o.content {
+                towns += 1;
+                // a town made by the map maker may break the rules of building; count, don't fail
+                let odd = town.built.iter().any(|b| building(town.town_type, b).is_none() && b != GRAIL && b != PRISON);
+                odd_towns += usize::from(odd);
+            }
+        }
         assert_eq!(state.players.len(), map.header.players.len());
 
-        for a in &state.armies {
+        for a in state.armies.iter().filter(|a| a.garrison_of.is_none()) {
             match state.map.tile(a.at) {
                 None => failures.push(format!("{name}: army {:?} off the map at {:?}", a.id, a.at)),
                 Some(t) if !t.inside => failures.push(format!("{name}: army {:?} outside the diamond at {:?}", a.id, a.at)),
@@ -114,19 +143,19 @@ fn states_of_all_maps() {
         // a way to the nearest monster on its level if there is one; each step of the way
         // touches the one before and can be entered.
         let mut state = state;
-        turns::begin_game(&mut state, &stats);
-        for a in state.armies.iter().filter(|a| a.owner.is_some()) {
-            let full = movement::max_movement(&a.army, &stats);
-            if !(1200..=3000).contains(&full) || movement::movement_left(a, &stats) != full {
+        turns::begin_game(&mut state, stats);
+        for a in state.armies.iter().filter(|a| a.owner.is_some() && a.garrison_of.is_none()) {
+            let full = movement::max_movement(&a.army, stats);
+            if !(1200..=3000).contains(&full) || movement::movement_left(a, stats) != full {
                 failures.push(format!("{name}: army {:?} has {full} movement", a.id));
             }
             let nearest = state
                 .armies
                 .iter()
-                .filter(|m| m.owner.is_none() && m.at.level == a.at.level)
+                .filter(|m| m.owner.is_none() && m.garrison_of.is_none() && m.at.level == a.at.level)
                 .min_by_key(|m| (m.at.row - a.at.row).abs().max((m.at.col - a.at.col).abs()));
             let Some(monster) = nearest else { continue };
-            let Some(path) = movement::find_path(&state, a.id, monster.at, &stats) else {
+            let Some(path) = movement::find_path(&state, a.id, monster.at, stats) else {
                 unreachable_monsters += 1;
                 continue;
             };
@@ -154,7 +183,7 @@ fn states_of_all_maps() {
         let owned: i32 = state.armies.iter().filter(|a| a.owner.is_some()).flat_map(|a| a.army.stacks()).map(|s| s.count).sum();
         let alive = state.players.iter().filter(|p| p.alive).count().max(1);
         for _ in 0..7 * alive {
-            turns::end_turn(&mut state, &stats);
+            turns::end_turn(&mut state, &tables, &mut rng);
         }
         let after: i32 = state.armies.iter().filter(|a| a.owner.is_none()).flat_map(|a| a.army.stacks()).map(|s| s.count).sum();
         let owned_after: i32 = state.armies.iter().filter(|a| a.owner.is_some()).flat_map(|a| a.army.stacks()).map(|s| s.count).sum();
@@ -174,6 +203,7 @@ fn states_of_all_maps() {
         }
     }
     println!("{} maps, {armies} armies, {blocked_tiles} blocked tiles", files.len());
+    println!("{towns} towns, {odd_towns} with a building of another town type");
     println!("{} armies stand on a blocking object: {on_objects:?}", on_objects.len());
     println!("{paths} paths to the nearest monster, {unreachable_monsters} monsters out of reach");
     println!("neutral creatures: {neutrals}, grew by {grown} in a week");

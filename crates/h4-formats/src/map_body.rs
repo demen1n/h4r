@@ -75,6 +75,8 @@ pub struct Placed {
     pub name: Option<String>,
     /// Garrison of towns, mines, garrisons.
     pub garrison: Option<Army>,
+    /// What is built in a town.
+    pub buildings: Option<TownBuildings>,
     /// The hero of a prison.
     pub hero: Option<Hero>,
     /// What a random object (`random_town`, `random_monster`, `random_shrine`...) is tied
@@ -88,6 +90,14 @@ pub struct Placed {
     /// scouting, nobility, then the five magic schools); `None` = all nine (`0x1ff`, the
     /// default of `t_random_altar`, rva `2dcf0`).
     pub teacher_skills: Option<u16>,
+}
+
+/// The buildings a map gives a town: bit i = building i of the game's enum.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TownBuildings {
+    /// The usual ones for a town with or without a fort; the game chooses them.
+    Default { fort: bool },
+    Listed { built: u64, allowed: u64 },
 }
 
 /// The "random object kind" (rva `75c950`): how a random object chooses its alignment.
@@ -314,6 +324,7 @@ fn read_placed(r: &mut Reader) -> Result<Placed> {
         owner: None,
         name: None,
         garrison: None,
+        buildings: None,
         hero: None,
         random_link: None,
         monster_range: None,
@@ -586,11 +597,11 @@ fn read_town_data(r: &mut Reader, p: &mut Placed) -> Result<()> {
         p.garrison = Some(read_army(r)?);
     }
     // rva 4178c0: either two 43-bit building sets (present / allowed?) or one flag byte
-    if r.u8()? != 0 {
-        r.take(12)?;
+    p.buildings = Some(if r.u8()? != 0 {
+        TownBuildings::Listed { built: read_building_set(r)?, allowed: read_building_set(r)? }
     } else {
-        r.u8()?;
-    }
+        TownBuildings::Default { fort: r.u8()? != 0 }
+    });
     for _ in 0..4 {
         read_built_in(r)?;
     }
@@ -605,6 +616,13 @@ fn read_town_data(r: &mut Reader, p: &mut Placed) -> Result<()> {
         r.u8()?;
     }
     Ok(())
+}
+
+/// 43 bits in 6 bytes, bit i = building i of the game's enum.
+fn read_building_set(r: &mut Reader) -> Result<u64> {
+    let mut bytes = [0; 8];
+    bytes[..6].copy_from_slice(r.take(6)?);
+    Ok(u64::from_le_bytes(bytes))
 }
 
 /// Quest gate / guard and seer's hut (`t_quest_site`, rva `7ed940`, `7ef7a0`, `7efa80`).

@@ -1,5 +1,8 @@
 //! The ground of the adventure map and the objects standing on it.
 
+use serde::{Deserialize, Serialize};
+
+use crate::town::Town;
 use crate::{Color, Pos};
 
 /// Terrain ids of the game's enum (`h4_formats::map::TERRAIN_NAMES`) that the rules need
@@ -10,7 +13,7 @@ pub mod terrain {
 
 /// One tile. Only what the rules need is here; the picture (subtypes, transitions) is
 /// drawn straight from the map file.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Tile {
     /// Terrain id, see [`terrain`].
     pub terrain: u8,
@@ -32,7 +35,7 @@ impl Tile {
 }
 
 /// All levels of the map, `size` × `size` tiles each.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AdventureMap {
     pub size: i32,
     pub levels: u8,
@@ -50,6 +53,10 @@ impl AdventureMap {
     /// Whether `at` is on the square of the map (it may still be outside the diamond).
     pub fn contains(&self, at: Pos) -> bool {
         at.level < self.levels && (0..self.size).contains(&at.row) && (0..self.size).contains(&at.col)
+    }
+
+    pub(crate) fn tile_count(&self) -> usize {
+        self.tiles.len()
     }
 
     /// The tile at `at`, or `None` off the square.
@@ -70,9 +77,23 @@ impl AdventureMap {
     }
 }
 
+/// Identifies an object for the whole game: objects can disappear (a chest is taken), and
+/// ids are never given again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct ObjectId(pub u32);
+
+/// A place where an army can enter an object: by stepping from `outside` onto `inside`.
+/// `inside` belongs to the object and is usually blocked, so the army stays outside.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Door {
+    pub outside: Pos,
+    pub inside: Pos,
+}
+
 /// An object that stays where it was put: a town, a mine, a chest, a tree...
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MapObject {
+    pub id: ObjectId,
     /// Model name, the resource is `adv_object.<model>`. For a random object, the model
     /// of what it became.
     pub model: String,
@@ -82,8 +103,37 @@ pub struct MapObject {
     pub at: Pos,
     pub owner: Option<Color>,
     /// Index of the object in the map file, to find what else the file says about it
-    /// (scripts, garrisons) until those are part of the state.
+    /// (scripts) until those are part of the state.
     pub map_index: Option<usize>,
+    /// The tiles it blocks, to free them when it is taken away.
+    pub blocks: Vec<Pos>,
+    /// Where armies can enter it. Empty: nobody can.
+    pub doors: Vec<Door>,
+    pub content: Content,
+}
+
+/// What an object is to the rules, with everything about it that changes in a game.
+/// Materials are indices into [`crate::Resources`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum Content {
+    /// Nothing the rules know about (yet).
+    Plain,
+    Town(Town),
+    /// Gives its owner some of a material every day.
+    Mine { material: usize },
+    /// Gives its owner `amount` of `material` every week, the first time when it is taken.
+    /// `source` is the material it is about (it may give gold instead); `None` is a windmill,
+    /// which gives something else every time.
+    Weekly { source: Option<usize>, material: usize, amount: i32, days_left: u32 },
+    /// Creatures for hire. `stock` counts them in 1/14 of a creature, as the game does.
+    Dwelling { creature: usize, stock: i32 },
+    /// Things to take once. The object is gone then.
+    Pile { material: usize, amount: i32 },
+    Campfire { gold: i32, material: usize, amount: i32 },
+    /// Gold that a hero may turn into experience.
+    Chest { gold: i32 },
+    /// An artifact (`h4_rules::artifacts::KEYWORDS`), lying on the ground or in a bag.
+    Artifact { artifact: usize },
 }
 
 #[cfg(test)]
