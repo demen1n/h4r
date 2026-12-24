@@ -134,6 +134,19 @@ pub enum Content {
     Chest { gold: i32 },
     /// An artifact (`h4_rules::artifacts::KEYWORDS`), lying on the ground or in a bag.
     Artifact { artifact: usize },
+    /// Potions in an abandoned wagon.
+    Wagon { potions: Vec<usize> },
+    /// A gem that makes one hero better for good.
+    Gem(Gem),
+}
+
+/// The four gems, in the game's order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Gem {
+    Opal,
+    Sapphire,
+    Ruby,
+    Emerald,
 }
 
 #[cfg(test)]

@@ -9,7 +9,7 @@
 //! Not here yet: everything else one can visit (schools, shrines, fountains, banks...).
 
 use h4_state::army::{Army, ArmyId, Slot};
-use h4_state::map::{Content, ObjectId};
+use h4_state::map::{Content, Gem, ObjectId};
 use h4_state::{Color, GameState, Resources};
 
 use crate::battle::outcome::{give_experience, HeroGain};
@@ -37,6 +37,10 @@ pub enum VisitEvent {
     Captured { object: ObjectId, from: Option<Color> },
     /// A chest: [`open_chest`] with the player's choice.
     ChestChoice { object: ObjectId, gold: i32, experience: i32 },
+    /// A gem and several heroes: [`use_gem`] with the player's choice.
+    GemChoice { object: ObjectId, gem: Gem },
+    /// A gem made a hero better.
+    Improved { gem: Gem, hero_slot: usize },
     /// A town or a dwelling of the player: its window can be opened.
     Opened { object: ObjectId },
     /// Only a hero can take this.
@@ -93,6 +97,25 @@ pub fn visit(state: &mut GameState, army: ArmyId, object: ObjectId, rng: &mut Gl
             }
             vec![VisitEvent::Found { artifact, hero_slot }]
         }
+        // in the game the army shares the potions out in a window of its own
+        Content::Wagon { potions } => {
+            let Some(hero_slot) = hero else { return vec![VisitEvent::NeedsHero] };
+            state.remove_object(object);
+            if let Some(Some(Slot::Hero(h))) = state.army_mut(army).map(|a| &mut a.army.slots[hero_slot]) {
+                h.backpack.extend(&potions);
+            }
+            potions.into_iter().map(|artifact| VisitEvent::Found { artifact, hero_slot }).collect()
+        }
+        Content::Gem(gem) => {
+            let slots = &state.army(army).expect("found above").army.slots;
+            let heroes: Vec<usize> =
+                (0..slots.len()).filter(|&i| matches!(&slots[i], Some(Slot::Hero(h)) if !h.dead)).collect();
+            match heroes[..] {
+                [] => vec![VisitEvent::NeedsHero],
+                [only] => use_gem(state, army, object, only),
+                _ => vec![VisitEvent::GemChoice { object, gem }],
+            }
+        }
         Content::Mine { .. } | Content::Town(_) | Content::Dwelling { .. } | Content::Weekly { .. } => {
             if owner == Some(color) {
                 return match content {
@@ -143,6 +166,25 @@ pub fn open_chest(state: &mut GameState, army: ArmyId, object: ObjectId, learn: 
     state.remove_object(object);
     give(state, color, 0, gold);
     vec![VisitEvent::Received { material: 0, amount: gold }]
+}
+
+/// A hero takes the power of a gem (`2bfd90`), and the gem is gone. Empty if that slot has no
+/// living hero.
+pub fn use_gem(state: &mut GameState, army: ArmyId, object: ObjectId, hero_slot: usize) -> Vec<VisitEvent> {
+    let Some(&Content::Gem(gem)) = state.object(object).map(|o| &o.content) else { return Vec::new() };
+    let slot = state.army_mut(army).and_then(|a| a.army.slots.get_mut(hero_slot));
+    let Some(Some(Slot::Hero(hero))) = slot else { return Vec::new() };
+    if hero.dead {
+        return Vec::new();
+    }
+    match gem {
+        Gem::Opal => hero.bonuses.spell_points += 6,
+        Gem::Sapphire => hero.bonuses.defense += 6,
+        Gem::Ruby => hero.bonuses.attack += 6,
+        Gem::Emerald => hero.bonuses.speed += 2,
+    }
+    state.remove_object(object);
+    vec![VisitEvent::Improved { gem, hero_slot }]
 }
 
 /// The week's gift of a mill to its owner, and what it will give in a week (`783e0`, `4ccaf0`).

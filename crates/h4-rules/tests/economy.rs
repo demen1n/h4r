@@ -9,9 +9,10 @@ use h4_rules::movement::{self, MoveEvent};
 use h4_rules::objects::{self, VisitEvent};
 use h4_rules::random::GlobalRandom;
 use h4_rules::tables::Tables;
+use h4_rules::turns::{end_turn, TurnEvent};
 use h4_rules::towns::{self, building, TownError, POPULATION_UNIT};
 use h4_state::army::{Army, ArmyId, Hero, Slot, Stack};
-use h4_state::map::{AdventureMap, Content, Door, MapObject, ObjectId};
+use h4_state::map::{AdventureMap, Content, Door, Gem, MapObject, ObjectId};
 use h4_state::town::{BuildingSet, Town};
 use h4_state::{GameState, Player, Pos};
 
@@ -357,6 +358,74 @@ fn finds_disappear_and_pay() {
     let ring = put(&mut g, None, Content::Artifact { artifact: 7 });
     assert_eq!(objects::visit(&mut g, id, ring, &mut rng), [VisitEvent::NeedsHero]);
     assert!(g.object(ring).is_some());
+}
+
+#[test]
+fn a_wagon_and_gems_are_for_heroes() {
+    let mut rng = GlobalRandom::new(1);
+    let mut g = game();
+    let id = come(&mut g, soldiers(5));
+    let wagon = put(&mut g, None, Content::Wagon { potions: vec![132, 133] });
+    let ruby = put(&mut g, None, Content::Gem(Gem::Ruby));
+    assert_eq!(objects::visit(&mut g, id, wagon, &mut rng), [VisitEvent::NeedsHero]);
+    assert_eq!(objects::visit(&mut g, id, ruby, &mut rng), [VisitEvent::NeedsHero]);
+
+    // the only living hero doesn't have to be chosen
+    g.army_mut(id).unwrap().army = with_hero();
+    g.army_mut(id).unwrap().army.slots[5] = Some(Slot::Hero(Hero { dead: true, ..Hero::new(1, true) }));
+    assert_eq!(objects::visit(&mut g, id, wagon, &mut rng).len(), 2);
+    assert_eq!(objects::visit(&mut g, id, ruby, &mut rng), [VisitEvent::Improved { gem: Gem::Ruby, hero_slot: 6 }]);
+    let hero = |g: &GameState, slot: usize| match &g.army(id).unwrap().army.slots[slot] {
+        Some(Slot::Hero(h)) => h.clone(),
+        other => panic!("no hero: {other:?}"),
+    };
+    assert_eq!((hero(&g, 6).backpack, hero(&g, 6).bonuses.attack), (vec![132, 133], 6));
+    assert!(g.object(wagon).is_none() && g.object(ruby).is_none());
+
+    // two of them: somebody has to say who
+    let Some(Slot::Hero(other)) = &mut g.army_mut(id).unwrap().army.slots[5] else { unreachable!() };
+    other.dead = false;
+    let emerald = put(&mut g, None, Content::Gem(Gem::Emerald));
+    let choice = VisitEvent::GemChoice { object: emerald, gem: Gem::Emerald };
+    assert_eq!(objects::visit(&mut g, id, emerald, &mut rng), [choice]);
+    assert!(objects::use_gem(&mut g, id, emerald, 0).is_empty(), "creatures can't");
+    objects::use_gem(&mut g, id, emerald, 5);
+    assert_eq!((hero(&g, 5).bonuses.speed, hero(&g, 6).bonuses.speed), (2, 0));
+}
+
+#[test]
+fn a_new_day_in_a_town_brings_dead_heroes_back() {
+    let tables = tables();
+    let mut rng = GlobalRandom::new(1);
+    let dead = || {
+        let mut army = with_hero();
+        army.slots[6] = Some(Slot::Hero(Hero { dead: true, wounds: 9, ..Hero::new(0, true) }));
+        army
+    };
+    // (owner of the town, where the army stands, does the hero come back)
+    for (owner, place, back) in [
+        (Some(0), at(6, 5), true),
+        (Some(0), at(4, 4), true),
+        (Some(0), at(7, 5), false),
+        (Some(1), at(6, 5), false),
+        (None, at(6, 5), false),
+    ] {
+        let mut g = game();
+        // only so that nobody is out of the game
+        g.add_army(Some(1), at(0, 0), soldiers(1));
+        put(&mut g, owner, Content::Town(town(&[])));
+        let id = g.add_army(Some(0), place, dead());
+        end_turn(&mut g, &tables, &mut rng);
+        let events = end_turn(&mut g, &tables, &mut rng);
+        let Some(Slot::Hero(hero)) = &g.army(id).unwrap().army.slots[6] else { panic!("the hero is gone") };
+        assert_eq!((!hero.dead, hero.wounds == 0), (back, back), "{owner:?} {place:?}");
+        assert_eq!(events.contains(&TurnEvent::Revived { army: id, slot: 6 }), back);
+    }
+    // in the garrison too
+    let mut g = game();
+    let id = put(&mut g, Some(0), Content::Town(town(&[])));
+    towns::set_garrison(&mut g, id, dead());
+    assert_eq!(towns::heal_heroes(&mut g, id).len(), 1);
 }
 
 #[test]

@@ -6,7 +6,7 @@
 
 use h4_formats::map_body::TownBuildings;
 use h4_formats::table::Table;
-use h4_state::army::{Army, Slot, Stack, SLOTS};
+use h4_state::army::{Army, ArmyId, MapArmy, Slot, Stack, SLOTS};
 use h4_state::map::{Content, MapObject, ObjectId};
 use h4_state::town::{BuildingSet, Town, DWELLINGS};
 use h4_state::{Color, GameState, Resources};
@@ -378,6 +378,46 @@ pub fn new_day(state: &mut GameState, id: ObjectId, tables: &Tables) {
         *t = town;
     }
     set_garrison(state, id, army);
+}
+
+/// Every new day a town heals the heroes of its garrison and of the friendly armies that stand
+/// next to its entrance, and brings the dead ones back, for nothing (`499f10`, `49a380`).
+/// Tells who came back: the army and the slot.
+pub fn heal_heroes(state: &mut GameState, id: ObjectId) -> Vec<(ArmyId, usize)> {
+    let Some(object) = state.object(id) else { return Vec::new() };
+    if !matches!(object.content, Content::Town(_)) {
+        return Vec::new();
+    }
+    let team = |color: Option<Color>| color.and_then(|c| state.player(c)).map(|p| p.team);
+    let friends = team(object.owner);
+    let next_to_it = |army: &MapArmy| {
+        object.doors.iter().any(|d| {
+            let (rows, cols) = (army.at.row - d.inside.row, army.at.col - d.inside.col);
+            army.at.level == d.inside.level && rows.abs() <= 1 && cols.abs() <= 1
+        })
+    };
+    let healed: Vec<ArmyId> = state
+        .armies
+        .iter()
+        .filter(|a| match a.garrison_of {
+            Some(of) => of == id,
+            None => friends.is_some() && team(a.owner) == friends && next_to_it(a),
+        })
+        .map(|a| a.id)
+        .collect();
+    let mut back = Vec::new();
+    for army in healed {
+        let slots = state.army_mut(army).map(|a| a.army.slots.iter_mut().enumerate());
+        for (slot, member) in slots.into_iter().flatten() {
+            let Some(Slot::Hero(hero)) = member else { continue };
+            hero.wounds = 0;
+            if hero.dead {
+                hero.dead = false;
+                back.push((army, slot));
+            }
+        }
+    }
+    back
 }
 
 /// Creatures that join an army whose movement doesn't matter now.

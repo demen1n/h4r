@@ -123,7 +123,7 @@ enum Order {
 impl Order {
     /// `col,row`, `end`, `tab`, `town`, `save`, `load` or `level`; in a battle `x,y`,
     /// `x,y,melee`, `w`, `d`, `melee` or `auto`; in a window `build N`, `hire DWELLING [COUNT]`,
-    /// `give SLOT`, `take SLOT`, `out`, `page`, `gold`, `learn` or `close`. Anything else is
+    /// `give SLOT`, `take SLOT`, `out`, `page`, `gold`, `learn`, `hero SLOT` or `close`. Anything else is
     /// skipped.
     fn parse(s: &str) -> Option<Order> {
         let words: Vec<&str> = s.split_whitespace().collect();
@@ -136,6 +136,7 @@ impl Order {
             "out" => Some(WindowOrder::MarchOut),
             "page" => Some(WindowOrder::OtherPage),
             "gold" => Some(WindowOrder::TakeGold),
+            "hero" => Some(WindowOrder::Choose(number(1)?)),
             "learn" => Some(WindowOrder::Learn),
             "close" => Some(WindowOrder::Close),
             _ => None,

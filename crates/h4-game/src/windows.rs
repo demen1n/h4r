@@ -14,7 +14,7 @@ use h4_rules::objects::dwelling_stock;
 use h4_rules::tables::Tables;
 use h4_rules::towns::{self, building, TownError};
 use h4_state::army::{Army, ArmyId, Slot, SLOTS};
-use h4_state::map::{Content, ObjectId};
+use h4_state::map::{Content, Gem, ObjectId};
 use h4_state::town::{Town, DWELLINGS};
 use h4_state::{Color, GameState, Resources as Funds, Standing};
 use h4_ui::{Align, Button, Ink, Layers, Screen, Ui};
@@ -40,6 +40,8 @@ pub enum Window {
     /// Creatures for hire in `object`, its garrison or the army `other`, and below them the
     /// army they can pass to. At least one of `object` and `other` is there.
     Troops { object: Option<ObjectId>, other: Option<ArmyId>, army: Option<ArmyId> },
+    /// Which hero of the army takes the power of a gem.
+    Gem { army: ArmyId, object: ObjectId, gem: Gem },
     Chest { army: ArmyId, object: ObjectId, gold: i32, experience: i32 },
     /// Somebody has won.
     End { team: u8 },
@@ -61,6 +63,8 @@ pub enum WindowOrder {
     /// Between a town's buildings and its troops.
     OtherPage,
     TakeGold,
+    /// The hero in this slot of the army is to take the gem.
+    Choose(usize),
     Learn,
     Close,
 }
@@ -116,9 +120,42 @@ impl WindowArt {
             Window::Buildings { town } => self.show_buildings(town, scene, ui, corner),
             Window::Troops { object, other, army } => self.show_troops(object, other, army, scene, ui, corner),
             Window::Chest { gold, experience, .. } => show_chest(gold, experience, scene, ui, corner),
+            Window::Gem { army, gem, .. } => self.show_gem(army, gem, scene, ui, corner),
             Window::End { team } => show_end(team, scene, ui, corner),
         };
         ui.cover(ui.screen.top_band(ui.screen.size.y));
+        order
+    }
+
+    /// The living heroes of the army; a click on one gives the gem to that hero.
+    fn show_gem(&mut self, army: ArmyId, gem: Gem, scene: &Scene, ui: &mut Ui, corner: Vec2) -> Option<WindowOrder> {
+        /// Room for one hero.
+        const WIDTH: f32 = 138.;
+        let area = Rect::new(corner.x, corner.y + 190., 800., 200.);
+        ui.screen.fill(area, PANEL);
+        let title = format!("{}: which hero?", gem_effect(gem));
+        let line = Rect::new(area.x, area.y + 12., area.w, 40.);
+        scene.fonts.title.draw_centered(&ui.screen, &title, line, Ink::light(YELLOW));
+        let members = &scene.state.army(army)?.army;
+        let mut heroes = Vec::new();
+        for (slot, member) in members.slots.iter().enumerate() {
+            match member {
+                Some(Slot::Hero(hero)) if !hero.dead => heroes.push((slot, hero)),
+                _ => {}
+            }
+        }
+        let left = area.x + (area.w - heroes.len() as f32 * WIDTH) / 2.;
+        let mut order = None;
+        for (i, (slot, hero)) in heroes.into_iter().enumerate() {
+            let at = vec2(left + i as f32 * WIDTH, area.y + 62.);
+            self.portraits.draw_hero(scene.res, &ui.screen, hero, PortraitSize::Small, at + vec2(WIDTH / 2., 34.));
+            let button = Rect::new(at.x + 2., at.y + 74., WIDTH - 4., 26.);
+            // the class tells heroes apart that have no portrait yet (#254)
+            let class = BASE_CLASSES.get(hero.class).map_or("hero", |c| c.keyword);
+            if text_button(ui, scene, ("gem_hero", slot), button, &format!("{class}, {}", hero.level)) {
+                order = Some(WindowOrder::Choose(slot));
+            }
+        }
         order
     }
 
@@ -405,6 +442,16 @@ fn show_chest(gold: i32, experience: i32, scene: &Scene, ui: &mut Ui, corner: Ve
         order = Some(WindowOrder::Learn);
     }
     order
+}
+
+/// What a gem does, for the window and the message line.
+pub fn gem_effect(gem: Gem) -> &'static str {
+    match gem {
+        Gem::Opal => "+6 spell points",
+        Gem::Sapphire => "+6 defense",
+        Gem::Ruby => "+6 attack",
+        Gem::Emerald => "+2 speed",
+    }
 }
 
 /// Who has won, and how everybody stands.

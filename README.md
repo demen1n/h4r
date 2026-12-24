@@ -38,7 +38,7 @@ The screenshots show original game data rendered by h4r. The data is read from a
 | Combat | 🟡 Battles of the adventure map are played by hand against a simple AI; there is also a separate sandbox. No spells or sieges |
 | Heroes | 🟡 Fight in battles, gain experience and levels; no skill choice, artifacts, or spells |
 | Towns | 🟡 Building, population, hiring, garrisons, capture, income; no taverns, spells, caravans, or sieges |
-| Adventure objects | 🟡 Mines, mills, dwellings, resources, chests, artifacts (carried, without effect); the rest cannot be visited |
+| Adventure objects | 🟡 Mines, mills, dwellings, resources, chests, gems, wagons, artifacts (carried, without effect); the rest cannot be visited |
 | Saves | 🟡 One quick save in our own format |
 | Victory and defeat | 🟡 The standard conditions; not those of map scripts |
 | Original AI, sound, campaigns | 🔴 Not yet |
@@ -182,7 +182,7 @@ Optional environment variables:
 | `H4_FOOTPRINTS=1` | Outline object footprints |
 | `H4_OVERVIEW=1` | Start with an overview of the map |
 | `H4_SCREENSHOT=out.png` | Capture a rendered frame and exit; requires a graphics environment |
-| `H4_ORDERS="10,30;end;tab;level"` | Execute scripted movement and turn commands; useful with screenshots. Also `town`, `build N`, `hire DWELLING [COUNT]`, `give SLOT`, `take SLOT`, `out`, `page`, `gold`, `learn`, `close`, `save`, `load`. In a battle: `x,y` (a cell), `w`, `d`, `auto` |
+| `H4_ORDERS="10,30;end;tab;level"` | Execute scripted movement and turn commands; useful with screenshots. Also `town`, `build N`, `hire DWELLING [COUNT]`, `give SLOT`, `take SLOT`, `out`, `page`, `gold`, `learn`, `hero SLOT`, `close`, `save`, `load`. In a battle: `x,y` (a cell), `w`, `d`, `auto` |
 | `H4_AUTO_BATTLE=1` | The computer plays all battles and only the result is shown |
 
 Applications and resource-check examples use `log` + `env_logger`. Diagnostics go to stderr with a level and module target; normal CLI reports remain on stdout. Set `RUST_LOG=debug` for all diagnostics or select modules (Rust targets use underscores, e.g. `h4_rules=warn`). `RUST_LOG=off` silences logs; CLI usage and returned errors are still displayed.

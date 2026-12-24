@@ -11,7 +11,7 @@ use h4_formats::map::MapFile;
 use h4_formats::map_army::{self, Stack as MapStack};
 use h4_formats::map_body::{ObjectKind, Placed};
 use h4_state::army::{Army, Hero, HeroBonuses, Slot, Stack, SLOTS};
-use h4_state::map::{AdventureMap, Content, Door, MapObject, ObjectId, Tile};
+use h4_state::map::{AdventureMap, Content, Door, Gem, MapObject, ObjectId, Tile};
 use h4_state::{Color, GameState, Player, Pos, Resources};
 
 use crate::battle::rewards::experience_for_level;
@@ -248,6 +248,7 @@ fn content_of(p: &Placed, placement: Option<&Placement>, owned: bool, tables: &T
         Some(&Placement::Campfire { gold, material, amount, .. }) => return alone(Content::Campfire { gold, material, amount }),
         Some(&Placement::Chest { gold, .. }) => return alone(Content::Chest { gold }),
         Some(&Placement::Artifact { artifact, .. }) => return alone(Content::Artifact { artifact }),
+        Some(Placement::Wagon { potions, .. }) => return alone(Content::Wagon { potions: potions.clone() }),
         Some(&Placement::WeeklyGenerator { source, material, amount, .. }) => {
             return alone(Content::Weekly { source, material, amount, days_left: 0 })
         }
@@ -266,6 +267,13 @@ fn content_of(p: &Placed, placement: Option<&Placement>, owned: bool, tables: &T
                 None => alone(Content::Plain),
             }
         }
+        "magic_gem" => alone(match p.major.as_str() {
+            "opal_of_magic" => Content::Gem(Gem::Opal),
+            "sapphire_of_health" => Content::Gem(Gem::Sapphire),
+            "ruby_of_offense" => Content::Gem(Gem::Ruby),
+            "emerald_of_speed" => Content::Gem(Gem::Emerald),
+            _ => Content::Plain,
+        }),
         "creature_dwelling" => {
             let name = p.major.trim_end_matches("_dwelling").replace('_', " ");
             // three are named differently here than in the creature table

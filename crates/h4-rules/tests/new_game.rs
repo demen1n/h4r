@@ -102,9 +102,9 @@ fn states_of_all_maps() {
         armies += on_map;
 
         // What the rules know about must be understood, and have a way in.
-        const KNOWN: [&str; 10] = [
+        const KNOWN: [&str; 12] = [
             "town", "random_town", "mine", "windmill", "campfire", "material_pile", "random_material_pile",
-            "creature_dwelling", "random_creature_dwelling", "artifact",
+            "creature_dwelling", "random_creature_dwelling", "artifact", "medicine_wagon", "magic_gem",
         ];
         for o in &state.objects {
             if KNOWN.contains(&o.type_name.as_str()) && o.content == Content::Plain {

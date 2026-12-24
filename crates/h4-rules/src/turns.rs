@@ -19,7 +19,7 @@ use crate::creatures::CreatureStats;
 use crate::random::GlobalRandom;
 use crate::standing::{self, StandingEvent};
 use crate::tables::Tables;
-use crate::{movement, objects};
+use crate::{movement, objects, towns};
 
 /// What a call to [`end_turn`] did, in order.
 #[derive(Debug, Clone, PartialEq)]
@@ -30,6 +30,8 @@ pub enum TurnEvent {
     NewDay { day: u32 },
     /// A neutral stack grew by `by` creatures.
     Grew { army: h4_state::army::ArmyId, slot: usize, by: i32 },
+    /// A town brought a dead hero back.
+    Revived { army: h4_state::army::ArmyId, slot: usize },
     /// The day brought a team nearer to its victory.
     Standing(StandingEvent),
 }
@@ -68,11 +70,14 @@ fn new_day(state: &mut GameState, tables: &Tables, rng: &mut GlobalRandom, event
     events.push(TurnEvent::NewDay { day: state.day });
     objects::new_day(state, tables, rng);
     // garrisons of towns get their recruits from the town instead (`499c10`)
-    let towns: Vec<_> =
+    let town_ids: Vec<_> =
         state.objects.iter().filter(|o| matches!(o.content, Content::Town(_))).map(|o| Some(o.id)).collect();
+    for town in town_ids.iter().flatten() {
+        events.extend(towns::heal_heroes(state, *town).into_iter().map(|(army, slot)| TurnEvent::Revived { army, slot }));
+    }
     for army in &mut state.armies {
         // monsters belonging to nobody grow; the game checks the stack has no owner
-        if army.owner.is_none() && !towns.contains(&army.garrison_of) {
+        if army.owner.is_none() && !town_ids.contains(&army.garrison_of) {
             for slot in 0..SLOTS {
                 let Some(Slot::Creatures(stack)) = &mut army.army.slots[slot] else { continue };
                 let Some(stats) = creatures.get(stack.creature) else { continue };

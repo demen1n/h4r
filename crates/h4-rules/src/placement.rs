@@ -58,6 +58,8 @@ pub enum Placement {
     Teacher { skill: usize, model: String },
     /// An artifact (id, see [`crate::artifacts::KEYWORDS`]) lying on the map.
     Artifact { artifact: usize, model: String },
+    /// An abandoned wagon with potions (artifact ids).
+    Wagon { potions: Vec<usize>, model: String },
     /// What an army got: one entry per hero in stack order, (base class, male) once random
     /// classes and genders are chosen (`None` if still unknown: a hero with a portrait
     /// but no class takes the portrait's, which we don't have yet), and the size of each
@@ -78,6 +80,7 @@ impl Placement {
             | Placement::Artifact { model, .. }
             | Placement::Chest { model, .. }
             | Placement::Campfire { model, .. }
+            | Placement::Wagon { model, .. }
             | Placement::Teacher { model, .. } => Some(model),
             Placement::Monster { .. } | Placement::Army { .. } => None,
         }
@@ -586,6 +589,12 @@ impl State<'_> {
                 "travelers_backpack" => self.artifacts.pick_level(0, rng).map(artifact),
                 _ => None,
             },
+            // rva `46f20`: two or three potions
+            "medicine_wagon" => {
+                let count = rng.next() % 2 + 2;
+                let potions = (0..count).filter_map(|_| self.artifacts.pick_potion(rng)).collect();
+                Some(Placement::Wagon { potions, model })
+            }
             "corpse" => self.artifacts.pick_level(1, rng).map(artifact),
             "windmill" => {
                 let (material, amount) = windmill_gift(rng);

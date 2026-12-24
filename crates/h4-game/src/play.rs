@@ -39,7 +39,7 @@ use crate::armies::ArmyLooks;
 use crate::battle_screen::{BattleOrder, BattleScreen};
 use crate::fonts::Fonts;
 use crate::mover::Mover;
-use crate::windows::{color_name, describe, standing_line, Window, WindowOrder};
+use crate::windows::{color_name, describe, gem_effect, standing_line, Window, WindowOrder};
 use crate::world::Pos;
 
 /// A tile of the shown level in the state's terms. The view only knows column and row.
@@ -352,6 +352,8 @@ impl Play {
                 VisitEvent::Found { artifact, .. } => {
                     said.push(format!("found: {}", artifacts::KEYWORDS.get(artifact).unwrap_or(&"?")));
                 }
+                VisitEvent::GemChoice { object, gem } => self.window = Some(Window::Gem { army, object, gem }),
+                VisitEvent::Improved { gem, .. } => said.push(format!("a gem gives a hero {}", gem_effect(gem))),
                 VisitEvent::Learned { heroes } => {
                     for h in heroes {
                         let level = if h.levels_gained > 0 { format!(", level {}", h.level) } else { String::new() };
@@ -477,6 +479,12 @@ impl Play {
                     self.selected = Some(id);
                     self.window = None;
                 })
+            }
+            (Window::Gem { army, object, .. }, WindowOrder::Choose(slot)) => {
+                self.window = None;
+                let events = objects::use_gem(&mut self.state, army, object, slot);
+                self.tell_visit(army, events);
+                Ok(())
             }
             (Window::Chest { army, object, .. }, WindowOrder::TakeGold | WindowOrder::Learn) => {
                 self.window = None;
@@ -692,8 +700,13 @@ impl Play {
         // at most one round: if nobody is human, we stop somewhere instead of looping
         for _ in 0..=self.state.players.len() {
             for event in turns::end_turn(&mut self.state, &self.tables, &mut self.rng) {
-                if let TurnEvent::Standing(event) = event {
-                    self.tell_standing(event);
+                match event {
+                    TurnEvent::Standing(event) => self.tell_standing(event),
+                    TurnEvent::Revived { army, .. } => {
+                        let owner = self.state.army(army).and_then(|a| a.owner);
+                        self.message = format!("a dead hero of {} is alive again", owner.map_or("nobody", color_name));
+                    }
+                    _ => {}
                 }
             }
             if self.is_human_turn() || self.is_over() {
@@ -785,6 +798,8 @@ fn object_name(o: &h4_state::map::MapObject) -> String {
         Content::Pile { material, amount } => format!("{amount} {}", MATERIALS[*material]),
         Content::Campfire { .. } => "campfire".into(),
         Content::Chest { .. } => "treasure chest".into(),
+        Content::Wagon { .. } => "medicine wagon".into(),
+        Content::Gem(gem) => format!("gem, {}", gem_effect(*gem)),
         Content::Artifact { artifact } => (*artifacts::KEYWORDS.get(*artifact).unwrap_or(&"artifact")).into(),
     }
 }
