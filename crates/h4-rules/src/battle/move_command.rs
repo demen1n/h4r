@@ -42,6 +42,7 @@ use crate::battle::path_prepare::{prepare, FieldObject, FieldObjectKind, GateSta
 use crate::battle::path_template::{template, BlockageMap, Blocker, BlockerKind};
 use crate::battle::state::{BattleState, BattleUnit, UnitId};
 use crate::battlefield::{BattlefieldGrid, FLAG_BLOCKED};
+use crate::effects::effect;
 
 /// What the rules know about the moving unit beyond the state.
 #[derive(Clone, Copy)]
@@ -157,7 +158,7 @@ pub fn search_for(
                 kind: FieldObjectKind::Creature {
                     hostile: other.side != unit.side,
                     cowardly: false,
-                    effect_89: false,
+                    effect_89: other.has_effect(effect::SANCTUARY),
                     tower: None,
                 },
                 is_mover: other.id == id,
@@ -370,7 +371,7 @@ fn walk_to(state: &mut BattleState, id: UnitId, search: &PathSearch, to: (i32, i
 /// The places the active unit may strike `target` from (`10c870` on the unit's path
 /// search without attack mode, as the interface asks for them): sorted by angle, each
 /// with its corner, distance and path cost. A creature target is a single part, and its
-/// virtual `+0x3c` is false (`f140`). Effects 0x90 and 0x89 aren't in the state yet.
+/// virtual `+0x3c` is false (`f140`).
 pub fn attack_positions_against(
     state: &BattleState,
     attacker: UnitId,
@@ -391,6 +392,7 @@ pub(super) fn attack_positions_on(
     rules: &MoveRules,
 ) -> Result<Vec<AttackPosition>, String> {
     let size = |id: UnitId| state.unit(id).and_then(|u| u.position).ok_or("the unit is not on the field");
+    let has = |id: UnitId, effect| state.unit(id).is_some_and(|u| u.has_effect(effect));
     let (own, other) = (size(attacker)?, size(target)?);
     Ok(attack_positions(
         &search.map,
@@ -398,13 +400,13 @@ pub(super) fn attack_positions_on(
             size: i32::from(own.size),
             movement: rules.movement,
             long_weapon: rules.long_weapon,
-            effect_90: false,
+            effect_90: has(attacker, effect::SONG_OF_PEACE),
         },
         AngleTarget {
             position: (other.at.0 * 16, other.at.1 * 16),
             size: i32::from(other.size),
             slot_3c: false,
-            effect_89: false,
+            effect_89: has(target, effect::SANCTUARY),
         },
     ))
 }

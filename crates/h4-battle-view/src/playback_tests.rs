@@ -191,7 +191,7 @@ fn flight(name: &str, cells: i32) -> Flight {
     let hit = Hit { victim: UnitId(1), number: 1, died: false };
     let clip = Clip { frames: 4, fps: 10, key_frame: 0 };
     let length = cells * 16;
-    Flight { missile, facing: 0, from: (0, 8, 50), to: (length, 8, 50), length, stride: 64, clip, clock: 0., hit }
+    Flight { missile, facing: 0, from: (0, 8, 50), to: (length, 8, 50), length, stride: 64, clip, clock: 0., hits: vec![hit] }
 }
 
 #[test]

@@ -10,15 +10,17 @@
 
 use std::collections::{BTreeMap, HashMap};
 
+use super::area_shot::cell_center;
 use super::fire_field::ShotRules;
 use super::initiative::InitiativeStats;
-use super::melee_command::{effects_of, ranged_attack, MeleeContext, RangedContext, RangedReport, StackRules};
+use super::melee_command::{area_attack, effects_of, ranged_attack, MeleeContext, RangedContext, RangedReport, StackRules};
 use super::morale::StrengthEffects;
 use super::move_command::{
     approach_and_attack, attack_positions_on, move_unit, search_for, AttackOrder, MoveReport, MoveRules,
 };
 use super::move_points::MoveModifiers;
 use super::path::PathSearch;
+use super::retaliation::can_shoot;
 use super::state::{BattleState, MoraleSources, UnitId};
 use super::terrain_costs::{as_entry_costs, terrain_costs, TerrainCostInput};
 use super::zone_of_control::{zones_for, ZoneTraits};
@@ -36,7 +38,10 @@ pub enum Action {
     /// Walk to `stand_at` (one of the target's attack positions) and strike; if it's too
     /// far for this turn, only walk toward it.
     Strike { target: UnitId, stand_at: (i32, i32) },
+    /// Shoot at an enemy; a unit that hits areas aims at its middle.
     Shoot { target: UnitId },
+    /// Shoot at the area around a cell ([`Options::shoots_areas`]).
+    ShootArea { at: (i32, i32) },
 }
 
 /// What came of an [`Action`].
@@ -74,6 +79,9 @@ pub struct Options {
     pub movement: i32,
     pub can_wait: bool,
     pub shots: Vec<ShotOption>,
+    /// Its shots hit areas and it can shoot now: any cell can be aimed at
+    /// ([`BattleState::aim_area`]).
+    pub shoots_areas: bool,
     /// Every reachable place next to every enemy, near and far.
     pub strikes: Vec<StrikeOption>,
     /// The finished path search: which corners can be reached and at what cost.
@@ -226,10 +234,25 @@ pub fn options(battle: &BattleState) -> Result<Options, String> {
     let effects = |id| effects_of(battle, id);
     let shot_rules = ShotRules { abilities: &abilities, effects: &effects };
 
+    let me = battle.unit(unit).ok_or("unknown battle unit")?;
+    let at_peace = me.has_effect(effect::SONG_OF_PEACE);
+    let shoots_areas = battle.blast(unit).is_some() && !at_peace && {
+        let threats = battle.threats_against(unit, &abilities, &effects)?.len();
+        let threats = i32::try_from(threats).expect("a battle has few units");
+        can_shoot(me.abilities(), &effects(unit), me.body.shots, threats)
+    };
+
     let (mut shots, mut strikes) = (Vec::new(), Vec::new());
     for enemy in battle.units().iter().filter(|u| u.side != side && u.alive() && u.position.is_some()) {
         let target = enemy.id;
-        let penalty = battle.shot_penalty(unit, target, &shot_rules)?;
+        let penalty = if shoots_areas {
+            // Everybody hit has a penalty of his own; this is only "it can be aimed at".
+            i32::from(aim_at_unit(battle, unit, target).is_some())
+        } else if at_peace {
+            0
+        } else {
+            battle.shot_penalty(unit, target, &shot_rules)?
+        };
         if penalty > 0 {
             shots.push(ShotOption { target, penalty });
         }
@@ -244,7 +267,14 @@ pub fn options(battle: &BattleState) -> Result<Options, String> {
         .as_ref()
         .is_some_and(|round| round.entries.iter().any(|e| e.unit == unit && !e.waiting));
     let movement = mover.movement;
-    Ok(Options { unit, movement, can_wait, shots, strikes, paths, mover })
+    Ok(Options { unit, movement, can_wait, shots, shoots_areas, strikes, paths, mover })
+}
+
+/// Where an area shot meant for a unit falls.
+fn aim_at_unit(battle: &BattleState, shooter: UnitId, target: UnitId) -> Option<(i32, i32)> {
+    let position = battle.unit(target)?.position?;
+    let half = i32::from(position.size) / 2;
+    battle.aim_area(shooter, (position.at.0 + half, position.at.1 + half))
 }
 
 /// Carry out an order of the active unit and end its turn. `options` must come from this
@@ -280,6 +310,17 @@ fn perform_unchecked(battle: &mut BattleState, options: &Options, action: Action
             };
             let zone = zones(battle, unit)?;
             ActionReport::Struck(approach_and_attack(battle, unit, target, stand_at, &rules, zone, &context)?)
+        }
+        Action::ShootArea { at } => {
+            if !options.shoots_areas {
+                return Err("the unit can't shoot at an area".into());
+            }
+            let at = battle.aim_area(unit, at).ok_or("a shot there hits no enemy")?;
+            ActionReport::Shot(area_attack(battle, unit, cell_center(at))?)
+        }
+        Action::Shoot { target } if options.shoots_areas => {
+            let at = aim_at_unit(battle, unit, target).ok_or("this target can't be shot")?;
+            ActionReport::Shot(area_attack(battle, unit, cell_center(at))?)
         }
         Action::Shoot { target } => {
             let shot = options.shots.iter().find(|s| s.target == target).ok_or("this target can't be shot")?;

@@ -285,6 +285,8 @@ if losses.died { /* the stack is gone; its body stays on the field */ }
 - `next_turn(&mut battle)` начинает следующий ход, а если раунд кончился — новый раунд;
 - `options(&battle)` перечисляет, что может активный участник: выстрелы, места для удара
   по каждому врагу (с пометкой, хватит ли движения сейчас), ожидание и готовый поиск пути;
+- стрелки по площади (`options.shoots_areas`) целятся в клетку: `Action::ShootArea { at }`, можно ли —
+  `battle.aim_area`, кого заденет — `battle.caught_in` (`decomp/area_shot.md`);
 - `perform(&mut battle, &options, action)` выполняет `Action` и завершает ход. При ошибке бой
   не меняется.
 

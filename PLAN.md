@@ -334,6 +334,7 @@ Real maps, the state model, the vertical slice and the minimal testbench already
 - [x] `combat_actor` v5/v6: 158 resources, reference and decoding checks, the `--combat` viewer; derived animations aren't implemented yet
 - [x] Animations in battle (#58): walks, flights, blows, shots, flinches and deaths from the action's report, with the game's timing (`h4_battle_view::playback`, `decomp/combat_animation.md`), with missiles (#243, `decomp/missiles.md`)
 - [x] Strikes at several targets (#220): breaths, hydra, three heads (`battle::area_strike`, `decomp/area_strike.md`), checked against the executed exe
+- [x] Area shots (#209): cyclops, gargantuan, catapult (`battle::area_shot`, `decomp/area_shot.md`), aiming and the circle checked against the executed exe
 - [x] The interface foundation and fonts (#108, #109, #24): `h4-ui`, `h4_formats::font`, `decomp/font.md`
 - [x] Buttons, window layouts from the data, the battle panel and the results window (#110, #113, #115): `decomp/battle_window.md`
 - [x] CI for macOS, Linux and Windows: build of all targets and tests without game data

@@ -570,6 +570,15 @@ breath, arc breath, hydra and three-headed creatures through the original list b
 `16cf50` and `16d4c0`; the damage and the order of the whole strike are not executed.
 
 ```sh
+.venv/bin/python tools/testbench/area_shot.py --exe bin/heroes4.exe \
+  --out crates/h4-rules/tests/area_shot_vectors.tsv
+```
+
+`area_shot.py`: where a shot that hits an area may fall and whom it hits
+(`decomp/area_shot.md`). 600 random fields through `1710d0` and `176790`, with the line of
+fire and the cells' own lists; no obstacles or castle, the damage is not executed.
+
+```sh
 .venv/bin/python tools/testbench/unit_effects.py --exe bin/heroes4.exe \
   --out crates/h4-rules/tests/unit_effects_vectors.tsv
 ```
