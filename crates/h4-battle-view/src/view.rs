@@ -1,8 +1,8 @@
 //! The battlefield picture: ground, scenery, units.
 //!
-//! Not the game's battle screen yet: the ground is flat, and units and scenery are drawn in
-//! our own order (by the near corner), not the game's. What an action did is played by [`crate::playback`]; until it's over the
-//! picture is behind the battle.
+//! Not the game's battle screen yet: units and scenery are drawn in our own order (by the
+//! near corner), not the game's. What an action did is played by [`crate::playback`]; until
+//! it's over the picture is behind the battle.
 
 use std::collections::hash_map::Entry;
 use std::collections::HashMap;
@@ -12,6 +12,7 @@ use h4_formats::archive::Resources;
 use h4_formats::combat_actor::CombatActorModel;
 use h4_formats::sprite::{ActorSequence, Rect as Area};
 use h4_rules::battle::action::ActionReport;
+use h4_rules::battle::ground_heights::Heights;
 use h4_rules::battle::scenery::Scenery as PlacedScenery;
 use h4_rules::battle::state::{BattleState, BattleUnit, CombatEvent, UnitId};
 use h4_rules::battle::Side;
@@ -41,33 +42,67 @@ impl Layout {
         Layout { origin: area.point() + (area.size() - FIELD * scale) / 2., scale }
     }
 
-    /// The cell under a point of the window. May be off the field.
-    pub fn cell_at(&self, point: Vec2) -> (i32, i32) {
-        // the inverse of `field_point`
-        let p = (point - self.origin) / self.scale;
-        let u = (p.x - 590.) / 16.; // y - x
-        let v = (p.y - 512.) / 8. + 102.; // x + y
-        (((v - u) / 2.).floor() as i32, ((v + u) / 2.).floor() as i32)
+    fn to_field(self, window: Vec2) -> Vec2 {
+        (window - self.origin) / self.scale
     }
 
     fn to_window(self, field: Vec2) -> Vec2 {
         self.origin + field * self.scale
     }
+}
 
-    /// The corners of a cell's diamond in the window.
-    fn diamond(&self, x: i32, y: i32) -> [Vec2; 4] {
-        let c = self.to_window(field_point(x as f32 + 0.5, y as f32 + 0.5));
-        [vec2(-16., 0.), vec2(0., -8.), vec2(16., 0.), vec2(0., 8.)].map(|v| c + v * self.scale)
+/// The raised ground: where the points of the field are on its picture.
+struct Relief {
+    heights: Heights,
+}
+
+impl Relief {
+    /// How far the ground at a point in cells is above the edges of the field, which are at
+    /// their flat place.
+    fn lift(&self, x: f32, y: f32) -> f32 {
+        self.heights.at(x, y) - self.heights.base() as f32
     }
 
-    fn fill_cell(&self, x: i32, y: i32, color: Color) {
-        let [a, b, c, d] = self.diamond(x, y);
+    /// A point of the ground on the battlefield picture.
+    fn point(&self, x: f32, y: f32) -> Vec2 {
+        field_point(x, y) - vec2(0., self.lift(x, y))
+    }
+
+    /// The cell under a point of the picture. May be off the field.
+    fn cell_at(&self, p: Vec2) -> (i32, i32) {
+        // the inverse of `field_point`
+        let u = (p.x - 590.) / 16.; // y - x
+        let v = (p.y - 512.) / 8. + 102.; // x + y
+        let flat = (((v - u) / 2.).floor() as i32, ((v + u) / 2.).floor() as i32);
+        // The ground only goes straight up or down, so the cell is one above or below the
+        // flat one on the screen: 16 pixels to a step. Of several the nearest one is seen.
+        let deepest = self.heights.base() / 16 + 2;
+        let highest = 255 / 16 + 1;
+        for down in (-deepest..=highest).rev() {
+            for (dx, dy) in [(1, 0), (0, 1), (0, 0)] {
+                let (x, y) = (flat.0 + down + dx, flat.1 + down + dy);
+                let [left, top, right, bottom] = self.diamond(x, y);
+                if in_triangle(p, left, top, bottom) || in_triangle(p, top, right, bottom) {
+                    return (x, y);
+                }
+            }
+        }
+        flat
+    }
+
+    /// The corners of a cell on the picture: left, top, right, bottom.
+    fn diamond(&self, x: i32, y: i32) -> [Vec2; 4] {
+        [(x + 1, y), (x, y), (x, y + 1), (x + 1, y + 1)].map(|(x, y)| self.point(x as f32, y as f32))
+    }
+
+    fn fill_cell(&self, layout: &Layout, x: i32, y: i32, color: Color) {
+        let [a, b, c, d] = self.diamond(x, y).map(|p| layout.to_window(p));
         draw_triangle(a, b, c, color);
         draw_triangle(a, c, d, color);
     }
 
-    fn outline_cell(&self, x: i32, y: i32, color: Color) {
-        let corners = self.diamond(x, y);
+    fn outline_cell(&self, layout: &Layout, x: i32, y: i32, color: Color) {
+        let corners = self.diamond(x, y).map(|p| layout.to_window(p));
         for i in 0..4 {
             let (a, b) = (corners[i], corners[(i + 1) % 4]);
             draw_line(a.x, a.y, b.x, b.y, 1., color);
@@ -79,6 +114,13 @@ impl Layout {
 /// picture: the cell center formula of `164b40`, `decomp/battlefield.md`.
 fn field_point(x: f32, y: f32) -> Vec2 {
     vec2(590. + 16. * (y - x), 512. + 8. * (x + y - 102.))
+}
+
+/// Whether `p` is inside triangle `a`, `b`, `c` (either winding).
+fn in_triangle(p: Vec2, a: Vec2, b: Vec2, c: Vec2) -> bool {
+    let side = |u: Vec2, v: Vec2| (v - u).perp_dot(p - u);
+    let sides = [side(a, b), side(b, c), side(c, a)];
+    sides.iter().all(|s| *s >= 0.) || sides.iter().all(|s| *s <= 0.)
 }
 
 /// One loaded animation: frames with their placement relative to the feet.
@@ -145,6 +187,7 @@ fn load_animation(res: &Resources, model: &CombatActorModel, action: &str, facin
 struct SpriteClips<'a> {
     sprites: &'a mut Sprites,
     res: &'a Resources,
+    relief: &'a Relief,
 }
 
 impl Clips for SpriteClips<'_> {
@@ -183,6 +226,10 @@ impl Clips for SpriteClips<'_> {
         let model = unit.model_name().ok().and_then(|name| self.sprites.model(self.res, &name));
         model.map_or(0, |m| m.height().into())
     }
+
+    fn ground(&self, (x, y): (f32, f32)) -> f32 {
+        self.relief.lift(x, y)
+    }
 }
 
 /// What to point out on the field.
@@ -199,6 +246,7 @@ pub struct Marks {
 /// Everything needed to draw one battle.
 pub struct BattleView {
     ground: Texture2D,
+    relief: Relief,
     scenery: PlacedScenery,
     /// Pictures of the placed models, by model index.
     pictures: HashMap<usize, Scenery>,
@@ -217,9 +265,9 @@ struct UnitPicture<'a> {
 
 impl UnitPicture<'_> {
     /// The middle of the footprint on the battlefield picture.
-    fn feet(&self) -> Vec2 {
+    fn feet(&self, relief: &Relief) -> Vec2 {
         let half = f32::from(self.size) / 2.;
-        field_point(self.shown.corner.0 + half, self.shown.corner.1 + half)
+        relief.point(self.shown.corner.0 + half, self.shown.corner.1 + half)
     }
 
     /// The footprint corner, on the nearest cell while walking.
@@ -237,8 +285,14 @@ enum Upright<'a> {
 
 impl BattleView {
     /// Load the pictures for a battle that was started with `data`; `scenery` is what the
-    /// start placed on the field.
-    pub fn new(res: &Resources, data: &BattleData, battle: &BattleState, scenery: PlacedScenery) -> Result<BattleView, String> {
+    /// start placed on the field, `heights` those of the ground it was started on.
+    pub fn new(
+        res: &Resources,
+        data: &BattleData,
+        battle: &BattleState,
+        scenery: PlacedScenery,
+        heights: Heights,
+    ) -> Result<BattleView, String> {
         let mut pictures = HashMap::new();
         for p in &scenery.placed {
             if let Entry::Vacant(slot) = pictures.entry(p.model) {
@@ -250,9 +304,10 @@ impl BattleView {
             Some(CombatEvent::Created { seed }) => *seed,
             _ => 0,
         };
-        let ground = ground::paint(res, battle.field(), seed)?;
+        let ground = ground::paint(res, battle.field(), &heights, seed)?;
         Ok(BattleView {
-            ground: texture(ground::WIDTH as i32, ground::HEIGHT as i32, &ground)?,
+            ground: texture(ground::WIDTH as i32, (ground.len() / (4 * ground::WIDTH)) as i32, &ground)?,
+            relief: Relief { heights },
             scenery,
             pictures,
             sprites: Sprites::default(),
@@ -265,6 +320,11 @@ impl BattleView {
     /// played ([`BattleView::is_playing`]) or skipped.
     pub fn play(&mut self, report: &ActionReport) {
         self.playback.play(report);
+    }
+
+    /// The cell under a point of the window. May be off the field.
+    pub fn cell_at(&self, layout: &Layout, point: Vec2) -> (i32, i32) {
+        self.relief.cell_at(layout.to_field(point))
     }
 
     pub fn is_playing(&self) -> bool {
@@ -280,19 +340,20 @@ impl BattleView {
     pub fn update(&mut self, res: &Resources, battle: &BattleState, dt: f32) {
         // Loading a new animation can take a while: that time isn't the unit's.
         let dt = dt.min(0.1);
-        self.playback.update(battle, &mut SpriteClips { sprites: &mut self.sprites, res }, dt);
+        self.playback.update(battle, &mut SpriteClips { sprites: &mut self.sprites, res, relief: &self.relief }, dt);
     }
 
     /// Fill the window with the battle. `clock` is the time in seconds, for animations.
     pub fn draw(&mut self, res: &Resources, battle: &BattleState, layout: &Layout, marks: &Marks, clock: f32) {
         clear_background(BLACK);
-        let corner = layout.to_window(Vec2::ZERO);
+        // The picture is raised by the whole heights and has room for that above.
+        let corner = layout.to_window(vec2(0., self.relief.heights.base() as f32 - ground::ROOM as f32));
         draw_texture_ex(&self.ground, corner.x, corner.y, WHITE, DrawTextureParams {
-            dest_size: Some(FIELD * layout.scale),
+            dest_size: Some(self.ground.size() * layout.scale),
             ..Default::default()
         });
         if marks.grid {
-            draw_grid(battle, layout);
+            draw_grid(battle, &self.relief, layout);
         }
 
         let (standing, fallen): (Vec<_>, Vec<_>) = battle
@@ -312,18 +373,18 @@ impl BattleView {
             };
             let at = picture.cell();
             for (dx, dy) in (CombatFootprint { size: picture.size }).cells() {
-                layout.fill_cell(at.0 + dx, at.1 + dy, tint);
+                self.relief.fill_cell(layout, at.0 + dx, at.1 + dy, tint);
             }
         }
         if let Some((at, size)) = marks.place {
             for (dx, dy) in (CombatFootprint { size }).cells() {
-                layout.fill_cell(at.0 + dx, at.1 + dy, Color::new(1., 0.9, 0.4, 0.35));
+                self.relief.fill_cell(layout, at.0 + dx, at.1 + dy, Color::new(1., 0.9, 0.4, 0.35));
             }
         }
 
         // Bodies lie on the ground, whoever stands there stands over them.
         for picture in &fallen {
-            draw_unit(res, &mut self.sprites, picture, layout, clock);
+            draw_unit(res, &mut self.sprites, picture, &self.relief, layout, clock);
         }
 
         // Units and scenery pieces far to near, by the screen y of their near corner.
@@ -336,12 +397,13 @@ impl BattleView {
         for (placed, segments) in self.scenery.placed.iter().zip(&self.scenery.segments) {
             let Some(model) = self.pictures.get(&placed.model) else { continue };
             let at = cell_corner(placed.at.0, placed.at.1);
+            let lift = self.relief.lift(placed.at.0 as f32 + model.middle.0, placed.at.1 as f32 + model.middle.1);
             for part in &model.parts {
                 // Segments cleared away for a passage are gone from the field.
                 if segments.get(part.segment).is_some_and(|&id| self.scenery.is_removed(id)) {
                     continue;
                 }
-                upright.push((at.y + part.depth, Upright::Part(part, at)));
+                upright.push((at.y + part.depth, Upright::Part(part, at - vec2(0., lift))));
             }
         }
         let effects = self.playback.effects();
@@ -353,34 +415,41 @@ impl BattleView {
         for (_, picture) in &upright {
             match picture {
                 Upright::Part(part, at) => draw_part(part, *at, layout.origin, layout.scale, clock),
-                Upright::Unit(unit) => draw_unit(res, &mut self.sprites, unit, layout, clock),
+                Upright::Unit(unit) => draw_unit(res, &mut self.sprites, unit, &self.relief, layout, clock),
                 Upright::Effect(effect) => draw_effect(res, &mut self.sprites, effect, layout),
             }
         }
 
         // Stack sizes on top, so trees don't hide them.
         for picture in &standing {
-            draw_count(&self.numbers, picture, layout);
+            draw_count(&self.numbers, picture, &self.relief, layout);
         }
     }
 }
 
 /// The grid: outlines of the free cells, the blocked ones darkened.
-fn draw_grid(battle: &BattleState, layout: &Layout) {
+fn draw_grid(battle: &BattleState, relief: &Relief, layout: &Layout) {
     let field = battle.field();
     for x in 0..field.row_count() as i32 {
         let Some((start, end)) = field.row_bounds(x) else { continue };
         for y in start..end {
             if field.is_blocked(x, y, None) {
-                layout.fill_cell(x, y, Color::new(0., 0., 0., 0.35));
+                relief.fill_cell(layout, x, y, Color::new(0., 0., 0., 0.35));
             } else {
-                layout.outline_cell(x, y, Color::new(1., 1., 1., 0.12));
+                relief.outline_cell(layout, x, y, Color::new(1., 1., 1., 0.12));
             }
         }
     }
 }
 
-fn draw_unit(res: &Resources, sprites: &mut Sprites, picture: &UnitPicture, layout: &Layout, clock: f32) {
+fn draw_unit(
+    res: &Resources,
+    sprites: &mut Sprites,
+    picture: &UnitPicture,
+    relief: &Relief,
+    layout: &Layout,
+    clock: f32,
+) {
     let Ok(model) = picture.unit.model_name() else { return };
     let facing = picture.shown.facing;
     let (action, frame) = match picture.shown.action {
@@ -392,7 +461,7 @@ fn draw_unit(res: &Resources, sprites: &mut Sprites, picture: &UnitPicture, layo
         Some(frame) => frame.min(anim.frames.len() - 1),
         None => (clock * f32::from(anim.fps)) as usize % anim.frames.len(),
     };
-    draw_frame(anim, frame, picture.feet(), layout);
+    draw_frame(anim, frame, picture.feet(relief), layout);
 }
 
 /// A missile or its impact.
@@ -413,11 +482,11 @@ fn draw_frame(anim: &Animation, frame: usize, feet: Vec2, layout: &Layout) {
 
 /// How many creatures, or how many hit points the hero has left. The place and the size are
 /// ours, not checked against the game.
-fn draw_count(font: &TextFont, picture: &UnitPicture, layout: &Layout) {
+fn draw_count(font: &TextFont, picture: &UnitPicture, relief: &Relief, layout: &Layout) {
     let screen = Screen::current();
     let number = picture.shown.number.to_string();
     let size = vec2(font.width(&number) + 6., font.line_height() + 1.);
-    let feet = screen.to_units(layout.to_window(picture.feet()));
+    let feet = screen.to_units(layout.to_window(picture.feet(relief)));
     let corner = (feet + vec2(-size.x / 2., 4.)).round();
     screen.fill(Rect::new(corner.x, corner.y, size.x, size.y), Color::new(0., 0., 0., 0.7));
     font.draw(&screen, &number, corner + vec2(3., 0.), Ink::light(WHITE));
@@ -426,13 +495,31 @@ fn draw_count(font: &TextFont, picture: &UnitPicture, layout: &Layout) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use h4_rules::battle::ground::BattleGround;
+    use h4_rules::random::CombatRandom;
 
     #[test]
     fn a_cell_is_found_under_its_own_center() {
         let layout = Layout::fit(Rect::new(0., 100., 1280., 700.));
-        for (x, y) in [(0, 51), (50, 50), (51, 20), (101, 51)] {
-            let center = layout.to_window(field_point(x as f32 + 0.5, y as f32 + 0.5));
-            assert_eq!(layout.cell_at(center), (x, y));
+        let found = |relief: &Relief, (x, y): (i32, i32)| {
+            let center = layout.to_window(relief.point(x as f32 + 0.5, y as f32 + 0.5));
+            relief.cell_at(layout.to_field(center))
+        };
+        for heights in [Heights::flat(0), Heights::flat(30)] {
+            let relief = Relief { heights };
+            for cell in [(0, 51), (50, 50), (51, 20), (101, 51)] {
+                assert_eq!(found(&relief, cell), cell);
+            }
         }
+        // On hills too, except where a nearer slope hides the cell.
+        let ground = BattleGround::plain(1);
+        let relief = Relief { heights: Heights::hills(&ground, false, &mut CombatRandom::new(7, 1)) };
+        let mut lifted = 0;
+        for cell in (10..90).flat_map(|x| (40..60).map(move |y| (x, y))) {
+            let got = found(&relief, cell);
+            assert!(got == cell || got.0 + got.1 > cell.0 + cell.1, "{cell:?} found as {got:?}");
+            lifted += usize::from(got == cell && relief.lift(cell.0 as f32, cell.1 as f32).abs() > 16.);
+        }
+        assert!(lifted > 100, "only {lifted} cells high up or low down");
     }
 }

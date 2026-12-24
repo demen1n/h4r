@@ -82,7 +82,7 @@ impl BattleScreen {
         settings: BattleSettings,
     ) -> Result<BattleScreen, String> {
         Ok(BattleScreen {
-            view: BattleView::new(res, data, &battle.battle, battle.scenery.clone())?,
+            view: BattleView::new(res, data, &battle.battle, battle.scenery.clone(), battle.heights.clone())?,
             panel: BattlePanel::load(res)?,
             results: ResultsWindow::load(res)?,
             portraits: Portraits::default(),
@@ -305,7 +305,7 @@ impl BattleScreen {
     /// What a click would be now. `None` when the mouse is over the panel, not the field.
     fn click_under_mouse(&self, ui: &Ui) -> Option<Click> {
         let shift = is_key_down(KeyCode::LeftShift) || is_key_down(KeyCode::RightShift);
-        let cell = self.layout(&ui.screen).cell_at(mouse_position().into());
+        let cell = self.view.cell_at(&self.layout(&ui.screen), mouse_position().into());
         ui.pointer_is_free().then_some(Click { cell, melee: self.melee || shift })
     }
 

@@ -46,6 +46,7 @@ use h4_formats::table::Table;
 use h4_rules::abilities;
 use h4_rules::battle::action::{next_turn, options, perform, ActionReport, Options};
 use h4_rules::battle::ground::{BattleGround, BattlePlace, RIVER};
+use h4_rules::battle::ground_heights::Heights;
 use h4_rules::battle::scenery::Scenery;
 use h4_rules::battle::start::{start, BattleFiles};
 use h4_rules::battle::state::{BattleState, CombatEvent};
@@ -149,9 +150,6 @@ fn parse_ground(names: &str, seed: u32) -> Result<BattleGround, String> {
     if lands.is_empty() {
         return Err("H4_GROUND: a river needs land around it".into());
     }
-    if lands.len() == 1 && !river {
-        return Ok(BattleGround::plain(lands[0]));
-    }
     // A small map with the grounds side by side, the battle in the middle of it.
     const SIZE: i32 = 9;
     const MIDDLE: i32 = SIZE / 2;
@@ -167,7 +165,7 @@ fn parse_ground(names: &str, seed: u32) -> Result<BattleGround, String> {
 }
 
 /// The battle with its scenery placed and its stacks deployed as in a normal battle.
-fn new_battle(res: &Resources, files: &BattleData, seed: u32) -> Result<(BattleState, Scenery), String> {
+fn new_battle(res: &Resources, files: &BattleData, seed: u32) -> Result<(BattleState, Scenery, Heights), String> {
     let data = res.read("table.creatures.h4d").map_err(|e| e.to_string())?;
     let table = Table::read(&data, "creatures").map_err(|e| e.to_string())?;
     let creatures = creatures::in_enum_order(&creatures::from_table(&table)?)?;
@@ -182,13 +180,14 @@ fn new_battle(res: &Resources, files: &BattleData, seed: u32) -> Result<(BattleS
         let files = BattleFiles { scenery: files.scenery.clone().filter(|_| with_scenery), ..*files };
         start(&map_army(1, 0, &a), &map_army(2, 1, &d), &creatures, &ground, seed, &files)
     })
+    .map(|(battle, scenery)| (battle, scenery, ground.heights))
 }
 
 /// What a click would be now. `None` over the text above the field.
-fn click_under_mouse(layout: &Layout) -> Option<Click> {
+fn click_under_mouse(view: &BattleView, layout: &Layout) -> Option<Click> {
     let mouse = Vec2::from(mouse_position());
     let melee = is_key_down(KeyCode::LeftShift) || is_key_down(KeyCode::RightShift);
-    (mouse.y >= TOP).then(|| Click { cell: layout.cell_at(mouse), melee })
+    (mouse.y >= TOP).then(|| Click { cell: view.cell_at(layout, mouse), melee })
 }
 
 /// Carry out a click of the active unit. The turn ends when something happened.
@@ -239,9 +238,9 @@ async fn main() {
     };
     let seed = std::env::var("H4_SEED").ok().and_then(|v| v.parse().ok()).unwrap_or(1);
     let started = BattleData::load(&res).and_then(|files| {
-        let (battle, scenery) = new_battle(&res, &files, seed)?;
+        let (battle, scenery, heights) = new_battle(&res, &files, seed)?;
         println!("{} obstacles, {} segments cleared away", scenery.placed.len(), scenery.removed.len());
-        let view = BattleView::new(&res, &files, &battle, scenery)?;
+        let view = BattleView::new(&res, &files, &battle, scenery, heights)?;
         Ok((battle, view))
     });
     let (mut battle, mut view) = match started {
@@ -333,7 +332,7 @@ async fn main() {
         } else if is_key_pressed(KeyCode::D) {
             Some("d".into())
         } else if let Some(Click { cell: (x, y), melee }) =
-            click_under_mouse(&layout).filter(|_| is_mouse_button_pressed(MouseButton::Left))
+            click_under_mouse(&view, &layout).filter(|_| is_mouse_button_pressed(MouseButton::Left))
         {
             Some(format!("{x},{y}{}", if melee { ",melee" } else { "" }))
         } else {
@@ -380,7 +379,7 @@ async fn main() {
         let under_mouse = can_do
             .as_ref()
             .filter(|_| by_hand.is_some())
-            .and_then(|can_do| preview(&battle, can_do, click_under_mouse(&layout)?));
+            .and_then(|can_do| preview(&battle, can_do, click_under_mouse(&view, &layout)?));
         let place = under_mouse.as_ref().and_then(|p| p.place);
         view.draw(&res, &battle, &layout, &Marks { active: marked, grid, place }, clock);
         // Text.

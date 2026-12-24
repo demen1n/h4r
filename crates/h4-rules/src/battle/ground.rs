@@ -10,9 +10,10 @@
 //!
 //! The rolls come from a generator of its own with the battle's seed, so they don't disturb
 //! the rolls of the battle. Checked against the exe in Unicorn
-//! (`tools/testbench/battle_ground.py`). Not here: the heights of the field (`22ca00`), which
-//! only matter for the picture, and the ready-made backdrops of sieges and bridges.
+//! (`tools/testbench/battle_ground.py`). The hills are in [`super::ground_heights`]. Not here:
+//! the ready-made backdrops of sieges and bridges.
 
+use super::ground_heights::{Heights, BASE};
 use h4_state::map::{terrain, AdventureMap};
 use h4_state::Pos;
 
@@ -66,6 +67,8 @@ pub fn row_bounds(row: i32) -> (i32, i32) {
 pub struct BattleGround {
     /// By row, from the first column of [`row_bounds`].
     rows: Vec<Vec<GroundTile>>,
+    /// How far the ground is raised, for the picture.
+    pub heights: Heights,
 }
 
 /// Where on the map the battle is.
@@ -88,7 +91,7 @@ impl BattleGround {
                 vec![tile; (end - start) as usize]
             })
             .collect();
-        BattleGround { rows }
+        BattleGround { rows, heights: Heights::flat(BASE) }
     }
 
     pub fn tile(&self, row: i32, col: i32) -> Option<GroundTile> {
@@ -123,12 +126,19 @@ impl BattleGround {
         let here = map.tile(place.at).map(|tile| tile.terrain);
         if place.on_bridge && matches!(here, Some(terrain::WATER | RIVER)) {
             ground.fill((0, 0), (ROWS, ROWS), GroundTile { terrain: RIVER, second_kind: false });
+            ground.heights = Heights::flat(0);
             return ground;
         }
         ground.lay(map, place.at, &mut rng);
         ground.vary_kinds(&mut rng);
-        if !place.on_bridge && !place.siege && river_near(map, place.at) {
-            ground.draw_river(&mut rng);
+        if place.on_bridge {
+            ground.heights = Heights::flat(0);
+        } else {
+            let has_river = !place.siege && river_near(map, place.at);
+            if has_river {
+                ground.draw_river(&mut rng);
+            }
+            ground.heights = Heights::hills(&ground, has_river, &mut rng);
         }
         ground
     }

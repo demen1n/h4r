@@ -5,7 +5,9 @@
 //! Everything is drawn on the CPU into plain RGBA buffers; nothing here needs a window.
 
 mod mosaic;
+mod raised;
 mod tiles;
 
 pub use mosaic::{Block, Mosaic, Paint};
+pub use raised::{raise_tile, shade_tile, vertex_light, Corners, FULL_LIGHT};
 pub use tiles::{blend, coverage, masks_for, Kind, Metatiles, ROAD_NAMES};

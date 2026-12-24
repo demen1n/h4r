@@ -9,7 +9,7 @@
 //! that way once, when it is built.
 
 use h4_formats::map::MapFile;
-use h4_formats::terrain::{column_height, TILE_HEIGHT, TILE_WIDTH};
+use h4_terrain::{raise_tile, Corners};
 use macroquad::prelude::*;
 
 use crate::terrain_view::Iso;
@@ -20,15 +20,6 @@ pub struct Relief {
     size: i32,
     /// `(size + 1)²` vertices, row by row; 0 where the map has none (outside its diamond).
     heights: Vec<i32>,
-}
-
-/// Heights of a tile's corners.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Corners {
-    pub top: f32,
-    pub right: f32,
-    pub bottom: f32,
-    pub left: f32,
 }
 
 impl Relief {
@@ -150,65 +141,16 @@ impl Relief {
     /// by `iso`, which must leave room for the highest vertex above the map) so every tile's
     /// corners are raised by their heights.
     ///
-    /// Tiles go from the back of the map to the front, so a raised tile covers the ones behind
-    /// it. This works in place: ground only moves up, onto tiles already done, and each
-    /// column's pixels are taken out before they are put back raised.
+    /// Tiles go from the back of the map to the front ([`raise_tile`]).
     pub fn raise(&self, canvas: &mut [u8], width: usize, iso: &Iso) {
-        let mut column = Vec::with_capacity(4 * TILE_HEIGHT);
         // tiles with the same row + col are side by side on screen; smaller sums are behind
         for sum in 0..2 * self.size - 1 {
             for row in 0..self.size {
                 let col = sum - row;
-                if !(0..self.size).contains(&col) {
-                    continue;
-                }
-                let p = Pos { row, col };
-                let c = self.corners(p);
-                if c == (Corners { top: 0.0, right: 0.0, bottom: 0.0, left: 0.0 }) {
-                    continue; // flat: stays where it is
-                }
-                let (x0, y0) = iso.tile_corner(p);
-                for px in 0..TILE_WIDTH {
-                    let x = x0 + px as i32;
-                    if x < 0 || x as usize >= width {
-                        continue;
-                    }
-                    // the column in the flat picture, as the terrain files cut it
-                    let h = column_height(px);
-                    let top = y0 + ((TILE_HEIGHT - h) / 2) as i32;
-                    // how far its upper and lower ends are raised, at the column's centre
-                    let t = (px as f32 + 0.5) / 32.0;
-                    let (lift_top, lift_bottom) = if t < 1.0 {
-                        (c.left + (c.top - c.left) * t, c.left + (c.bottom - c.left) * t)
-                    } else {
-                        let t = t - 1.0;
-                        (c.top + (c.right - c.top) * t, c.bottom + (c.right - c.bottom) * t)
-                    };
-                    let to_top = top as f32 - lift_top;
-                    let to_bottom = (top + h as i32) as f32 - lift_bottom;
-
-                    // take the column out
-                    column.clear();
-                    for y in top..top + h as i32 {
-                        let i = 4 * (y as usize * width + x as usize);
-                        if let Some(px) = canvas.get_mut(i..i + 4) {
-                            column.extend_from_slice(px);
-                            px.fill(0);
-                        }
-                    }
-                    if column.len() != 4 * h || to_bottom <= to_top {
-                        continue; // cut off by the canvas, or a slope facing away: hidden
-                    }
-                    // and put it back stretched between the raised ends
-                    let (from, to) = (to_top.round() as i32, to_bottom.round() as i32);
-                    for y in from.max(0)..to {
-                        let along = (y as f32 + 0.5 - to_top) / (to_bottom - to_top);
-                        let source = ((along * h as f32) as usize).min(h - 1);
-                        let i = 4 * (y as usize * width + x as usize);
-                        if let Some(px) = canvas.get_mut(i..i + 4) {
-                            px.copy_from_slice(&column[4 * source..4 * source + 4]);
-                        }
-                    }
+                if (0..self.size).contains(&col) {
+                    let p = Pos { row, col };
+                    let (x0, y0) = iso.tile_corner(p);
+                    raise_tile(canvas, width, x0, y0, self.corners(p));
                 }
             }
         }
