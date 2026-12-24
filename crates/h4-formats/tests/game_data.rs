@@ -11,6 +11,7 @@ use common::{assert_no_failures, names_with_prefix, resources};
 use h4_formats::adv_actor::AdvActorModel;
 use h4_formats::archive::{data_dir, Archive, LOAD_ORDER};
 use h4_formats::bitmap_raw::BitmapRaw;
+use h4_formats::font::Font;
 use h4_formats::sound::{Sound, SoundFormat};
 use h4_formats::sprite::{read_bitmap_group, ActorSequence, Layer};
 use h4_formats::strings::StringTable;
@@ -24,6 +25,7 @@ const TERRAINS: usize = 61;
 const TRANSITION_SETS: usize = 15;
 const MASKS_PER_SET: usize = 93;
 const STRING_TABLES: usize = 5;
+const FONTS: usize = 21;
 /// Main menu backgrounds: three screen sizes in each of `heroes4`, `storm` and `x2`.
 const BITMAP_RAWS: usize = 9;
 /// Sounds in all archives together (`updates.h4r` here has 178 quieted spell sounds added,
@@ -267,6 +269,28 @@ fn string_tables() {
         }
     }
     assert_no_failures("string tables", &failures);
+}
+
+#[test]
+fn fonts() {
+    let Some(res) = resources() else { return };
+    let names = names_with_prefix(&res, "font.");
+    assert_eq!(names.len(), FONTS);
+    let mut failures = Vec::new();
+    for name in &names {
+        match res.read(name).and_then(|d| Font::read(&d)) {
+            Ok(f) => {
+                // every font goes up to the last character of cp1251, the Russian "я"
+                let last = f.first as usize + f.glyphs.len() - 1;
+                let even = f.glyphs.iter().all(|g| g.height == f.line_height);
+                if last != 0xff || !even || f.baseline >= f.line_height {
+                    failures.push(format!("{name}: last character {last:#x}, equal heights: {even}"));
+                }
+            }
+            Err(e) => failures.push(format!("{name}: {e}")),
+        }
+    }
+    assert_no_failures("fonts", &failures);
 }
 
 #[test]

@@ -4,6 +4,7 @@
 //! - [`combat_actor`]: combat animation definitions, explicit directions and frame rates.
 //! - [`archive`]: `.h4r` resource archives and the game's archive priority order.
 //! - [`bitmap_raw`]: full-screen pictures without a palette (main menu backgrounds).
+//! - [`font`]: bitmap fonts, the width of text and breaking it into lines.
 //! - [`sprite`]: paletted sprite layers (`t_bitmap_layer_24`), bitmap groups and actor sequences.
 //! - [`catalog`]: actors and their animations by action and direction.
 //! - [`terrain`]: terrain metatiles; [`transition`]: masks for edges between terrains.
@@ -24,6 +25,7 @@ pub mod catalog;
 pub mod combat_actor;
 pub mod combat_object;
 pub mod cp1251;
+pub mod font;
 pub mod map;
 pub mod map_army;
 pub mod map_body;

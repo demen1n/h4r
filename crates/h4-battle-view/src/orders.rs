@@ -132,11 +132,11 @@ pub fn preview(battle: &BattleState, options: &Options, click: Click) -> Option<
     }
 }
 
-/// A unit and how much of it is left: "orc ×30", "archer level 5 (40/60 hp)".
+/// A unit and how much of it is left: "orc x30", "archer level 5 (40/60 hp)".
 pub fn name(battle: &BattleState, id: UnitId) -> String {
     let Some(unit) = battle.unit(id) else { return format!("unit {}", id.0) };
     match &unit.kind {
-        UnitKind::Creature { stats, .. } => format!("{} ×{}", stats.keyword, unit.body.count),
+        UnitKind::Creature { stats, .. } => format!("{} x{}", stats.keyword, unit.body.count),
         UnitKind::Hero { hero, stats } => {
             let class = BASE_CLASSES.get(hero.class).map_or("hero", |c| c.keyword);
             format!("{class} level {} ({}/{} hp)", hero.level, unit.top_hit_points(), stats.hit_points)
