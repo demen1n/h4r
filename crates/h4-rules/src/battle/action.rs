@@ -5,14 +5,14 @@
 //! so that whoever makes the decisions — a person through the interface, or an AI — only
 //! reads [`Options`] and answers with an [`Action`]. Nothing here chooses.
 //!
-//! The inputs the battle state can't answer yet stand at "none": spells and effects,
-//! artifacts, luck, native terrain and hero skills, auras.
+//! The inputs the battle state can't answer yet stand at "none": artifacts, luck of
+//! skills, native terrain and hero skills, auras.
 
 use std::collections::{BTreeMap, HashMap};
 
 use super::fire_field::ShotRules;
 use super::initiative::InitiativeStats;
-use super::melee_command::{ranged_attack, MeleeContext, RangedContext, RangedReport, StackRules};
+use super::melee_command::{effects_of, ranged_attack, MeleeContext, RangedContext, RangedReport, StackRules};
 use super::morale::StrengthEffects;
 use super::move_command::{
     approach_and_attack, attack_positions_on, move_unit, search_for, AttackOrder, MoveReport, MoveRules,
@@ -23,6 +23,7 @@ use super::state::{BattleState, MoraleSources, UnitId};
 use super::terrain_costs::{as_entry_costs, terrain_costs, TerrainCostInput};
 use super::zone_of_control::{zones_for, ZoneTraits};
 use crate::abilities;
+use crate::effects::effect;
 
 /// One order to the active unit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -87,13 +88,15 @@ struct PreparedMover {
     flies: bool,
     teleports: bool,
     long_weapon: bool,
+    held: bool,
     terrain: Box<dyn Fn((i32, i32)) -> u32>,
     costs: Vec<(u32, u16)>,
 }
 
 impl PreparedMover {
     fn new(battle: &BattleState, id: UnitId) -> Result<Self, String> {
-        let movement = battle.movement_points(id, &MoveModifiers::default())?;
+        let unit = battle.unit(id).ok_or("unknown battle unit")?;
+        let movement = battle.movement_points(id, &MoveModifiers { effects: unit.effect_ids(), ..Default::default() })?;
         let size = battle.unit(id).and_then(|u| u.position).ok_or("the unit is not on the field")?.size;
         let mut bits = HashMap::new();
         for x in 0..battle.field().row_count() as i32 {
@@ -107,7 +110,9 @@ impl PreparedMover {
         }
         Ok(PreparedMover {
             movement,
-            flies: has(battle, id, abilities::FLYING),
+            flies: (has(battle, id, abilities::FLYING) || unit.has_effect(effect::FLIGHT))
+                && !unit.has_effect(effect::BIND_FLYER),
+            held: unit.has_effect(effect::BINDING),
             teleports: has(battle, id, abilities::TELEPORT),
             long_weapon: has(battle, id, abilities::LONG_WEAPON),
             terrain: Box::new(move |at| bits.get(&at).copied().unwrap_or(0)),
@@ -120,6 +125,7 @@ impl PreparedMover {
             flies: self.flies,
             teleports: self.teleports,
             long_weapon: self.long_weapon,
+            held: self.held,
             terrain: &*self.terrain,
             costs: &self.costs,
             ..MoveRules::plain(self.movement)
@@ -134,10 +140,6 @@ fn abilities_of(battle: &BattleState, id: UnitId) -> Vec<u8> {
 
 fn has(battle: &BattleState, id: UnitId, ability: u8) -> bool {
     battle.unit(id).is_some_and(|u| u.abilities().contains(&ability))
-}
-
-fn no_effects(_: UnitId) -> Vec<u16> {
-    Vec::new()
 }
 
 /// The zones of control around the active unit.
@@ -159,30 +161,49 @@ fn zones(battle: &BattleState, id: UnitId) -> Result<impl Fn((i32, i32)) -> [boo
     zones_for(battle, id, move |id| traits.get(&id).copied().unwrap_or_default())
 }
 
-/// Start the next unit's turn, beginning a new round when the last one is over. `None`
-/// if nobody is left to act.
+/// Start the next unit's turn, beginning a new round when the last one is over. Units that
+/// die of poison or can't act (stunned, blind, frozen) are passed over. `None` if nobody is
+/// left to act or the battle is over.
 pub fn next_turn(battle: &mut BattleState) -> Result<Option<UnitId>, String> {
-    if let Some(unit) = battle.begin_next_turn()? {
-        return Ok(Some(unit));
+    loop {
+        let unit = match battle.begin_next_turn()? {
+            Some(unit) => unit,
+            None => {
+                start_round(battle)?;
+                let Some(unit) = battle.begin_next_turn()? else { return Ok(None) };
+                unit
+            }
+        };
+        if battle.start_turn()? {
+            return Ok(Some(unit));
+        }
+        // Poison may have killed the last one of a side.
+        if battle.result().is_some() {
+            return Ok(None);
+        }
     }
+}
+
+fn start_round(battle: &mut BattleState) -> Result<(), String> {
     // Morale as the game does it: the army's alignments (undead and mechanical creatures
     // by their abilities) and, from the second round, the loss penalty.
     battle.update_loss_penalties(|_| StrengthEffects::default());
     let ability = |id: UnitId, a: u8| has(battle, id, a);
-    let sources = MoraleSources {
-        member_bonus: 0,
-        member_morale_effect: false,
-        influence: 0,
-        has_ability: &ability,
-        has_effect: &|_| false,
-    };
     let stats = battle
         .units()
         .iter()
-        .map(|u| Ok((u.id, InitiativeStats { speed: u.speed(), morale: battle.morale(u.id, &sources)? })))
+        .map(|u| {
+            let sources = MoraleSources {
+                member_bonus: 0,
+                member_morale_effect: false,
+                influence: 0,
+                has_ability: &ability,
+                has_effect: &|id| u.has_effect(id),
+            };
+            Ok((u.id, InitiativeStats { speed: u.effective_speed(), morale: battle.morale(u.id, &sources)? }))
+        })
         .collect::<Result<Vec<_>, String>>()?;
-    battle.begin_initiative_round(&stats)?;
-    battle.begin_next_turn()
+    battle.begin_initiative_round(&stats)
 }
 
 /// What the unit whose turn it is can do.
@@ -193,7 +214,8 @@ pub fn options(battle: &BattleState) -> Result<Options, String> {
     let rules = mover.rules();
     let paths = search_for(battle, unit, &rules, zones(battle, unit)?)?;
     let abilities = |id| abilities_of(battle, id);
-    let shot_rules = ShotRules { abilities: &abilities, effects: &no_effects };
+    let effects = |id| effects_of(battle, id);
+    let shot_rules = ShotRules { abilities: &abilities, effects: &effects };
 
     let (mut shots, mut strikes) = (Vec::new(), Vec::new());
     for enemy in battle.units().iter().filter(|u| u.side != side && u.alive() && u.position.is_some()) {
@@ -253,15 +275,18 @@ fn perform_unchecked(battle: &mut BattleState, options: &Options, action: Action
         Action::Shoot { target } => {
             let shot = options.shots.iter().find(|s| s.target == target).ok_or("this target can't be shot")?;
             let abilities = |id| abilities_of(battle, id);
-            let shot_rules = ShotRules { abilities: &abilities, effects: &no_effects };
-            let threats = battle.threats_against(target, &abilities, &no_effects)?.len();
+            let effects = |id| effects_of(battle, id);
+            let shot_rules = ShotRules { abilities: &abilities, effects: &effects };
+            let threats = battle.threats_against(target, &abilities, &effects)?.len();
+            let luck = |id| battle.unit(id).map_or(0, |u| u.luck_of_effects());
             let context = RangedContext {
                 attacker: StackRules::of_unit(battle, unit),
                 target: StackRules::of_unit(battle, target),
                 penalty: shot.penalty,
                 return_penalty: battle.shot_penalty(target, unit, &shot_rules)?,
                 target_threats: i32::try_from(threats).expect("a battle has few units"),
-                ..Default::default()
+                attacker_luck: luck(unit),
+                target_luck: luck(target),
             };
             ActionReport::Shot(ranged_attack(battle, unit, target, &context)?)
         }

@@ -31,6 +31,7 @@ pub mod skill {
     pub const TOUGHNESS: u8 = 1;
     pub const COMBAT: u8 = 12;
     pub const ARCHERY: u8 = 13;
+    pub const RESISTANCE: u8 = 14;
 }
 
 /// The secondary skills that add spell points (VA `0x989000`).

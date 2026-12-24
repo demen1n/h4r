@@ -15,11 +15,14 @@ use super::state::BattleState;
 use crate::battlefield::PlacedObstacle;
 use crate::creatures::CreatureStats;
 use crate::obstacle_placement::{ObstacleWeights, PlacerContext};
+use crate::spells::SpellTable;
 
 /// What a battle needs from the game's files.
 pub struct BattleFiles<'a> {
     /// Everything that can stand on a field; `None` leaves the field bare.
     pub scenery: Option<SceneryFiles<'a>>,
+    /// The game's spells; `None` for a battle where no spell or effect works.
+    pub spells: Option<&'a SpellTable>,
     /// The footprint diameter of a `combat_actor` model, by its name
     /// ([`super::state::BattleUnit::model_name`]).
     pub footprint: &'a dyn Fn(&str) -> Result<u8, String>,
@@ -49,6 +52,9 @@ pub fn start(
     let mut field = ground.field();
     field.block_edges();
     let mut battle = BattleState::from_armies(attacker, defender, creatures, field, seed)?;
+    if let Some(spells) = files.spells {
+        battle.set_spells(spells.clone());
+    }
 
     // Before anybody stands on the field: the placer keeps the start places free itself.
     let scenery = match &files.scenery {

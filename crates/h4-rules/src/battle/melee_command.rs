@@ -13,6 +13,7 @@
 //! - the creature abilities and effects of each stack: the table has no ability
 //!   lists in `CreatureStats`, so the caller passes them in [`StackRules`].
 
+use crate::battle::after_hit::{poison_from_hit, resolve_hits, AfterHit, Hit};
 use crate::battle::area_strike::others_struck;
 use crate::battle::luck::TargetLuck;
 use crate::battle::melee::{
@@ -23,22 +24,26 @@ use crate::battle::retaliation::{
     can_retaliate, can_shoot, effects as retaliation_effects, Footprint, RetaliationCheck,
 };
 use crate::battle::state::{BattleState, Losses, UnitId, UnitKind};
-use crate::damage::{attack_hit, Attacker, Defender, HitOptions, School};
+use crate::battle::unit_effects::{attack_with_effects, damage_with_effects, defense_with_effects};
+use crate::effects::effect;
+use crate::damage::{
+    attack_hit, creature_defense_bonus, creature_offense, tenth, Attacker, Defender, HitOptions, School,
+};
 
 /// What the rules know about one stack beyond its table stats.
 #[derive(Debug, Clone)]
 pub struct StackRules {
     /// Numbers of the game's creature ability enum.
     pub abilities: Vec<u8>,
-    /// Effects (`t_spell`) currently on the stack.
+    /// Effects on the stack besides those the battle state keeps
+    /// ([`crate::battle::unit_effects`]), for fixtures; normally empty.
     pub effects: Vec<u16>,
     /// The school of the creature (its alignment), for wards.
     pub school: School,
 }
 
 impl StackRules {
-    /// A unit's own abilities and school (its alignment). Effects aren't in the battle
-    /// state yet.
+    /// A unit's own abilities and school (its alignment).
     pub fn of_unit(battle: &BattleState, id: UnitId) -> StackRules {
         let unit = battle.unit(id);
         let school = match unit.map(|u| u.alignment()) {
@@ -52,6 +57,19 @@ impl StackRules {
         let abilities = unit.map_or(Vec::new(), |u| u.abilities().to_vec());
         StackRules { abilities, effects: Vec::new(), school }
     }
+}
+
+/// The effects on a unit, as the rules of attack want them.
+pub(super) fn effects_of(battle: &BattleState, id: UnitId) -> Vec<u16> {
+    battle.unit(id).map_or(Vec::new(), |u| u.effect_ids().into_iter().map(u16::from).collect())
+}
+
+/// The rules of a stack with the effects that are on it right now: a blow may have put new
+/// ones on since the attack began.
+fn with_effects(battle: &BattleState, id: UnitId, rules: &StackRules) -> StackRules {
+    let mut effects = effects_of(battle, id);
+    effects.extend(&rules.effects);
+    StackRules { effects, ..rules.clone() }
 }
 
 impl Default for StackRules {
@@ -86,6 +104,9 @@ pub struct StrikeReport {
     /// Everybody else the same blow hit: breath, hydra, three heads
     /// ([`crate::battle::area_strike`]). They don't strike back.
     pub others: Vec<Struck>,
+    /// What the blow did besides ([`crate::battle::after_hit`]). For two simultaneous
+    /// blows all of it is in the second.
+    pub after: Vec<AfterHit>,
 }
 
 /// One unit hit by a blow.
@@ -101,14 +122,7 @@ pub struct MeleeReport {
     pub strikes: Vec<StrikeReport>,
 }
 
-/// Effect 0x1f: the defensive stance counts for half as much again (`1f1a80`).
-const BETTER_STANCE_EFFECT: u16 = 0x1f;
-
 /// Everything one strike needs, copied out of the state so the dice can borrow it.
-///
-/// Attack and defense are in the exe's units, a tenth of the table's (`255390` multiplies
-/// both when it loads the table). Between two creatures the scale cancels out; a hero's
-/// numbers come in these units already.
 struct Fighter {
     id: UnitId,
     attacker: Attacker,
@@ -116,24 +130,32 @@ struct Fighter {
 }
 
 fn fighter(state: &BattleState, id: UnitId, rules: &StackRules, ranged: bool) -> Result<Fighter, String> {
+    let rules = with_effects(state, id, rules);
     let unit = state.unit(id).ok_or("unknown battle unit")?;
-    let tenth = |points: i32| (f64::from(points) * 0.1) as f32;
-    let (damage_low, damage_high, offense, defense_basic, defense_reduction) = match &unit.kind {
-        UnitKind::Creature { stats, .. } => {
-            (stats.damage_low, stats.damage_high, tenth(stats.attack), tenth(stats.defense), 1.0)
-        }
+    let (damage_low, damage_high, offense, defense_basic, defense_bonus, defense_reduction) = match &unit.kind {
+        UnitKind::Creature { stats, .. } => (
+            stats.damage_low,
+            stats.damage_high,
+            creature_offense(stats.attack, ranged, &rules.abilities),
+            tenth(stats.defense),
+            creature_defense_bonus(ranged, &rules.abilities),
+            1.0,
+        ),
         UnitKind::Hero { stats, .. } => (
             stats.damage_low,
             stats.damage_high,
             stats.attack.of(ranged),
             stats.defense.of(ranged),
+            1.0,
             stats.defense_reduction.of(ranged),
         ),
     };
-    // The stance raises the defense itself (`1f1a80`), not the separate bonus that
-    // `defense_reduction` can cancel: a hero's skill doesn't help against it.
-    let defense_basic =
-        state.apply_defense_stance(id, defense_basic, rules.effects.contains(&BETTER_STANCE_EFFECT))?;
+    let effects: Vec<u8> = rules.effects.iter().filter_map(|&e| u8::try_from(e).ok()).collect();
+    let (damage_low, damage_high) = damage_with_effects(damage_low, damage_high, &effects);
+    let offense = attack_with_effects(offense, ranged, &effects);
+    // The stance and the effects change the defense itself (`1f1a80`), not the separate
+    // bonus that `defense_reduction` can cancel: a hero's skill doesn't help against them.
+    let defense_basic = defense_with_effects(defense_basic, ranged, state.is_defending(id), &effects);
     let total = unit.total_hits().ok_or("stack has no hit points")?;
     Ok(Fighter {
         id,
@@ -151,7 +173,7 @@ fn fighter(state: &BattleState, id: UnitId, rules: &StackRules, ranged: bool) ->
         defender: Defender {
             id: id.0,
             defense_basic,
-            defense_bonus: 1.0,
+            defense_bonus,
             abilities: rules.abilities.clone(),
             warded_against: Vec::new(),
             giant: false,
@@ -172,33 +194,38 @@ fn roll_strike(state: &mut BattleState, from: &Fighter, to: &Fighter, moved: i32
 }
 
 /// One blow up to the pending damage: the victim, then everybody else it reaches
-/// (`16cfa0`, `16da90`), each with its own roll. Returns who accepted how much.
+/// (`16cfa0`, `16da90`), each with its own roll. The victim's hit comes first.
 fn blow(
     state: &mut BattleState,
     from: &Fighter,
     to: &Fighter,
     from_rules: &StackRules,
     moved: i32,
-) -> Result<Vec<(UnitId, i32)>, String> {
+) -> Result<Vec<Hit>, String> {
     let others = others_struck(state, from.id, to.id, &from_rules.abilities);
     let damage = roll_strike(state, from, to, moved);
-    let mut hits = vec![(to.id, state.add_damage(to.id, damage, false)?)];
+    let mut hits = vec![melee_hit(state, from, to.id, damage)?];
     for id in others {
         let other = fighter(state, id, &StackRules::of_unit(state, id), false)?;
         let damage = roll_strike(state, from, &other, moved);
-        hits.push((id, state.add_damage(id, damage, false)?));
+        hits.push(melee_hit(state, from, id, damage)?);
     }
     Ok(hits)
 }
 
-/// Turn the pending damage of a blow into losses: the victim's, then the others'.
-fn losses(state: &mut BattleState, hits: Vec<(UnitId, i32)>) -> Result<(Struck, Vec<Struck>), String> {
-    let mut struck = Vec::new();
-    for (victim, damage) in hits {
-        struck.push(Struck { victim, damage, losses: state.apply_damage(victim)? });
-    }
-    let main = struck.remove(0); // a blow always has its victim first
-    Ok((main, struck))
+fn melee_hit(state: &mut BattleState, from: &Fighter, victim: UnitId, damage: i32) -> Result<Hit, String> {
+    let damage = state.add_damage(victim, damage, false)?;
+    let hit = Hit { striker: from.id, victim, damage, strikers: from.attacker.number, ranged: false };
+    poison_from_hit(state, &hit)?;
+    Ok(hit)
+}
+
+/// The victims of one blow with their losses: the main one, then the others.
+fn struck(hits: &[Hit], losses: &[Losses]) -> (Struck, Vec<Struck>) {
+    let mut all: Vec<Struck> =
+        hits.iter().zip(losses).map(|(h, &losses)| Struck { victim: h.victim, damage: h.damage, losses }).collect();
+    let main = all.remove(0); // a blow always has its victim first
+    (main, all)
 }
 
 fn roll_hit(state: &mut BattleState, from: &Fighter, to: &Fighter, options: HitOptions) -> i32 {
@@ -248,10 +275,12 @@ pub fn melee_attack(
     if !a_unit.alive() || !t_unit.alive() {
         return Err("both stacks must be alive".into());
     }
+    let (attacker_now, target_now) =
+        (with_effects(state, attacker, &ctx.attacker), with_effects(state, target, &ctx.target));
     let attacks = number_of_attacks(&AttackCount {
         ranged: false,
         abilities: &ctx.attacker.abilities,
-        effects: &ctx.attacker.effects,
+        effects: &attacker_now.effects,
         shots: creature_shots(state, attacker),
     });
     let flag = state.retaliation_flag(target).ok_or("unknown target")?;
@@ -259,15 +288,17 @@ pub fn melee_attack(
         n: 1,
         ranged: false,
         target_flag: flag,
-        target_effects: &ctx.target.effects,
+        target_effects: &target_now.effects,
+        target_strength_9a: strength(state, target, effect::STUN),
+        target_strength_ba: strength(state, target, effect::FROZEN),
         target_abilities: &ctx.target.abilities,
         attacker_abilities: &ctx.attacker.abilities,
-        attacker_effects: &ctx.attacker.effects,
+        attacker_effects: &attacker_now.effects,
         attacker: footprint(state, attacker)?,
         target: footprint(state, target)?,
         ..Default::default()
     });
-    let target_can_act = can_act(&ctx.target);
+    let target_can_act = can_act(state, target, &ctx.target);
     let plan = plan_melee_attack(&MeleeSituation {
         can_retaliate: can_answer,
         attacker_abilities: &ctx.attacker.abilities,
@@ -303,10 +334,13 @@ pub fn melee_attack(
             (Striker::Attacker, attacker, target, by_attacker, false),
             (Striker::Defender, target, attacker, by_target, true),
         ];
-        // Pending damage falls all at once, so somebody hit by both blows has all the losses
-        // in the first of them.
+        let all: Vec<Hit> = blows.iter().flat_map(|b| b.3.iter().copied()).collect();
+        let (losses, mut after) = resolve_hits(state, &all)?;
+        let mut losses = losses.as_slice();
         for (by, striker, victim, hits, second) in blows {
-            let (main, others) = losses(state, hits)?;
+            let (mine, rest) = losses.split_at(hits.len());
+            losses = rest;
+            let (main, others) = struck(&hits, mine);
             report.strikes.push(StrikeReport {
                 by,
                 striker,
@@ -316,6 +350,7 @@ pub fn melee_attack(
                 damage: main.damage,
                 losses: main.losses,
                 others,
+                after: if second { std::mem::take(&mut after) } else { Vec::new() },
             });
         }
     } else if let Some(&(by, _, retaliation)) = rolled.first() {
@@ -330,7 +365,7 @@ pub fn melee_attack(
             // The target answers now if it is still alive and able to act.
             let alive = state.unit(target).is_some_and(|u| u.alive())
                 && state.unit(attacker).is_some_and(|u| u.alive());
-            if alive && target_can_act {
+            if alive && can_act(state, target, &ctx.target) {
                 state.set_retaliated(target, !unlimited)?;
                 strike(state, &mut report, attacker, target, ctx, Striker::Defender, true)?;
             }
@@ -341,10 +376,14 @@ pub fn melee_attack(
 }
 
 /// "Can act" without the alive part (rva `155ea0`): none of the effects 0x0b, 0xba, 0x9a.
-fn can_act(rules: &StackRules) -> bool {
-    !rules.effects.iter().any(|e| {
+fn can_act(state: &BattleState, id: UnitId, rules: &StackRules) -> bool {
+    !with_effects(state, id, rules).effects.iter().any(|e| {
         *e == 0x0b || *e == retaliation_effects::INCAPACITATING_BA || *e == retaliation_effects::INCAPACITATING_9A
     })
+}
+
+fn strength(state: &BattleState, id: UnitId, effect: u8) -> i32 {
+    state.unit(id).and_then(|u| u.effect(effect)).map_or(0, |e| e.strength)
 }
 
 fn alive(state: &BattleState, id: UnitId) -> bool {
@@ -372,7 +411,8 @@ fn strike(
     let f = fighter(state, from, from_rules, false)?;
     let t = fighter(state, to, to_rules, false)?;
     let hits = blow(state, &f, &t, from_rules, moved)?;
-    let (main, others) = losses(state, hits)?;
+    let (losses, after) = resolve_hits(state, &hits)?;
+    let (main, others) = struck(&hits, &losses);
     report.strikes.push(StrikeReport {
         by,
         striker: from,
@@ -382,6 +422,7 @@ fn strike(
         damage: main.damage,
         losses: main.losses,
         others,
+        after,
     });
     Ok(())
 }
@@ -460,17 +501,18 @@ pub fn shoot(
     ctx: &ShotContext,
 ) -> Result<ShotReport, String> {
     check_shot(state, attacker, target, ctx.penalty)?;
-    let (damage, luck) = fire(state, attacker, target, &ctx.attacker, &ctx.target, ctx.penalty, ctx.target_luck)?;
-    let losses = state.apply_damage(target)?;
+    let (hit, luck) = fire(state, attacker, target, &ctx.attacker, &ctx.target, ctx.penalty, ctx.target_luck)?;
+    let (losses, after) = land(state, hit)?;
     let strike = StrikeReport {
         by: Striker::Attacker,
         striker: attacker,
         victim: target,
         retaliation: false,
         simultaneous: false,
-        damage,
+        damage: hit.damage,
         losses,
         others: Vec::new(),
+        after,
     };
     Ok(ShotReport { strike, luck })
 }
@@ -506,7 +548,7 @@ fn fire(
     to_rules: &StackRules,
     penalty: i32,
     victim_luck: i32,
-) -> Result<(i32, TargetLuck), String> {
+) -> Result<(Hit, TargetLuck), String> {
     if !from_rules.abilities.contains(&UNLIMITED_SHOTS) {
         state.spend_shot(from)?;
     }
@@ -519,7 +561,16 @@ fn fire(
         damage /= penalty;
     }
     damage = damage.max(1);
-    state.add_damage_with_luck(to, from, damage, false, victim_luck)
+    let (damage, luck) = state.add_damage_with_luck(to, from, damage, false, victim_luck)?;
+    let hit = Hit { striker: from, victim: to, damage, strikers: f.attacker.number, ranged: true };
+    poison_from_hit(state, &hit)?;
+    Ok((hit, luck))
+}
+
+/// A shot that fell alone: its losses and what else it did.
+fn land(state: &mut BattleState, hit: Hit) -> Result<(Losses, Vec<AfterHit>), String> {
+    let (losses, after) = resolve_hits(state, &[hit])?;
+    Ok((losses[0], after))
 }
 
 /// Inputs of a whole ranged attack that the battle state does not hold.
@@ -574,7 +625,7 @@ pub fn ranged_attack(
         number_of_attacks(&AttackCount {
             ranged: true,
             abilities: &ctx.attacker.abilities,
-            effects: &ctx.attacker.effects,
+            effects: &with_effects(state, attacker, &ctx.attacker).effects,
             shots: creature_shots(state, attacker),
         })
     };
@@ -583,9 +634,9 @@ pub fn ranged_attack(
         Ok(state.retaliation_flag(target).ok_or("unknown target")?.retaliated)
     };
     let target_can_shoot = |state: &BattleState| {
-        can_shoot(&ctx.target.abilities, &ctx.target.effects, creature_shots(state, target), ctx.target_threats)
+        can_shoot(&ctx.target.abilities, &with_effects(state, target, &ctx.target).effects, creature_shots(state, target), ctx.target_threats)
     };
-    let target_can_act = can_act(&ctx.target);
+    let target_can_act = can_act(state, target, &ctx.target);
     let plan = plan_ranged_attack(&RangedSituation {
         target_retaliated: retaliated(state)?,
         target_can_shoot: target_can_shoot(state),
@@ -594,14 +645,14 @@ pub fn ranged_attack(
         target_abilities: &ctx.target.abilities,
     });
     let keep_flag = !ctx.target.abilities.contains(&melee_abilities::UNLIMITED_RETALIATION);
-    let shot = |by, retaliation, damage, losses, luck| {
+    let shot = |by, retaliation, hit: Hit, losses, after, luck| {
         let (striker, victim) = match by {
             Striker::Attacker => (attacker, target),
             Striker::Defender => (target, attacker),
         };
         // Only the shot back can fall together with another one.
         let simultaneous = retaliation && plan == ReturnFire::Simultaneous;
-        ShotReport { strike: StrikeReport { by, striker, victim, retaliation, simultaneous, damage, losses, others: Vec::new() }, luck }
+        ShotReport { strike: StrikeReport { by, striker, victim, retaliation, simultaneous, damage: hit.damage, losses, others: Vec::new(), after }, luck }
     };
 
     let mut report = RangedReport::default();
@@ -612,28 +663,27 @@ pub fn ranged_attack(
             state.set_retaliated(target, keep_flag)?;
             let (to_attacker, luck_a) =
                 fire(state, target, attacker, &ctx.target, &ctx.attacker, ctx.return_penalty, ctx.attacker_luck)?;
-            let on_target = state.apply_damage(target)?;
-            let on_attacker = state.apply_damage(attacker)?;
-            report.shots.push(shot(Striker::Attacker, false, to_target, on_target, luck_t));
-            report.shots.push(shot(Striker::Defender, true, to_attacker, on_attacker, luck_a));
+            let (losses, after) = resolve_hits(state, &[to_target, to_attacker])?;
+            report.shots.push(shot(Striker::Attacker, false, to_target, losses[0], Vec::new(), luck_t));
+            report.shots.push(shot(Striker::Defender, true, to_attacker, losses[1], after, luck_a));
             attacks - 1
         }
         ReturnFire::None | ReturnFire::AfterFirstShot => {
-            let (damage, luck) =
+            let (hit, luck) =
                 fire(state, attacker, target, &ctx.attacker, &ctx.target, ctx.penalty, ctx.target_luck)?;
-            let losses = state.apply_damage(target)?;
-            report.shots.push(shot(Striker::Attacker, false, damage, losses, luck));
+            let (losses, after) = land(state, hit)?;
+            report.shots.push(shot(Striker::Attacker, false, hit, losses, after, luck));
             if plan == ReturnFire::None {
                 attacks - 1
             } else {
                 // `169ca0`: both stacks still stand and the target can act, then the
                 // shot back checks everything again (`168d00`).
-                if alive(state, attacker) && alive(state, target) && target_can_act
+                if alive(state, attacker) && alive(state, target) && can_act(state, target, &ctx.target)
                     && !retaliated(state)?
                     && target_can_shoot(state)
                 {
                     state.set_retaliated(target, keep_flag)?;
-                    let (damage, luck) = fire(
+                    let (hit, luck) = fire(
                         state,
                         target,
                         attacker,
@@ -642,8 +692,8 @@ pub fn ranged_attack(
                         ctx.return_penalty,
                         ctx.attacker_luck,
                     )?;
-                    let losses = state.apply_damage(attacker)?;
-                    report.shots.push(shot(Striker::Defender, true, damage, losses, luck));
+                    let (losses, after) = land(state, hit)?;
+                    report.shots.push(shot(Striker::Defender, true, hit, losses, after, luck));
                 }
                 // The count is taken again here, after the first shot was spent: with
                 // fewer shots than attacks this is one less than the other paths give.
@@ -656,9 +706,9 @@ pub fn ranged_attack(
         if !alive(state, attacker) || !alive(state, target) {
             break;
         }
-        let (damage, luck) = fire(state, attacker, target, &ctx.attacker, &ctx.target, ctx.penalty, ctx.target_luck)?;
-        let losses = state.apply_damage(target)?;
-        report.shots.push(shot(Striker::Attacker, false, damage, losses, luck));
+        let (hit, luck) = fire(state, attacker, target, &ctx.attacker, &ctx.target, ctx.penalty, ctx.target_luck)?;
+        let (losses, after) = land(state, hit)?;
+        report.shots.push(shot(Striker::Attacker, false, hit, losses, after, luck));
     }
     Ok(report)
 }

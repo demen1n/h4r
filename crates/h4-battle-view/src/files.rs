@@ -8,18 +8,22 @@ use h4_formats::table::Table;
 use h4_rules::battle::start::{BattleFiles, SceneryFiles};
 use h4_rules::battlefield::PlacedObstacle;
 use h4_rules::obstacle_placement::ObstacleWeights;
+use h4_rules::spells::SpellTable;
 
 /// The lists that every battle uses, read once.
 pub struct BattleData {
     models: Vec<CombatHeaderEntry>,
     weights: ObstacleWeights,
+    spells: SpellTable,
 }
 
 impl BattleData {
     pub fn load(res: &Resources) -> Result<BattleData, String> {
         let headers = res.read(CombatHeaderTable::RESOURCE).and_then(|b| CombatHeaderTable::read(&b));
         let weights = res.read("table.combat_obstacles.h4d").and_then(|b| Table::read(&b, "combat_obstacles"));
+        let spells = res.read("table.Spells.h4d").and_then(|b| Table::read(&b, "Spells")).map_err(|e| e.to_string())?;
         Ok(BattleData {
+            spells: SpellTable::from_table(&spells)?,
             models: headers.map_err(|e| e.to_string())?.entries,
             weights: ObstacleWeights::from_table(&weights.map_err(|e| e.to_string())?),
         })
@@ -44,6 +48,7 @@ impl BattleData {
         };
         f(&BattleFiles {
             scenery: Some(SceneryFiles { models: &self.models, weights: &self.weights, segments: &segments }),
+            spells: Some(&self.spells),
             footprint: &footprint,
         })
     }

@@ -41,4 +41,5 @@ pub mod obstruction;
 pub mod placement;
 pub mod portraits;
 pub mod random;
+pub mod spells;
 pub mod turns;

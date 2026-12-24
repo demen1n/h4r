@@ -520,6 +520,15 @@ ranged, compared as float bits) and all 86 abilities. Boundaries: the sums over 
 "an artifact gives this ability" are the fixture's numbers, no spell is on the hero.
 
 ```sh
+.venv/bin/python tools/testbench/creature_getters.py --exe bin/heroes4.exe \
+  --out crates/h4-rules/tests/creature_getters_vectors.tsv
+```
+
+`creature_getters.py`: a creature's attack (`23d1b0`) and defense bonus (`23d2e0`) for 192
+combinations of attack, melee or ranged, and the four abilities they look at, compared as
+float bits. Boundaries: the creature's table record and "has this ability".
+
+```sh
 .venv/bin/python tools/testbench/creature_abilities.py --exe bin/heroes4.exe \
   --out crates/h4-rules/tests/creature_abilities.tsv
 ```
@@ -559,6 +568,15 @@ effect 0x1f. The getter's other modifiers are absent from the fixture.
 `area_strike.py`: who a spreading melee blow hits (`decomp/area_strike.md`). 400 random blows of
 breath, arc breath, hydra and three-headed creatures through the original list builders `16cc40`,
 `16cf50` and `16d4c0`; the damage and the order of the whole strike are not executed.
+
+```sh
+.venv/bin/python tools/testbench/unit_effects.py --exe bin/heroes4.exe \
+  --out crates/h4-rules/tests/unit_effects_vectors.tsv
+```
+
+`unit_effects.py`: what effects do to a battle unit's numbers (`decomp/after_hit.md`). The
+getters of attack, defense, damage, speed, luck and resistance executed whole on 532 sets of
+effects; the unit's own numbers and the lists of effects and abilities are the fixture's.
 
 ```sh
 .venv/bin/python tools/testbench/text_wrap.py --exe bin/heroes4.exe \

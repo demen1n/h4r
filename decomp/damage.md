@@ -85,6 +85,17 @@ cdecl: (attacker, number, target, already_dealt, dmg).
 - `dmg = min(dmg, max(0, target.total_hp(+0x2c(1,-1)) - already_dealt))`.
 - Цель с 0x07 (block): `dmg = (dmg * 7 + 5) / 10`.
 
+## Атака и бонус защиты существа (`23d1b0`, `23d2e0`)
+
+- Атака — число таблицы ×0.1; врукопашную существо с `ranged` (0x33) без `normal_melee` (0x2f)
+  бьёт с **половиной** атаки. Геттер в бою (`1edd20`) половину не берёт, если `normal_melee`
+  появилась уже в бою, и дальше умножает результат за эффекты на отряде (эффекты — `decomp/after_hit.md`, ауры и остальное — #258).
+- Бонус защиты: 1, `insubstantial` (0x21) удваивает, против выстрела `skeletal` (0x3e) удваивает
+  ещё раз. Снижение защиты атакующего гасит этот бонус, как любой другой.
+
+Порт — `damage::creature_offense`, `creature_defense_bonus`; 192 вектора exe
+(`tools/testbench/creature_getters.py`).
+
 ## Что не хватает для полной картины
 
 - Как настоящий удар собирает бросок, модификаторы и `finalize_damage` (`attack.cpp`).
