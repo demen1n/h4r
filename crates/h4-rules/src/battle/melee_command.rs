@@ -24,7 +24,7 @@ use crate::battle::retaliation::{
     can_retaliate, can_shoot, effects as retaliation_effects, Footprint, RetaliationCheck,
 };
 use crate::battle::state::{BattleState, Losses, UnitId, UnitKind};
-use crate::battle::unit_effects::{attack_with_effects, damage_with_effects, defense_with_effects};
+use crate::battle::unit_effects::{attack_with_effects, damage_with_effects, defense_with_effects, Surroundings};
 use crate::effects::effect;
 use crate::damage::{
     attack_hit, creature_defense_bonus, creature_offense, tenth, Attacker, Defender, HitOptions, School,
@@ -155,10 +155,17 @@ fn fighter(state: &BattleState, id: UnitId, rules: &StackRules, ranged: bool) ->
     };
     let effects: Vec<u8> = rules.effects.iter().filter_map(|&e| u8::try_from(e).ok()).collect();
     let (damage_low, damage_high) = damage_with_effects(damage_low, damage_high, &effects);
-    let offense = attack_with_effects(offense, ranged, &effects);
+    let aura = state.aura(id);
+    let around = Surroundings {
+        attack: aura.attack,
+        defense: aura.defense,
+        footing: state.footing(id),
+        at_sea: false, // battles at sea: #197
+    };
+    let offense = attack_with_effects(offense, ranged, &around, &effects);
     // The stance and the effects change the defense itself (`1f1a80`), not the separate
     // bonus that `defense_reduction` can cancel: a hero's skill doesn't help against them.
-    let defense_basic = defense_with_effects(defense_basic, ranged, state.is_defending(id), &effects);
+    let defense_basic = defense_with_effects(defense_basic, ranged, state.is_defending(id), &around, &effects);
     let total = unit.total_hits().ok_or("stack has no hit points")?;
     Ok(Fighter {
         id,
@@ -230,7 +237,7 @@ fn melee_hit(
     damage: i32,
     blocked: bool,
 ) -> Result<Hit, String> {
-    let luck = state.unit(victim).map_or(0, |u| u.luck_of_effects());
+    let luck = state.luck(victim);
     let damage = if blocked { 0 } else { state.add_damage_with_luck(victim, from.id, damage, false, luck)?.0 };
     let hit = Hit { striker: from.id, victim, damage, blocked, strikers: from.attacker.number, ranged: false };
     poison_from_hit(state, &hit)?;

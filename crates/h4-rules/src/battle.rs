@@ -14,6 +14,7 @@ pub mod deployment;
 pub mod facing;
 pub mod fire_field;
 pub mod ground;
+pub mod influence;
 pub mod initiative;
 pub mod luck;
 pub mod melee;

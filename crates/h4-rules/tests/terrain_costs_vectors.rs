@@ -19,7 +19,7 @@ fn terrain_cost_lists_match_the_original() {
         let home: Vec<bool> = f[4].chars().map(|c| c == '1').collect();
         let input = TerrainCostInput {
             terrain_walk: f[1] == "1",
-            hero_skill_0f: if f[2] == "-" { None } else { Some(f[2].parse().unwrap()) },
+            pathfinding: if f[2] == "-" { None } else { Some(f[2].parse().unwrap()) },
             movement: f[3].parse().unwrap(),
             at_home: std::array::from_fn(|i| home[i]),
         };

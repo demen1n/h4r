@@ -3,7 +3,7 @@
 
 Executes the real getters of a combat unit whole: attack (1edd20), defense (1f1a80),
 highest and lowest damage (1edcc0, 1edb70), speed (1ed620), luck (1efb00) and resistance
-to a school of magic (40c8c0). Fixture boundaries: the numbers of the army member (its
+to a school of magic (40c8c0), with the influence of heroes and the ground under the unit. Fixture boundaries: the numbers of the army member (its
 virtual slots), "has this effect" (virtual +8 of the virtual base) and "has this ability"
 (+0x68) answer from the fixture; the school of a spell (465030) is the fixture's.
 See decomp/after_hit.md.
@@ -29,6 +29,7 @@ SCHOOL_OF = reference.BASE + 0x465030
 EFFECTS = [0x00, 0x01, 0x07, 0x09, 0x0a, 0x0d, 0x17, 0x1f, 0x21, 0x22, 0x30, 0x32, 0x33, 0x37, 0x3a, 0x46,
            0x4b, 0x66, 0x68, 0x69, 0x6d, 0x72, 0x73, 0x78, 0x79, 0x80, 0x8d, 0x92, 0x97, 0x99, 0xb9]
 WARDS = [0x22, 0x10, 0x0a, 0x3f]
+SEA_BONUS = 0x3a
 
 
 def signed(value):
@@ -51,7 +52,8 @@ class Bench:
     def bits(self, rva, args, this):
         return struct.unpack('<I', bytes.fromhex(self.o.call(rva, args, this=this, floating=True)))[0]
 
-    def run(self, attack, defense, low, high, speed, own, school, stance, wards, effects):
+    def run(self, attack, defense, low, high, speed, own, school, stance, around, wards, effects):
+        aura_attack, aura_defense, aura_speed, aura_luck, cover, mired, at_sea = around
         o, uc = self.o, self.o.uc
         uc.mem_write(HEAP, bytes(0x5000))
         self.school = school
@@ -74,6 +76,11 @@ class Bench:
         o.word(STATS + 0x14, own)
         uc.mem_write(UNIT + 0xa40, struct.pack('<ff', defense, defense))
         uc.mem_write(UNIT + 0xa38, bytes([stance]))
+        for field, value in ((0xb64, aura_attack), (0xa3c, aura_defense), (0xc00, aura_speed), (0xacc, aura_luck),
+                             (0xc04, 25 * cover)):
+            o.word(UNIT + field, value)
+        uc.mem_write(UNIT + 0xa4e, bytes([mired]))
+        uc.mem_write(FIELD + 0x36c, bytes([at_sea]))
         numbers = [self.bits(0x1edd20, (r,), STATS) for r in (0, 1)]
         numbers += [self.bits(0x1f1a80, (r,), UNIT + 0xc20) for r in (0, 1)]
         ints = [signed(int(o.call(rva, args, this=STATS))) for rva, args in (
@@ -89,7 +96,8 @@ def main():
     bench = Bench(args.exe)
     rng = random.Random(221)
     lines = ['# Buka 3.0 SHA-256 ' + reference.SHA256,
-             '# attack defense (table) low high speed resistance school stance abilities effects (hex) ->',
+             '# attack defense (table) low high speed resistance school stance '
+             'aura(attack% defense% speed luck) cover mired sea abilities effects (hex) ->',
              '# attack melee, shot; defense melee, shot (f32 bits); low high speed luck resistance']
     sets = [[]] + [[e] for e in EFFECTS] + [rng.sample(EFFECTS, rng.randint(2, 9)) for _ in range(500)]
     for effects in sets:
@@ -97,9 +105,15 @@ def main():
         high, speed = low + rng.randint(0, 40), rng.randint(1, 14)
         own, school, stance = rng.choice([0, 30, 50, 75, 100]), rng.randint(0, 5), rng.randint(0, 1)
         wards = [w for w in WARDS if rng.random() < (0.05 if w == 0x3f else 0.3)]
-        answer = bench.run(attack * 0.1, defense * 0.1, low, high, speed, own, school, stance, wards, effects)
+        # Every other case has heroes and special ground around the unit.
+        around = (0,) * 7
+        if len(lines) % 2:
+            around = (rng.randint(0, 5) * 10, rng.randint(0, 5) * 10, rng.randint(0, 5), rng.randint(0, 5),
+                      rng.randint(0, 1), rng.randint(0, 1), rng.randint(0, 1))
+            wards += [SEA_BONUS] * around[6]
+        answer = bench.run(attack * 0.1, defense * 0.1, low, high, speed, own, school, stance, around, wards, effects)
         ids = [','.join('{:x}'.format(e) for e in group) or '-' for group in (wards, effects)]
-        lines.append(' '.join(map(str, (attack, defense, low, high, speed, own, school, stance, *ids)))
+        lines.append(' '.join(map(str, (attack, defense, low, high, speed, own, school, stance, *around, *ids)))
                      + ' -> ' + answer)
     args.out.write_text('\n'.join(lines) + '\n')
     print('{} original-exe unit effect fixtures'.format(len(sets)))

@@ -111,10 +111,9 @@ pub fn as_entry_costs(list: &[(u32, i32)]) -> Vec<(u32, u16)> {
 pub struct TerrainCostInput {
     /// Spell effect 0xb3 `terrain walk`: no terrain costs at all.
     pub terrain_walk: bool,
-    /// The level of skill 0xf of the creature's hero (`+0x14` of the stats gives the
-    /// hero itself for a hero and nothing for a creature, then virtual `+0x50`); `None`
-    /// without a hero. Level 2 or more removes the terrain costs, any level takes 25 off.
-    pub hero_skill_0f: Option<i32>,
+    /// A hero's mastery of `pathfinding` (0 basic); `None` without the skill and for a
+    /// creature. Level 2 or more removes the terrain costs, any level takes 25 off.
+    pub pathfinding: Option<i32>,
     /// The creature's movement points ([`crate::battle::move_points`]).
     pub movement: i32,
     /// Terrain types 1..=8 that cost the creature 25 less (virtual `+0x64` of the stats,
@@ -136,7 +135,7 @@ pub fn terrain_costs(input: &TerrainCostInput) -> Vec<(u32, i32)> {
         list.push((QUARTER_MOVEMENT, input.movement >> 2));
     }
     // -1 stands for "no hero", as in the exe.
-    let skill = input.hero_skill_0f.unwrap_or(-1);
+    let skill = input.pathfinding.unwrap_or(-1);
     if skill < 2 {
         for terrain in 1..=8u32 {
             let i = (terrain - 1) as usize;
@@ -217,7 +216,7 @@ mod tests {
     fn terrain_walk_and_a_skilled_hero_remove_the_costs() {
         let walk = TerrainCostInput { terrain_walk: true, movement: 900, ..Default::default() };
         assert!(terrain_costs(&walk).is_empty());
-        let skilled = TerrainCostInput { hero_skill_0f: Some(2), movement: 300, ..Default::default() };
+        let skilled = TerrainCostInput { pathfinding: Some(2), movement: 300, ..Default::default() };
         assert_eq!(terrain_costs(&skilled), vec![(HALF_MOVEMENT, 150)]);
     }
 

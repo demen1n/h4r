@@ -5,8 +5,8 @@
 //! so that whoever makes the decisions — a person through the interface, or an AI — only
 //! reads [`Options`] and answers with an [`Action`]. Nothing here chooses.
 //!
-//! The inputs the battle state can't answer yet stand at "none": artifacts, luck of
-//! skills, native terrain and hero skills, auras.
+//! The inputs the battle state can't answer yet stand at "none": artifacts, luck
+//! and morale a unit brings from the map (#213).
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -96,7 +96,11 @@ struct PreparedMover {
 impl PreparedMover {
     fn new(battle: &BattleState, id: UnitId) -> Result<Self, String> {
         let unit = battle.unit(id).ok_or("unknown battle unit")?;
-        let movement = battle.movement_points(id, &MoveModifiers { effects: unit.effect_ids(), ..Default::default() })?;
+        let movement = battle.movement_points(id, &MoveModifiers {
+            army_bonus: battle.aura(id).movement,
+            effects: unit.effect_ids(),
+            ..Default::default()
+        })?;
         let size = battle.unit(id).and_then(|u| u.position).ok_or("the unit is not on the field")?.size;
         let mut bits = HashMap::new();
         for x in 0..battle.field().row_count() as i32 {
@@ -116,7 +120,12 @@ impl PreparedMover {
             teleports: has(battle, id, abilities::TELEPORT),
             long_weapon: has(battle, id, abilities::LONG_WEAPON),
             terrain: Box::new(move |at| bits.get(&at).copied().unwrap_or(0)),
-            costs: as_entry_costs(&terrain_costs(&TerrainCostInput { movement, ..Default::default() })),
+            costs: as_entry_costs(&terrain_costs(&TerrainCostInput {
+                terrain_walk: unit.has_effect(effect::TERRAIN_WALK),
+                pathfinding: unit.pathfinding(),
+                movement,
+                at_home: std::array::from_fn(|i| unit.is_native(i as u8 + 1)),
+            })),
         })
     }
 
@@ -196,11 +205,11 @@ fn start_round(battle: &mut BattleState) -> Result<(), String> {
             let sources = MoraleSources {
                 member_bonus: 0,
                 member_morale_effect: false,
-                influence: 0,
+                influence: battle.aura(u.id).morale,
                 has_ability: &ability,
                 has_effect: &|id| u.has_effect(id),
             };
-            Ok((u.id, InitiativeStats { speed: u.effective_speed(), morale: battle.morale(u.id, &sources)? }))
+            Ok((u.id, InitiativeStats { speed: battle.speed(u.id), morale: battle.morale(u.id, &sources)? }))
         })
         .collect::<Result<Vec<_>, String>>()?;
     battle.begin_initiative_round(&stats)
@@ -278,7 +287,7 @@ fn perform_unchecked(battle: &mut BattleState, options: &Options, action: Action
             let effects = |id| effects_of(battle, id);
             let shot_rules = ShotRules { abilities: &abilities, effects: &effects };
             let threats = battle.threats_against(target, &abilities, &effects)?.len();
-            let luck = |id| battle.unit(id).map_or(0, |u| u.luck_of_effects());
+            let luck = |id| battle.luck(id);
             let context = RangedContext {
                 attacker: StackRules::of_unit(battle, unit),
                 target: StackRules::of_unit(battle, target),

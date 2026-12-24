@@ -51,13 +51,17 @@ pub fn terrain_cost(terrain: u8) -> i32 {
 /// preserve grass, stronghold rough.
 const NATIVE_TERRAIN: [u8; 6] = [1, 5, 4, 3, 1, 2];
 
+/// Is this terrain native to creatures of this town type (`23d9a0`)? Terrains from 9 up
+/// (rivers, magic terrains) are nobody's.
+pub fn is_native_terrain(alignment: usize, terrain: u8) -> bool {
+    terrain < 9 && NATIVE_TERRAIN.get(alignment) == Some(&terrain)
+}
+
 /// Cost of a step for one creature (method of `t_creature`, rva `23d520`): on its
 /// native terrain 50 less, but never below 100.
 pub fn creature_move_cost(creature: &CreatureStats, terrain: u8) -> i32 {
     let cost = terrain_cost(terrain);
-    // terrains from 9 up (rivers, magic terrains) are nobody's native terrain
-    let native = terrain < 9 && NATIVE_TERRAIN.get(creature.alignment) == Some(&terrain);
-    if native && cost > 100 {
+    if is_native_terrain(creature.alignment, terrain) && cost > 100 {
         (cost - 50).max(100)
     } else {
         cost

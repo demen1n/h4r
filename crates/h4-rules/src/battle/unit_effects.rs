@@ -108,16 +108,6 @@ impl BattleUnit {
         self.alive() && !CANNOT_ACT.iter().any(|&id| self.has_effect(id))
     }
 
-    /// Speed with the effects.
-    pub fn effective_speed(&self) -> i32 {
-        speed_with_effects(self.speed(), &self.effect_ids())
-    }
-
-    /// Luck from effects alone; that of skills and artifacts is #66.
-    pub fn luck_of_effects(&self) -> i32 {
-        luck_with_effects(0, &self.effect_ids())
-    }
-
     /// Resistance to an effect of this school, percent. `None` asks for the resistance to
     /// magic in general, without the wards against a school.
     pub fn resistance(&self, school: Option<u8>) -> i32 {
@@ -194,11 +184,32 @@ pub fn resistance(own: i32, school: Option<u8>, abilities: &[u8], effects: &[u8]
     100 - passes.max(0)
 }
 
-/// What effects do to a unit's attack (`1edd20`), in the exe's order. `ranged`: for a shot.
-pub fn attack_with_effects(attack: f32, ranged: bool, effects: &[u8]) -> f32 {
-    let first = if ranged { effect::PRECISION } else { effect::BLOODLUST };
+/// What changes a unit's attack and defense besides effects.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Surroundings {
+    /// Percents from the heroes of its side ([`super::influence::Aura`]).
+    pub attack: i32,
+    pub defense: i32,
+    pub footing: super::influence::Footing,
+    /// It has the ability `sea_bonus` and the battle is at sea.
+    pub at_sea: bool,
+}
+
+/// A unit's attack in battle (`1edd20`): `attack` is its own. The factors go in the exe's
+/// order and each result is rounded to `f32`, as it stores them. `ranged`: for a shot.
+pub fn attack_with_effects(attack: f32, ranged: bool, around: &Surroundings, effects: &[u8]) -> f32 {
+    let aura = (f64::from(around.attack) * PERCENT + 1.0) as f32;
+    let mut attack = attack * aura;
+    if effects.contains(if ranged { &effect::PRECISION } else { &effect::BLOODLUST }) {
+        attack *= 1.25;
+    }
+    if around.footing.mired && !ranged {
+        attack *= 0.75;
+    }
+    if around.at_sea {
+        attack *= 1.5;
+    }
     let factors = [
-        (first, 1.25),
         (effect::PRAYER, 1.25),
         (effect::BINDING, 0.5),
         (effect::AGING, 0.75),
@@ -209,15 +220,37 @@ pub fn attack_with_effects(attack: f32, ranged: bool, effects: &[u8]) -> f32 {
     multiply(attack, &factors, effects)
 }
 
-/// What the defensive stance and effects do to a unit's defense (`1f1a80`).
-pub fn defense_with_effects(defense: f32, ranged: bool, defending: bool, effects: &[u8]) -> f32 {
+/// One percent as the exe multiplies by it: the `f32` 0.01, in the FPU's wider numbers.
+const PERCENT: f64 = 0.01f32 as f64;
+
+/// `value` and `percent` more.
+fn raise(value: f32, percent: i32) -> f32 {
+    (f64::from(100 + percent) * f64::from(value) * PERCENT) as f32
+}
+
+/// A unit's defense in battle (`1f1a80`): `defense` is its own, `defending`: it took the
+/// defensive stance.
+pub fn defense_with_effects(
+    defense: f32,
+    ranged: bool,
+    defending: bool,
+    around: &Surroundings,
+    effects: &[u8],
+) -> f32 {
     let blurred = ranged && effects.contains(&effect::BLUR);
     let defense = if blurred { defense * 1.5 } else { defense };
+    let defense = raise(defense, around.defense);
     let defense =
         if defending { defending_defense(defense, effects.contains(&effect::DIVINE_PROTECTION)) } else { defense };
+    let defense = if around.at_sea { defense * 1.5 } else { defense };
+    let mut defense = multiply(defense, &[(effect::HOLY_ARMOR, 1.25), (effect::STONESKIN, 1.25)], effects);
+    if around.footing.cover {
+        defense = raise(defense, 25);
+    }
+    if around.footing.mired {
+        defense *= 0.8;
+    }
     let factors = [
-        (effect::HOLY_ARMOR, 1.25),
-        (effect::STONESKIN, 1.25),
         (effect::ACID, 0.8),
         (effect::AGING, 0.8),
         (effect::EVIL_HOUR, 0.8),
@@ -443,7 +476,7 @@ impl BattleState {
     }
 
     fn speed_now(&self, unit: UnitId) -> i32 {
-        self.unit(unit).map_or(0, |u| u.effective_speed())
+        self.speed(unit)
     }
 
     /// The order of turns looks at the speed as it is now, also in the middle of a round.

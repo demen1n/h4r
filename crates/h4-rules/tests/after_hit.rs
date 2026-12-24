@@ -132,10 +132,10 @@ fn a_stunned_unit_loses_one_turn() {
 fn effects_against_each_other_cancel_and_change_the_numbers() {
     let (mut state, a, _) = battle(("peasant", 5), ("peasant", 5), 1);
     state.add_effect(a, effect::HASTE, 0).unwrap();
-    assert_eq!(state.unit(a).unwrap().effective_speed(), 9);
+    assert_eq!(state.speed(a), 9);
     state.add_effect(a, effect::SLOW, 0).unwrap();
     assert!(!has(&state, a, effect::HASTE));
-    assert_eq!(state.unit(a).unwrap().effective_speed(), 3);
+    assert_eq!(state.speed(a), 3);
 }
 
 #[test]
