@@ -7,14 +7,18 @@
 //!
 //! Not modelled yet: boats and the sea (everything is on land), hero skills and
 //! artifacts (every hero has no Pathfinding and no Seamanship), temporary bonuses
-//! (stables, wells), monster zones of control and objects triggered on the way.
+//! (stables, wells) and monster zones of control.
+//!
+//! Objects are entered through their doors (marked edges of the model, `decomp/adv_object.md`):
+//! an army that steps across one stays outside, and the walk ends with
+//! [`MoveEvent::Entered`], or with an attack on whoever guards the object.
 
 use std::cmp::Reverse;
-use std::collections::BinaryHeap;
+use std::collections::{BinaryHeap, HashSet};
 
 use h4_state::army::{Army, ArmyId, MapArmy, Slot, SLOTS};
-use h4_state::map::{terrain, Tile};
-use h4_state::{GameState, Pos};
+use h4_state::map::{terrain, Door, MapObject, ObjectId, Tile};
+use h4_state::{Color, GameState, Pos};
 
 use crate::creatures::CreatureStats;
 
@@ -166,7 +170,7 @@ fn modifier(_army: &Army, slot: &Slot, creatures: &[CreatureStats]) -> f64 {
 }
 
 /// The members that count: stacks with creatures and living heroes.
-fn living(army: &Army) -> impl Iterator<Item = (usize, &Slot)> {
+pub(crate) fn living(army: &Army) -> impl Iterator<Item = (usize, &Slot)> {
     army.slots.iter().enumerate().filter_map(|(i, s)| match s {
         Some(Slot::Creatures(c)) if c.count > 0 => Some((i, s.as_ref().expect("matched Some"))),
         Some(Slot::Hero(h)) if !h.dead => Some((i, s.as_ref().expect("matched Some"))),
@@ -237,10 +241,27 @@ pub enum Obstacle {
     None,
     /// Off the map, an object, water.
     Impassable,
-    /// An army of the same owner (meeting it would merge or trade, not done yet).
+    /// An army of the same team (meeting it would merge or trade, not done yet).
     Friend(ArmyId),
     /// An army of someone else, or neutral monsters: stepping there means a fight.
     Enemy(ArmyId),
+}
+
+/// Whether two players' armies would fight: neutral ones with everybody, and teams apart.
+pub fn hostile(state: &GameState, a: Option<Color>, b: Option<Color>) -> bool {
+    let team = |c: Option<Color>| c.and_then(|c| state.player(c)).map(|p| p.team);
+    a != b && (team(a).is_none() || team(a) != team(b))
+}
+
+/// Who has to be beaten to enter an object, for armies of `owner`.
+pub fn hostile_garrison(state: &GameState, object: ObjectId, owner: Option<Color>) -> Option<ArmyId> {
+    let guard = state.garrison(object)?;
+    (living(&guard.army).next().is_some() && hostile(state, owner, guard.owner)).then_some(guard.id)
+}
+
+/// The object that covers a tile and can be entered.
+pub fn enterable_at(state: &GameState, at: Pos) -> Option<&MapObject> {
+    state.objects.iter().find(|o| !o.doors.is_empty() && (o.blocks.contains(&at) || o.doors.iter().any(|d| d.inside == at)))
 }
 
 pub fn obstacle(state: &GameState, army: &MapArmy, at: Pos) -> Obstacle {
@@ -250,14 +271,15 @@ pub fn obstacle(state: &GameState, army: &MapArmy, at: Pos) -> Obstacle {
     }
     match state.army_at(at) {
         Some(other) if other.id == army.id => Obstacle::None,
-        Some(other) if other.owner == army.owner => Obstacle::Friend(other.id),
+        Some(other) if !hostile(state, army.owner, other.owner) => Obstacle::Friend(other.id),
         Some(other) => Obstacle::Enemy(other.id),
         None => Obstacle::None,
     }
 }
 
 /// The cheapest way for army `id` to `to`, as the tiles to step on (without the start).
-/// Ends on an enemy army if `to` holds one (that last step is the attack). `None` if
+/// Ends on an enemy army if `to` holds one (that last step is the attack). If `to` is a
+/// tile of an object that can be entered, the path ends inside its nearest door. `None` if
 /// there is no way. Movement left doesn't matter: the path may take several days.
 ///
 /// A plain shortest-path search (Dijkstra) on the step costs. The game's search also
@@ -272,6 +294,11 @@ pub fn find_path(state: &GameState, id: ArmyId, to: Pos, creatures: &[CreatureSt
     if from == to {
         return Some(Vec::new());
     }
+    // Doors in the way are walked around: only the target is entered.
+    // An army standing on the object (some maps have them) is met first.
+    let target = enterable_at(state, to).filter(|_| state.army_at(to).is_none()).map_or(&[][..], |o| &o.doors);
+    let all_doors: HashSet<(Pos, Pos)> =
+        state.objects.iter().flat_map(|o| &o.doors).map(|d| (d.outside, d.inside)).collect();
     let costs = army_costs(&army.army, creatures);
     let size = state.map.size;
     let index = |p: Pos| (p.row * size + p.col) as usize;
@@ -281,15 +308,18 @@ pub fn find_path(state: &GameState, id: ArmyId, to: Pos, creatures: &[CreatureSt
     // the heap gives the smallest total first; the tile position breaks ties so the
     // result doesn't depend on how the heap orders equal entries
     let mut queue = BinaryHeap::new();
+    let mut reached = None;
     best[index(from)] = 0;
     queue.push(Reverse((0_i64, from.row, from.col)));
     while let Some(Reverse((total, row, col))) = queue.pop() {
         let here = Pos { level: from.level, row, col };
-        if here == to {
-            break;
-        }
         if total > best[index(here)] {
             continue; // an outdated entry: a cheaper way here was found meanwhile
+        }
+        let arrived = if target.is_empty() { here == to } else { target.iter().any(|d| d.inside == here) };
+        if arrived {
+            reached = Some(here);
+            break;
         }
         // nobody walks through an army: an enemy tile can only be the last step
         if here != from && state.army_at(here).is_some() {
@@ -298,15 +328,19 @@ pub fn find_path(state: &GameState, id: ArmyId, to: Pos, creatures: &[CreatureSt
         let tile = state.map.tile(here).expect("only tiles on the map are queued");
         for (dir, &(dr, dc)) in DIRECTIONS.iter().enumerate() {
             let next = Pos { level: from.level, row: row + dr, col: col + dc };
-            let entering = match obstacle(state, army, next) {
-                Obstacle::None => true,
-                Obstacle::Enemy(_) => next == to,
-                Obstacle::Impassable | Obstacle::Friend(_) => false,
+            let entering = if all_doors.contains(&(here, next)) && state.army_at(next).is_none() {
+                target.contains(&Door { outside: here, inside: next })
+            } else {
+                match obstacle(state, army, next) {
+                    Obstacle::None => true,
+                    Obstacle::Enemy(_) => next == to,
+                    Obstacle::Impassable | Obstacle::Friend(_) => false,
+                }
             };
             if !entering {
                 continue;
             }
-            let next_tile = state.map.tile(next).expect("obstacle() checked it is on the map");
+            let Some(next_tile) = state.map.tile(next) else { continue };
             let total = total + step_cost(&costs, tile, next_tile, dir % 2 == 1) as i64;
             if total < best[index(next)] {
                 best[index(next)] = total;
@@ -315,9 +349,8 @@ pub fn find_path(state: &GameState, id: ArmyId, to: Pos, creatures: &[CreatureSt
             }
         }
     }
-    came_from[index(to)]?;
-    let mut path = vec![to];
-    let mut at = to;
+    let mut at = reached?;
+    let mut path = vec![at];
     while let Some(prev) = came_from[index(at)] {
         if prev == from {
             break;
@@ -341,6 +374,9 @@ pub enum MoveEvent {
     /// The next tile holds an army that isn't ours: the walk ends and a battle should
     /// follow. The army stays where it is.
     Attack { defender: ArmyId },
+    /// The army came through a door of the object, which nobody hostile guards: it stays
+    /// outside and the visit follows ([`crate::objects::visit`]).
+    Entered { object: ObjectId },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -382,7 +418,11 @@ pub fn move_army(state: &mut GameState, id: ArmyId, path: &[Pos], creatures: &[C
         let army = state.army(id).ok_or(MoveError::NoSuchArmy(id))?;
         let here = army.at;
         let (dr, dc) = (next.row - here.row, next.col - here.col);
-        let what = obstacle(state, army, next);
+        let door = state.door_between(here, next).map(|o| o.id).filter(|_| state.army_at(next).is_none());
+        let what = match door {
+            Some(object) => hostile_garrison(state, object, army.owner).map_or(Obstacle::None, Obstacle::Enemy),
+            None => obstacle(state, army, next),
+        };
         if matches!(what, Obstacle::Impassable | Obstacle::Friend(_)) {
             events.push(MoveEvent::Blocked { at: next });
             break;
@@ -390,7 +430,7 @@ pub fn move_army(state: &mut GameState, id: ArmyId, path: &[Pos], creatures: &[C
         // The original checks the points before the step or the attack: the step (or
         // the attack) happens only if its cost fits into what is left.
         let from_tile = state.map.tile(here).copied().unwrap_or(Tile::EMPTY);
-        let to_tile = state.map.tile(next).copied().expect("obstacle() checked it is on the map");
+        let to_tile = state.map.tile(next).copied().unwrap_or(Tile::EMPTY);
         let cost = step_cost(&costs, &from_tile, &to_tile, dr != 0 && dc != 0);
         if cost > movement_left(army, creatures) {
             events.push(MoveEvent::OutOfMovement { at: next });
@@ -398,6 +438,10 @@ pub fn move_army(state: &mut GameState, id: ArmyId, path: &[Pos], creatures: &[C
         }
         if let Obstacle::Enemy(defender) = what {
             events.push(MoveEvent::Attack { defender });
+            break;
+        }
+        if let Some(object) = door {
+            events.push(MoveEvent::Entered { object });
             break;
         }
         let army = state.army_mut(id).expect("looked up above");

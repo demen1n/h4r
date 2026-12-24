@@ -10,7 +10,7 @@ h4r aims to run the original Heroes IV and its expansions on macOS, Linux, and W
 
 The goal is to preserve the original rules and appearance. Convenience features and intentional changes to the original behavior belong behind separate options.
 
-**This is an early development prototype. It cannot play a complete game yet.**
+**This is an early development prototype.** Two people at one computer can play a simple map from the first day to victory, but without magic, sieges, a computer opponent on the map, and much else.
 
 ![A standalone map from the original game rendered by h4r: roads, terrain transitions, elevation, objects, and a hero](docs/screenshots/adventure-map.jpg)
 
@@ -34,11 +34,14 @@ The screenshots show original game data rendered by h4r. The data is read from a
 | Archives, sprites, animations, terrain | ✅ Read and decoded |
 | Original maps (`.h4c`) | ✅ All 106 in the reference installation are read; scripts are not executed |
 | Adventure map rendering | 🟡 Terrain, roads, elevation, objects, and armies; not yet compared pixel-for-pixel with the original |
-| Movement and turns | 🟡 Movement costs, paths, new days, neutral growth, and overnight healing of heroes; no ships, skills, or weeks/months |
+| Movement and turns | 🟡 Movement costs, paths, new days, neutral growth, and overnight healing of heroes; no ships or skills |
 | Combat | 🟡 Battles of the adventure map are played by hand against a simple AI; there is also a separate sandbox. No spells or sieges |
 | Heroes | 🟡 Fight in battles, gain experience and levels; no skill choice, artifacts, or spells |
-| Towns, adventure objects | 🔴 Not yet: objects are shown but cannot be visited |
-| Original AI, saves, sound, campaigns | 🔴 Not yet |
+| Towns | 🟡 Building, population, hiring, garrisons, capture, income; no taverns, spells, caravans, or sieges |
+| Adventure objects | 🟡 Mines, mills, dwellings, resources, chests, gems, wagons, artifacts (carried, without effect); the rest cannot be visited |
+| Saves | 🟡 One quick save in our own format |
+| Victory and defeat | 🟡 The standard conditions; not those of map scripts |
+| Original AI, sound, campaigns | 🔴 Not yet |
 
 Current focus: the combat interface, creature abilities in battle, and verifying recovered rules against the original executable.
 
@@ -69,7 +72,7 @@ The project still needs experienced eyes. Independent review of the code and res
 - Reads all 106 standalone `.h4c` maps in the development installation, including their objects, events, scripts, terrain, and heights. Reading scripts does not mean executing them.
 - Displays real adventure maps with animated armies, roads, terrain transitions, and elevation.
 - Implements an initial game state, army movement, turn changes, new days, neutral stack growth, and random object placement.
-- Has a complete prototype flow from movement through an attack to updating the map and ending the turn.
+- Plays a standalone map from the first day to victory for two people at one computer: towns, mines, dwellings and finds, daily income, saving and loading. An automatic test plays such a game through.
 - Fights battles on a real battlefield, by hand on the adventure map and in the [battle sandbox](#battle-sandbox): obstacles, deployment, initiative and morale, movement and zones of control, melee with retaliation, shooting, and heroes in the ranks.
 - Ends battles by the original rules: losses, dead and wounded heroes, experience and levels, necromancy, and the resurrection skill.
 - Has a simple computer opponent for battles. It is our own stand-in, not the original's AI.
@@ -78,7 +81,7 @@ The project still needs experienced eyes. Independent review of the code and res
 
 **An attack on the adventure map opens a battle.** You give orders to your units, heroes included, and the computer moves the monsters; it can also finish the battle for you (`A`). Beside the field is the original's panel (wait, defend, shoot or strike, auto-combat; the other buttons are off for now), and its results window closes the battle. Units walk, strike, shoot, flinch and fall with the original animations (a click or `Space` skips them), and missiles fly, but there is no retreat or surrender. The ground is made from the map around the battle as in the original. There are no spells or sieges. Of the creature abilities, spellcasting and some rare ones do nothing yet; area blows and shots, poison, life drain, stoning, freezing and other effects of a hit work.
 
-There is no original AI, full town or adventure-object interaction, playable campaign progression, saving/loading, or sound playback in the prototype yet. Multiplayer and a map editor are outside the initial release scope.
+There is no original AI, no computer opponent on the adventure map (its players skip their turns), no campaigns, map scripts, or sound playback in the prototype yet. Multiplayer and a map editor are outside the initial release scope.
 
 Reconstructed behavior is documented with its evidence and remaining uncertainties. Passing tests and successfully reading files do not by themselves prove exact compatibility with the original game.
 
@@ -136,17 +139,21 @@ $env:H4_MAP = "C:\Games\Heroes IV\maps\Some Map.h4c"
 cargo run --release -p h4-game -- "C:\Games\Heroes IV\data"
 ```
 
-The prototype can add a test army if the current player has none on the displayed level. It is a development scene, not a faithful playable start of the map yet.
+The prototype can add a test army if the current player has none. All colors that people may play are played by people at this computer, in turn.
 
 | Control | Action |
 | --- | --- |
-| Left click | Move the selected army or attack an enemy |
+| Left click | Move the selected army, attack an enemy, or enter a building; on another army of yours, select it or exchange troops if it stands beside |
 | Right drag; arrows / WASD | Pan the map |
 | Mouse wheel; `-` / `=` | Zoom |
 | `Tab` | Select the next army |
 | `U` | Switch surface / underground (after movement finishes) |
 | `Space` | Center on the selected army |
 | `Enter` | End the turn |
+| `T` | The next town: buildings; `B` switches to its troops and hiring |
+| `F5` / `F9` | Save / load the quick save |
+
+In a town, click a building with a green bar to build it, `+1` or `+N` to hire, and a member to move it between the garrison and the army at the door (with `Shift`, half of the stack). `O` lets the garrison march out as an army, `Esc` closes the window.
 
 In a battle:
 
@@ -167,13 +174,15 @@ Optional environment variables:
 | `RUST_LOG` | Log filter; default `info`, e.g. `h4_game=debug,h4_rules=warn` or `off` |
 | `H4_DATA` | Path to the game's `data` directory |
 | `H4_MAP` | Path to a standalone `.h4c` map |
+| `H4_LOAD=1` | Go on with the quick save, or with the file given instead of `1` |
+| `H4_SAVES` | Folder for saved games instead of the usual one of the system |
 | `H4_LEVEL=1` | Open the underground level, if present |
 | `H4_SEED=1` | Set the random seed; the default is `1` |
 | `H4_START=col,row` | Place a test army near the given tile |
 | `H4_FOOTPRINTS=1` | Outline object footprints |
 | `H4_OVERVIEW=1` | Start with an overview of the map |
 | `H4_SCREENSHOT=out.png` | Capture a rendered frame and exit; requires a graphics environment |
-| `H4_ORDERS="10,30;end;tab;level"` | Execute scripted movement and turn commands; useful with screenshots. In a battle: `x,y` (a cell), `w`, `d`, `auto` |
+| `H4_ORDERS="10,30;end;tab;level"` | Execute scripted movement and turn commands; useful with screenshots. Also `town`, `build N`, `hire DWELLING [COUNT]`, `give SLOT`, `take SLOT`, `out`, `page`, `gold`, `learn`, `hero SLOT`, `close`, `save`, `load`. In a battle: `x,y` (a cell), `w`, `d`, `auto` |
 | `H4_AUTO_BATTLE=1` | The computer plays all battles and only the result is shown |
 
 Applications and resource-check examples use `log` + `env_logger`. Diagnostics go to stderr with a level and module target; normal CLI reports remain on stdout. Set `RUST_LOG=debug` for all diagnostics or select modules (Rust targets use underscores, e.g. `h4_rules=warn`). `RUST_LOG=off` silences logs; CLI usage and returned errors are still displayed.

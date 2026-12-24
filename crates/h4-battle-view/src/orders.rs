@@ -275,7 +275,7 @@ mod tests {
             at: Pos { level: 0, row: 0, col: 0 },
             army: Army::of(&[Stack { creature: KEYWORDS.iter().position(|k| *k == keyword).unwrap(), count: 10 }]),
             movement_left: [0.; SLOTS],
-            growth_remainder: [0; SLOTS],
+            growth_remainder: [0; SLOTS], garrison_of: None,
         };
         let files = BattleFiles { scenery: None, spells: None, footprint: &|_| Ok(4) };
         let (a, d) = (army(1, creature), army(2, creature));

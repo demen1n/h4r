@@ -35,11 +35,13 @@ impl Table {
     }
 
     /// Index of the column named `title` (e.g. "Hit Points"). Tables with grouped columns
-    /// (`creatures`: "Dmg" over Low/High) have the names in the second header row; tables
-    /// without groups (`Artifacts`) have them in the first and leave the second empty.
+    /// (`creatures`: "Dmg" over Low/High) have the names in the second header row; the others
+    /// have them in the first, and an empty row (`Artifacts`) or already a section title
+    /// (`buildings`) in the second.
     pub fn column(&self, title: &str) -> Option<usize> {
-        let second_empty = self.rows.get(1).is_none_or(|r| r.iter().all(|c| c.trim().is_empty()));
-        let names = self.rows.get(if second_empty { 0 } else { 1 })?;
+        let filled = |row: &Vec<String>| row.iter().filter(|c| !c.trim().is_empty()).count();
+        let second_has_names = self.rows.get(1).is_some_and(|r| filled(r) > 1);
+        let names = self.rows.get(usize::from(second_has_names))?;
         names.iter().position(|c| c.trim() == title)
     }
 }

@@ -1,12 +1,15 @@
 //! Adventure map prototype: a real map (`H4_MAP`) or a generated one, drawn with the
 //! original terrain and objects, played by the rules of `h4_rules` on a `GameState`: the
-//! player's heroes walk where you click, fight the monsters they walk into, and turns and
-//! days pass.
+//! player's heroes walk where you click, fight the monsters they walk into, take mines and
+//! treasures, build and hire in towns, until one side has won.
 //!
 //! usage: h4-game [data dir]
 //! mouse: left click — walk there / attack; right drag — scroll; wheel — zoom
 //! keys: arrows/WASD — scroll, -/= — zoom, Space — centre on the army, Tab — next army, U — surface/underground,
-//! Enter — end turn
+//! Enter — end turn, T — next town, F5 — save, F9 — load
+//! in a town: click a building to build it, a creature's +1 or +all to hire, a member to move it
+//! between the garrison and the army at the door (with Shift half of it); B — the other page,
+//! O — the garrison marches out, Esc — close
 //! in a battle: left click — move there / attack from the side the mouse points at, with Shift —
 //! strike instead of shooting; W — wait, D — defend, A — let the computer
 //! play (and back), G — grid, L — longer log. `H4_AUTO_BATTLE=1`: the computer plays all battles unseen.
@@ -16,14 +19,17 @@ mod armies;
 mod battle_panel;
 mod battle_results;
 mod battle_screen;
+mod flags;
 mod fonts;
 mod mover;
 mod object_view;
 mod play;
 mod portraits;
 mod relief;
+mod saves;
 mod terrain_view;
 mod texts;
+mod windows;
 mod world;
 
 use std::collections::HashMap;
@@ -32,14 +38,16 @@ use std::rc::Rc;
 use h4_battle_view::files::BattleData;
 use h4_battle_view::orders::Click;
 use h4_formats::archive::{data_dir, Resources};
-use h4_formats::table::Table;
 use h4_formats::adv_object::ObjectModel;
+use h4_formats::map::MapFile;
+use h4_formats::table::Table;
 use h4_rules::artifacts::{self, ArtifactInfo};
-use h4_rules::creatures::{self, CreatureStats};
-use h4_rules::new_game::{self, Footprint};
+use h4_rules::new_game::{self, Footprint, GameSetup};
 use h4_rules::placement::{place_random_objects, Setup};
 use h4_rules::random::GlobalRandom;
+use h4_rules::tables::Tables;
 use h4_state::army::{Army, Hero, Slot, Stack};
+use h4_state::map::{Content, ObjectId};
 use h4_state::{GameState, Player};
 use h4_ui::{Align, Ink, Input, Screen, Ui};
 use macroquad::prelude::*;
@@ -47,12 +55,14 @@ use macroquad::prelude::*;
 use actor_view::Actors;
 use armies::ArmyLooks;
 use battle_screen::BattleOrder;
+use flags::Flags;
 use fonts::{Fonts, BAND, MARGIN};
 use mover::Mover;
 use object_view::{ObjectKind, Placed, Strip};
 use play::{view_pos, BattleSettings, Hover, Play};
 use relief::Relief;
 use terrain_view::{Iso, TerrainView};
+use windows::{Scene, WindowArt, WindowOrder};
 use world::{Pos, Terrain, World};
 
 /// Until there is a menu to choose it: "intermediate" (see `GameState::difficulty`).
@@ -60,7 +70,7 @@ const DIFFICULTY: usize = 1;
 
 /// Heights of the bands with text over the map, in interface units. The lower one has room
 /// for two lines, for narrow windows.
-const TOP: f32 = 72.;
+const TOP: f32 = 108.;
 const BOTTOM: f32 = 40.;
 
 /// What part of the map is on screen: `pos` is the map pixel at the window's top-left.
@@ -101,14 +111,43 @@ enum Order {
     EndTurn,
     NextArmy,
     NextLevel,
+    NextTown,
+    Save,
+    Load,
     /// Only during a battle.
     Battle(BattleOrder),
+    /// Only while a window is open.
+    Window(WindowOrder),
 }
 
 impl Order {
-    /// `col,row`, `end`, `tab` or `level`; in a battle `x,y`, `x,y,melee`, `w`, `d`, `melee` or `auto`; anything else is skipped.
+    /// `col,row`, `end`, `tab`, `town`, `save`, `load` or `level`; in a battle `x,y`,
+    /// `x,y,melee`, `w`, `d`, `melee` or `auto`; in a window `build N`, `hire DWELLING [COUNT]`,
+    /// `give SLOT`, `take SLOT`, `out`, `page`, `gold`, `learn`, `hero SLOT` or `close`. Anything else is
+    /// skipped.
     fn parse(s: &str) -> Option<Order> {
+        let words: Vec<&str> = s.split_whitespace().collect();
+        let number = |i: usize| words.get(i)?.parse::<usize>().ok();
+        let window = match words.first().copied()? {
+            "build" => Some(WindowOrder::Build(number(1)?)),
+            "hire" => Some(WindowOrder::Hire { dwelling: number(1)?, count: number(2).and_then(|n| n.try_into().ok()) }),
+            "give" => Some(WindowOrder::Give { slot: number(1)?, half: false }),
+            "take" => Some(WindowOrder::Take { slot: number(1)?, half: false }),
+            "out" => Some(WindowOrder::MarchOut),
+            "page" => Some(WindowOrder::OtherPage),
+            "gold" => Some(WindowOrder::TakeGold),
+            "hero" => Some(WindowOrder::Choose(number(1)?)),
+            "learn" => Some(WindowOrder::Learn),
+            "close" => Some(WindowOrder::Close),
+            _ => None,
+        };
+        if let Some(order) = window {
+            return Some(Order::Window(order));
+        }
         match s.trim() {
+            "town" => Some(Order::NextTown),
+            "save" => Some(Order::Save),
+            "load" => Some(Order::Load),
             "end" => Some(Order::EndTurn),
             "tab" => Some(Order::NextArmy),
             "level" => Some(Order::NextLevel),
@@ -142,7 +181,7 @@ fn placed_objects(res: &Resources, state: &GameState, level: u8, relief: &Relief
             let at = view_pos(o.at);
             // the footprint's x runs along rows, y along columns
             let lift = relief.object_height(at, kind.model.width as i32, kind.model.height as i32) as f32;
-            placed.push(Placed { kind: kind.clone(), at, lift });
+            placed.push(Placed { id: Some(o.id), kind: kind.clone(), at, lift });
         }
     }
     placed
@@ -151,26 +190,80 @@ fn placed_objects(res: &Resources, state: &GameState, level: u8, relief: &Relief
 /// Footprints of object models for `new_game::from_map`, read from `adv_object.<model>`.
 /// Models are shared by many objects: each is read once.
 fn footprints(res: &Resources) -> impl FnMut(&str) -> Option<Footprint> + '_ {
-    let mut models: HashMap<String, Option<Rc<Footprint>>> = HashMap::new();
+    let mut models: HashMap<String, Option<Footprint>> = HashMap::new();
     move |model| {
         let entry = models.entry(model.to_string()).or_insert_with(|| {
             let data = res.read(&format!("adv_object.{model}.h4d")).ok()?;
-            let m = ObjectModel::read(&data).ok()?;
-            Some(Rc::new(Footprint { width: m.width as i32, height: m.height as i32, impassable: m.impassable }))
+            ObjectModel::read(&data).ok().map(|m| Footprint::of(&m))
         });
-        entry.as_deref().map(|f| Footprint { width: f.width, height: f.height, impassable: f.impassable.clone() })
+        entry.clone()
     }
 }
 
-/// Creature stats and artifact data in game enum order, for random objects.
-fn game_tables(res: &Resources) -> Result<(Vec<CreatureStats>, Vec<ArtifactInfo>), String> {
+/// The tables for the rules, and artifact data in game enum order for random objects.
+fn game_tables(res: &Resources) -> Result<(Tables, Vec<ArtifactInfo>), String> {
     let table = |name: &str| -> Result<Table, String> {
         let data = res.read(&format!("table.{name}.h4d")).map_err(|e| e.to_string())?;
         Table::read(&data, name).map_err(|e| e.to_string())
     };
-    let creatures = creatures::in_enum_order(&creatures::from_table(&table("creatures")?)?)?;
+    let tables = Tables::read(&table("creatures")?, &table("buildings")?)?;
     let artifacts = artifacts::from_table(&table("Artifacts")?)?;
-    Ok((creatures, artifacts))
+    Ok((tables, artifacts))
+}
+
+/// One level of the map as it is drawn.
+struct MapView {
+    level: u8,
+    iso: Iso,
+    relief: Relief,
+    terrain: TerrainView,
+    objects: Vec<Placed>,
+}
+
+impl MapView {
+    /// A level of a real map (the last one if it has fewer), drawn by the transitions stored
+    /// in it, with the objects of the game.
+    fn of_map(res: &Resources, map: &MapFile, state: &GameState, level: u8) -> Result<MapView, String> {
+        let level = level.min(map.header.levels.saturating_sub(1));
+        let relief = Relief::from_map(map, level as usize);
+        // room above the map for the highest raised ground
+        let iso = Iso::new(state.map.size, state.map.size, relief.max());
+        let terrain = TerrainView::build_map(res, map, level as usize, &iso, &relief).map_err(|e| e.to_string())?;
+        let objects = placed_objects(res, state, level, &relief);
+        Ok(MapView { level, iso, relief, terrain, objects })
+    }
+
+    /// Forget the objects that were taken since.
+    fn drop_taken(&mut self, state: &GameState) {
+        self.objects.retain(|o| o.id.is_none_or(|id| state.object(id).is_some()));
+    }
+
+    /// Where a figure shows (map pixels): its feet on the raised ground.
+    fn feet(&self, f: &Mover) -> Vec2 {
+        let feet = f.feet(&self.iso);
+        feet - vec2(0.0, self.relief.ground_at(&self.iso, feet))
+    }
+}
+
+fn read_map(path: &str) -> Result<MapFile, String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
+    MapFile::read(&bytes, path).map_err(|e| e.to_string())
+}
+
+/// End the program over something it can't do without.
+fn give_up<T>(what: &str) -> impl Fn(String) -> T + '_ {
+    move |e| {
+        log::error!("{what}: {e}");
+        std::process::exit(1)
+    }
+}
+
+/// Whose flag an object shows: `None` if it isn't something to own, `Some(None)` if nobody
+/// owns it yet.
+fn flag_color(state: &GameState, id: ObjectId) -> Option<Option<h4_state::Color>> {
+    let o = state.object(id)?;
+    matches!(o.content, Content::Town(_) | Content::Mine { .. } | Content::Weekly { .. } | Content::Dwelling { .. })
+        .then_some(o.owner)
 }
 
 /// A hero of the current player for trying things out, with some troops: a hero of the
@@ -218,7 +311,7 @@ fn test_game(res: &Resources) -> (GameState, World, Vec<Placed>) {
     }
     let objects = place_objects(res, &mut world);
 
-    let player = Player { color: 0, human: true, resources: [0; 7], alive: true };
+    let player = Player { color: 0, team: 0, human: true, resources: [0; 7], alive: true };
     let mut state = GameState::new(world.ground(), vec![player]);
     state.add_army(Some(0), h4_state::Pos { level: 0, row: hero_at.row, col: hero_at.col }, test_army());
     for (model, col, row, count) in monsters {
@@ -333,79 +426,69 @@ async fn main() {
         }
     };
     // the rules need the creatures' numbers for everything: walking, fighting, growing
-    let (stats, arts) = game_tables(&res).unwrap_or_else(|e| {
-        log::error!("game tables: {e}");
-        std::process::exit(1);
-    });
+    let (tables, arts) = game_tables(&res).unwrap_or_else(give_up("game tables"));
     // The game's global generator. The game seeds it with the clock; a fixed seed (or
     // `H4_SEED`) gives the same game every time.
     let seed = std::env::var("H4_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or(1);
     let mut rng = GlobalRandom::new(seed);
 
-    // H4_MAP=path/to/map.h4c (and H4_LEVEL=1 for underground): play a real map instead of
-    // the generated one.
-    let real_map = std::env::var("H4_MAP").ok().map(|path| {
-        let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
-        h4_formats::map::MapFile::read(&bytes, &path).unwrap_or_else(|e| panic!("{e}"))
+    // H4_LOAD=path (or 1 for the usual place): go on with a saved game. H4_MAP=path/to/map.h4c:
+    // play a real map instead of the generated one. H4_LEVEL=1: show the underground.
+    let saved = std::env::var("H4_LOAD").ok().map(|path| {
+        let path = if path == "1" { saves::quick() } else { path.into() };
+        saves::read(&path).unwrap_or_else(give_up("saved game"))
     });
-    let chosen_level: u8 = std::env::var("H4_LEVEL").ok().and_then(|l| l.parse().ok()).unwrap_or(0);
-    let (mut state, mut level, mut iso, mut relief, terrain, mut objects) = match &real_map {
-        Some(map) => {
-            // what the random objects become, as the game decides at the start
-            let setup = Setup::from_header(&map.header, DIFFICULTY);
-            let placements = place_random_objects(map, &stats, &arts, &setup, &mut rng);
-            let mut state = new_game::from_map(map, &placements, footprints(&res)).unwrap_or_else(|e| {
-                log::error!("{}: {e}", map.header.name);
-                std::process::exit(1);
-            });
-            state.difficulty = DIFFICULTY;
-            let level = chosen_level.min(map.header.levels.saturating_sub(1));
-            let relief = Relief::from_map(map, level as usize);
-            // room above the map for the highest raised ground
-            let iso = Iso::new(state.map.size, state.map.size, relief.max());
-            // a real map is drawn by the transitions stored in it
-            let terrain = TerrainView::build_map(&res, map, level as usize, &iso, &relief);
-            let objects = placed_objects(&res, &state, level, &relief);
-            (state, level, iso, relief, terrain, objects)
+    let fresh = saved.is_none();
+    let map_path = saved.as_ref().map(|s| s.map.clone()).or(std::env::var("H4_MAP").ok());
+    let mut real_map = map_path.map(|path| (read_map(&path).unwrap_or_else(give_up("map")), path));
+    let level: u8 = std::env::var("H4_LEVEL").ok().and_then(|l| l.parse().ok()).unwrap_or(0);
+    let (mut state, mut view) = match &real_map {
+        Some((map, _)) => {
+            let state = match saved {
+                Some(saved) => {
+                    rng = saved.rng();
+                    saved.state
+                }
+                None => {
+                    // what the random objects become, as the game decides at the start
+                    let setup = Setup::from_header(&map.header, DIFFICULTY);
+                    let placements = place_random_objects(map, &tables.creatures, &arts, &setup, &mut rng);
+                    let setup = GameSetup { difficulty: DIFFICULTY, humans: None };
+                    new_game::from_map(map, &placements, &setup, &tables, &mut rng, footprints(&res))
+                        .unwrap_or_else(|e| give_up("map")(e.to_string()))
+                }
+            };
+            let view = MapView::of_map(&res, map, &state, level).unwrap_or_else(give_up("terrain"));
+            (state, view)
         }
         None => {
             let (state, world, objects) = test_game(&res);
-            // the test map is flat
-            let relief = Relief::flat(world.width);
+            // the test map is flat, and works its transitions out
             let iso = Iso::new(world.width, world.height, 0);
-            // the test map works its transitions out
-            let terrain = TerrainView::build(&res, &world, &iso);
-            (state, 0, iso, relief, terrain, objects)
+            let terrain = TerrainView::build(&res, &world, &iso).unwrap_or_else(|e| give_up("terrain")(e.to_string()));
+            (state, MapView { level: 0, relief: Relief::flat(world.width), iso, terrain, objects })
         }
     };
-    let mut terrain = terrain.unwrap_or_else(|e| {
-        log::error!("terrain: {e}");
-        std::process::exit(1);
-    });
 
     // H4_START=col,row puts a test hero of the current player there (the nearest free
-    // tile). Without it, a player with no army on the shown level gets one near the centre.
+    // tile). Without it, a player with no army in the game gets one near the centre.
     let chosen = std::env::var("H4_START").ok().and_then(|s| {
         let (col, row) = s.split_once(',')?;
         Some(Pos { col: col.trim().parse().ok()?, row: row.trim().parse().ok()? })
     });
     let color = state.players.get(state.current_player).map(|p| p.color);
-    let has_army = state.armies.iter().any(|a| a.owner.is_some() && a.owner == color && a.at.level == level);
-    if chosen.is_some() || !has_army {
+    let has_army = state.armies.iter().any(|a| a.owner.is_some() && a.owner == color);
+    if chosen.is_some() || fresh && !has_army {
         let around = chosen.unwrap_or(Pos { col: state.map.size / 2, row: state.map.size / 2 });
-        if let (Some(at), Some(_)) = (free_tile_near(&state, level, around), color) {
+        if let (Some(at), Some(_)) = (free_tile_near(&state, view.level, around), color) {
             state.add_army(color, at, test_army());
         }
     }
 
-    let battle_data = BattleData::load(&res).unwrap_or_else(|e| {
-        log::error!("battle data: {e}");
-        std::process::exit(1);
-    });
-    let fonts = Fonts::load(&res).unwrap_or_else(|e| {
-        log::error!("fonts: {e}");
-        std::process::exit(1);
-    });
+    let battle_data = BattleData::load(&res).unwrap_or_else(give_up("battle data"));
+    let fonts = Fonts::load(&res).unwrap_or_else(give_up("fonts"));
+    let mut window_art = WindowArt::load(&res).unwrap_or_else(give_up("windows"));
+    let flags = Flags::load(&res);
     let mut ui = Ui::new(Screen::current());
     let actors = Actors::new(&res);
     let looks = ArmyLooks::new(&res);
@@ -414,7 +497,7 @@ async fn main() {
     // H4_AUTO_BATTLE=1: no battle screen, only the results
     let auto = std::env::var("H4_AUTO_BATTLE").is_ok_and(|v| v != "0");
     let unattended = screenshot.is_some() || std::env::var("H4_ORDERS").is_ok();
-    let mut play = Play::new(state, stats, rng, battle_data, level, &actors, &looks);
+    let mut play = Play::new(fresh, state, tables, rng, battle_data, view.level, &actors, &looks);
     // H4_RESULTS=1: scripted battles stop at the results window
     let show_results = std::env::var("H4_RESULTS").is_ok_and(|v| v != "0");
     play.battle_settings = BattleSettings { auto, unattended, show_results };
@@ -426,24 +509,20 @@ async fn main() {
     // Start zoom picked by eye against the original running under Wine on a Retina Mac:
     // 1.28 looks closest; zoom 1 is too small, 2 too coarse.
     let mut camera = Camera { pos: Vec2::ZERO, zoom: 1.28 };
-    let map_center = vec2(iso.width as f32, iso.height as f32) / 2.0;
-    // where a figure shows: its feet on the raised ground
-    let shown_at = |f: &Mover, iso: &Iso, relief: &Relief| {
-        let feet = f.feet(iso);
-        feet - vec2(0.0, relief.ground_at(iso, feet))
-    };
-    camera.center_on(play.selected_figure().map_or(map_center, |f| shown_at(f, &iso, &relief)));
+    let map_center = vec2(view.iso.width as f32, view.iso.height as f32) / 2.0;
+    camera.center_on(play.selected_figure().map_or(map_center, |f| view.feet(f)));
+    play.wants_focus = false;
     // H4_OVERVIEW=1: start zoomed out over the whole map (handy with H4_SCREENSHOT)
     if std::env::var("H4_OVERVIEW").is_ok() {
-        camera.zoom = (screen_width() / iso.width as f32).min(screen_height() / iso.height as f32);
+        camera.zoom = (screen_width() / view.iso.width as f32).min(screen_height() / view.iso.height as f32);
         camera.center_on(map_center);
     }
     let mut drag_from: Option<Vec2> = None;
     let mut frames = 0;
     // frames the battle has stood still after the last scripted order
     let mut idle_battle_frames = 0;
-    // H4_ORDERS="col,row;end;tab;level": orders given one by one, each once the last one has been
-    // shown (a click on a tile, end turn, next army, switch level). A battle takes its own
+    // H4_ORDERS="col,row;end;tab;level;town;build 3;close": orders given one by one, each once the
+    // last one has been shown (see `Order::parse`). A battle takes its own
     // orders: "x,y" (a cell), "w", "d", "melee", "auto". With H4_SCREENSHOT the picture is
     // taken after the last one, to check walks and battles without a person.
     let mut orders: Vec<Order> = std::env::var("H4_ORDERS").map_or(Vec::new(), |s| s.split(';').filter_map(Order::parse).collect());
@@ -485,8 +564,11 @@ async fn main() {
         }
 
         // the text lies over the map: a click on it is not a click on the map
-        ui.cover(ui.screen.top_band(TOP));
-        ui.cover(ui.screen.bottom_band(BOTTOM));
+        let window_open = play.window.is_some();
+        if !window_open {
+            ui.cover(ui.screen.top_band(TOP));
+            ui.cover(ui.screen.bottom_band(BOTTOM));
+        }
 
         // scrolling and zoom
         let mut scroll = Vec2::ZERO;
@@ -532,85 +614,127 @@ async fn main() {
         if let Some(order) = &order {
             log::debug!("order {order:?}");
         }
-        if (is_key_pressed(KeyCode::U) || order == Some(Order::NextLevel)) && !play.busy() {
-            if let Some(map) = real_map.as_ref().filter(|map| map.header.levels > 1) {
-                let next = (level + 1) % map.header.levels;
-                let next_relief = Relief::from_map(map, next as usize);
-                let next_iso = Iso::new(play.state.map.size, play.state.map.size, next_relief.max());
-                match TerrainView::build_map(&res, map, next as usize, &next_iso, &next_relief) {
-                    Ok(next_terrain) => {
+        // a window takes the keys; it tells what was clicked in it while it is drawn, below
+        let key = |code: KeyCode| is_key_pressed(code);
+        if window_open {
+            let by_key = [
+                (KeyCode::Escape, WindowOrder::Close),
+                (KeyCode::B, WindowOrder::OtherPage),
+                (KeyCode::O, WindowOrder::MarchOut),
+                (KeyCode::G, WindowOrder::TakeGold),
+                (KeyCode::E, WindowOrder::Learn),
+            ];
+            for (_, order) in by_key.into_iter().filter(|&(code, _)| key(code)) {
+                play.window_order(order);
+            }
+        }
+        if (!window_open && key(KeyCode::U) || order == Some(Order::NextLevel)) && !play.busy() {
+            if let Some((map, _)) = real_map.as_ref().filter(|(map, _)| map.header.levels > 1) {
+                match MapView::of_map(&res, map, &play.state, (view.level + 1) % map.header.levels) {
+                    Ok(next) => {
                         // Keep the same map location despite the new level's height margin.
-                        camera.pos += next_iso.tile_center(Pos { col: 0, row: 0 }) - iso.tile_center(Pos { col: 0, row: 0 });
-                        objects = placed_objects(&res, &play.state, next, &next_relief);
-                        terrain = next_terrain;
-                        relief = next_relief;
-                        iso = next_iso;
-                        level = next;
-                        play.show_level(level, &actors, &looks);
+                        let origin = Pos { col: 0, row: 0 };
+                        camera.pos += next.iso.tile_center(origin) - view.iso.tile_center(origin);
+                        view = next;
+                        play.show_level(view.level, &actors, &looks);
+                        play.wants_focus = false;
                         drag_from = None;
                     }
                     Err(e) => play.message = format!("cannot show level: {e}"),
                 }
             }
         }
-        let hover = relief.pick(&iso, camera.to_map(mouse));
-        if is_mouse_button_pressed(MouseButton::Left) && ui.pointer_is_free() {
-            play.walk_to(hover);
+        if key(KeyCode::F5) || order == Some(Order::Save) {
+            play.message = match &real_map {
+                _ if play.busy() => "not now".into(),
+                None => "the test map can't be saved".into(),
+                Some((_, path)) => match saves::write(&saves::quick(), path, &play.state, &play.rng) {
+                    Ok(()) => format!("saved to {}", saves::quick().display()),
+                    Err(e) => format!("not saved: {e}"),
+                },
+            };
         }
-        if let Some(Order::At(col, row)) = order {
-            play.walk_to(Pos { col, row });
-        }
-        if let Some(Order::Battle(_)) = order {
-            log::warn!("order {order:?} skipped: there is no battle");
-        }
-        if order == Some(Order::EndTurn) {
-            play.end_turn();
-        }
-        if order == Some(Order::NextArmy) {
-            play.select_next();
-        }
-        if order.is_some_and(|o| o != Order::NextLevel) || is_key_pressed(KeyCode::Tab) || is_key_pressed(KeyCode::Enter) {
-            // follow the selected army
-            if let Some(f) = play.selected_figure() {
-                camera.center_on(shown_at(f, &iso, &relief));
+        if (key(KeyCode::F9) || order == Some(Order::Load)) && !play.busy() {
+            // everything is read before anything changes: a bad file leaves the game as it is
+            let loaded = saves::read(&saves::quick()).and_then(|saved| {
+                let map = read_map(&saved.map)?;
+                let view = MapView::of_map(&res, &map, &saved.state, view.level)?;
+                Ok((saved, map, view))
+            });
+            match loaded {
+                Ok((saved, map, loaded_view)) => {
+                    let rng = saved.rng();
+                    real_map = Some((map, saved.map));
+                    view = loaded_view;
+                    play.load(saved.state, rng, view.level, &actors, &looks);
+                }
+                Err(e) => play.message = format!("not loaded: {e}"),
             }
         }
-        if is_key_pressed(KeyCode::Y) {
-            play.accept_auto_battle();
+        let hover = view.relief.pick(&view.iso, camera.to_map(mouse));
+        match order {
+            Some(Order::At(col, row)) => play.walk_to(Pos { col, row }),
+            Some(Order::EndTurn) => play.end_turn(),
+            Some(Order::NextArmy) => play.select_next(),
+            Some(Order::NextTown) => play.open_town(),
+            Some(Order::Window(order)) => play.window_order(order),
+            Some(Order::Battle(_)) => log::warn!("order {order:?} skipped: there is no battle"),
+            Some(Order::NextLevel | Order::Save | Order::Load) | None => {}
         }
-        if is_key_pressed(KeyCode::R) {
-            play.retry_battle_screen(&res);
+        if key(KeyCode::T) {
+            play.open_town();
         }
-        if is_key_pressed(KeyCode::Tab) {
-            play.select_next();
-        }
-        if is_key_pressed(KeyCode::Enter) {
-            play.end_turn();
-        }
-        if is_key_pressed(KeyCode::Space) {
-            if let Some(f) = play.selected_figure() {
-                camera.center_on(shown_at(f, &iso, &relief));
+        if !window_open {
+            if is_mouse_button_pressed(MouseButton::Left) && ui.pointer_is_free() {
+                play.walk_to(hover);
+                play.wants_focus = false;
             }
+            if key(KeyCode::Y) {
+                play.accept_auto_battle();
+            }
+            if key(KeyCode::R) {
+                play.retry_battle_screen(&res);
+            }
+            if key(KeyCode::Tab) {
+                play.select_next();
+            }
+            if key(KeyCode::Enter) {
+                play.end_turn();
+            }
+            if key(KeyCode::Space) {
+                play.wants_focus = true;
+            }
+        }
+        // a script's camera follows the army it orders
+        if order.is_some_and(|o| o != Order::NextLevel) {
+            play.wants_focus = true;
         }
         play.update(&res, &actors, &looks, dt);
         log_new_message(&play, &mut last_message);
+        view.drop_taken(&play.state);
+        if std::mem::take(&mut play.wants_focus) {
+            if let Some(f) = play.selected_figure() {
+                camera.center_on(view.feet(f));
+            }
+        }
 
         // drawing: ground, object shadows, then everything upright from back to front
         clear_background(BLACK);
+        let MapView { iso, relief, objects, terrain, level } = &view;
         terrain.draw(&camera);
-        let visible: Vec<&Placed> = objects.iter().filter(|o| o.on_screen(&camera, &iso)).collect();
+        let visible: Vec<&Placed> = objects.iter().filter(|o| o.on_screen(&camera, iso)).collect();
         for o in &visible {
-            o.draw_shadow(&camera, &iso, time);
+            o.draw_shadow(&camera, iso, time);
         }
 
         // Whatever stands lower on screen is closer to the viewer and is drawn later. Objects
         // take part as 32-pixel strips, each sorted by the front of the footprint under it.
         let mut upright: Vec<(f32, Upright)> = Vec::new();
         for m in play.figures() {
-            upright.push((m.feet(&iso).y, Upright::Mover(m)));
+            upright.push((m.feet(iso).y, Upright::Mover(m)));
         }
         for &o in &visible {
-            for s in o.strips(&iso) {
+            for s in o.strips(iso) {
                 upright.push((s.key, Upright::Strip(o, s)));
             }
         }
@@ -621,29 +745,37 @@ async fn main() {
         });
         for (_, u) in &upright {
             match u {
-                Upright::Mover(m) => draw_mover(&res, &camera, &iso, &relief, m),
-                Upright::Strip(o, s) => o.draw_strip(&camera, &iso, s, time),
+                Upright::Mover(m) => draw_mover(&res, &camera, iso, relief, m),
+                Upright::Strip(o, s) => o.draw_strip(&camera, iso, s, time),
+            }
+        }
+        // the flags wave over everything; the game may hide some behind what stands in front
+        for o in &visible {
+            let color = o.id.and_then(|id| flag_color(&play.state, id));
+            if let (Some(color), Some(at)) = (color, o.flag(iso)) {
+                flags.draw(&camera, color, at, time);
             }
         }
         if show_footprints {
-            for o in &objects {
+            for o in objects {
                 for (p, blocked) in o.kind.cells(o.at) {
                     let color = if blocked { Color::new(1.0, 0.2, 0.2, 0.9) } else { Color::new(0.2, 1.0, 0.2, 0.9) };
-                    draw_diamond(&camera, &iso, &relief, p, color);
+                    draw_diamond(&camera, iso, relief, p, color);
                 }
             }
         }
 
         // the selected army, and what a click on the tile under the mouse would do
         if let Some(f) = play.selected_figure() {
-            draw_diamond(&camera, &iso, &relief, f.next_tile(), Color::new(1.0, 0.85, 0.2, 0.8));
+            draw_diamond(&camera, iso, relief, f.next_tile(), Color::new(1.0, 0.85, 0.2, 0.8));
         }
         let color = match play.hover(hover) {
             Hover::Walk => Color::new(1.0, 1.0, 1.0, 0.6),
+            Hover::Enter | Hover::OwnArmy => Color::new(0.4, 1.0, 0.5, 0.9),
             Hover::Attack => Color::new(1.0, 0.6, 0.1, 0.9),
             Hover::Blocked => Color::new(1.0, 0.3, 0.3, 0.6),
         };
-        draw_diamond(&camera, &iso, &relief, hover, color);
+        draw_diamond(&camera, iso, relief, hover, color);
 
         // a dark band under the text, so it reads over trees and snow
         let screen = &ui.screen;
@@ -651,7 +783,7 @@ async fn main() {
         screen.fill(top, BAND);
         screen.fill(bottom, BAND);
         fonts.title.draw(screen, &play.status(), vec2(MARGIN, 5.), Ink::light(WHITE));
-        let under = play.army_at(hover).unwrap_or_default();
+        let under = play.what_is_at(hover).unwrap_or_default();
         let place = format!(
             "level {level} (U: switch)   tile {},{}   zoom x{:.2}   {} fps   {under}",
             hover.col,
@@ -660,11 +792,28 @@ async fn main() {
             get_fps()
         );
         fonts.text.draw(screen, &place, vec2(MARGIN, 30.), Ink::light(LIGHTGRAY));
-        fonts.text.draw(screen, &play.message, vec2(MARGIN, 50.), Ink::light(YELLOW));
-        let keys = "click: walk / attack   tab: next army   U: level   enter: end turn   space: centre   \
-                    right drag / arrows: scroll   wheel / - =: zoom";
+        let standing = windows::standing_line(&play.state);
+        let message = if standing.is_empty() || play.message.contains(&standing) {
+            play.message.clone()
+        } else {
+            format!("{}   [{standing}]", play.message)
+        };
+        fonts.text.draw(screen, &message, vec2(MARGIN, 50.), Ink::light(YELLOW));
+        let scene = Scene { res: &res, fonts: &fonts, state: &play.state, tables: &play.tables };
+        if let Some(player) = play.state.players.get(play.state.current_player) {
+            window_art.draw_cost(&scene, screen, &player.resources, vec2(MARGIN, 72.));
+        }
+        let keys = "click: walk / attack / enter   tab: next army   T: town   enter: end turn   F5: save   F9: load   \
+                    U: level   space: centre   right drag / arrows: scroll   wheel / - =: zoom";
         let area = Rect::new(MARGIN, bottom.y + 4., bottom.w - 2. * MARGIN, bottom.h - 4.);
         fonts.text.draw_in(screen, keys, area, Align::Left, Ink::light(LIGHTGRAY));
+
+        if let Some(window) = play.window {
+            let clicked = window_art.show(window, &scene, &mut ui);
+            if let Some(order) = clicked {
+                play.window_order(order);
+            }
+        }
 
         frames += 1;
         if let Some(path) = &screenshot {
