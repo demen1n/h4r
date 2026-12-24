@@ -97,8 +97,8 @@ fn melee_attack_rules_match_the_original() {
                     attacker_abilities: &attacker,
                     defender_abilities: &defender,
                     defender_can_act: f[4] == "ok",
-                    attacker_slot_38: f[5] == "1",
-                    defender_slot_38: f[6] == "1",
+                    attacker_blocks: f[5] == "1",
+                    defender_blocks: f[6] == "1",
                     moved: int(f[7]),
                     attacks,
                 });

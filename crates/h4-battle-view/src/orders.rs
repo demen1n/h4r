@@ -175,7 +175,12 @@ fn strike(s: &StrikeReport, verb: &str) -> String {
         n => format!(", and {n} more: {} killed", s.others.iter().map(|o| o.losses.killed).sum::<i32>()),
     };
     let after: String = s.after.iter().map(|a| format!(", {}", after_hit(s, a))).collect();
-    format!("{who}{verb}{answer}: {} damage, {} killed{others}{after}", s.damage, s.losses.killed)
+    let done = if s.blocked {
+        "blocked".to_string()
+    } else {
+        format!("{} damage, {} killed", s.damage, s.losses.killed)
+    };
+    format!("{who}{verb}{answer}: {done}{others}{after}")
 }
 
 fn spell_name(id: u8) -> &'static str {

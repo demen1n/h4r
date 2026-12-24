@@ -9,6 +9,7 @@ pub mod action;
 pub mod after_hit;
 pub mod area_strike;
 pub mod attack_angles;
+pub mod block;
 pub mod deployment;
 pub mod facing;
 pub mod fire_field;

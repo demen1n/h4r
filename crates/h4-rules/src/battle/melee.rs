@@ -141,10 +141,10 @@ pub struct MeleeSituation<'a> {
     /// The target is alive and has none of the effects 0x0b, 0xba, 0x9a
     /// (rva `155ea0`).
     pub defender_can_act: bool,
-    /// Virtual slot `+0x38` of the attacker's and the target's attackable object.
-    /// Its meaning is not known; when either is true the attacker strikes first.
-    pub attacker_slot_38: bool,
-    pub defender_slot_38: bool,
+    /// The attacker's and the target's block die came up (slot `+0x38` of the attackable
+    /// object, [`crate::battle::block`]); when either did, the attacker strikes first.
+    pub attacker_blocks: bool,
+    pub defender_blocks: bool,
     /// `t_battlefield+0x314`: how far the attacker moved this turn (the same
     /// number `charging` uses). Below 4 the defender's first strike is lost.
     pub moved: i32,
@@ -222,7 +222,7 @@ pub fn plan_melee_attack(s: &MeleeSituation) -> MeleePlan {
         && !defender_has(abilities::FIRST_STRIKE_IMMUNITY);
     let mut defender_first = defender_has(abilities::FIRST_STRIKE)
         && !attacker_has(abilities::FIRST_STRIKE_IMMUNITY);
-    if !s.defender_can_act || s.attacker_slot_38 || s.defender_slot_38 {
+    if !s.defender_can_act || s.attacker_blocks || s.defender_blocks {
         // The target can't answer at once: the attacker strikes, and the target
         // gets its chance afterwards (BeginRetaliation checks it again).
         attacker_first = true;

@@ -77,6 +77,12 @@ clamp: сначала ratio < 0.05 (и NaN) → 0.05, потом ratio > 20 → 
 ## finalize_damage — FUN_005ee540 (rva 1ee540)
 
 cdecl: (attacker, number, target, already_dealt, dmg).
+
+**Только прогноз.** Её вызывают `1ee4d0`, `1ee6a0` и `1eebf0` — ожидаемый урон, который
+сравнивает ИИ. Настоящий удар `175ea0` берёт урон прямо из `1ee240`: взгляд медузы работает
+после удара (`after_hit.md`), блок — бросок на весь удар (`melee_attack.md`), а лишнее сверх
+остатка HP отбрасывает приём урона. До 24.12.2026 мы применяли эту функцию и в бою.
+
 - Атакующий со способностью 0x42 (`stone_gaze`, взгляд медузы) против `t_combat_creature`
   (не 0x4d undead, не 0x2a mechanical, не 0x11 elemental): `x = (effectiveness_98 * target.vf90()) / 100` (если FUN_5b6140), и если
   `x * number >= 500` — `dmg += trunc(((x * number) * 0.001) * target.creature_hp)`.
