@@ -14,7 +14,6 @@ use super::area_shot::cell_center;
 use super::fire_field::ShotRules;
 use super::initiative::InitiativeStats;
 use super::melee_command::{area_attack, effects_of, ranged_attack, MeleeContext, RangedContext, RangedReport, StackRules};
-use super::morale::StrengthEffects;
 use super::move_command::{
     approach_and_attack, attack_positions_on, move_unit, search_for, AttackOrder, MoveReport, MoveRules,
 };
@@ -204,7 +203,7 @@ pub fn next_turn(battle: &mut BattleState) -> Result<Option<UnitId>, String> {
 fn start_round(battle: &mut BattleState) -> Result<(), String> {
     // Morale as the game does it: the army's alignments (undead and mechanical creatures
     // by their abilities) and, from the second round, the loss penalty.
-    battle.update_loss_penalties(|_| StrengthEffects::default());
+    battle.update_loss_penalties();
     let ability = |id: UnitId, a: u8| has(battle, id, a);
     let stats = battle
         .units()

@@ -338,3 +338,79 @@ fn a_mermaid_hypnotizes_three_times_out_of_ten() {
     }
     assert!((40..80).contains(&hypnotized), "{hypnotized} of 200");
 }
+
+fn reloaded(state: &BattleState) {
+    assert_eq!(&BattleState::from_json(&state.to_json().unwrap()).unwrap(), state);
+}
+
+#[test]
+fn shields_take_damage_before_the_unit_does() {
+    let (mut state, _, t) = battle(("peasant", 20), ("peasant", 5), 1);
+    state.add_effect(t, effect::CELESTIAL_ARMOR, 15).unwrap();
+    state.add_effect(t, effect::LIFE_DRAIN, 10).unwrap();
+    assert_eq!(state.unit(t).unwrap().total_hits(), Some(75));
+    state.add_damage(t, 12, false).unwrap();
+    assert_eq!(state.apply_damage(t).unwrap().damage, 0);
+    assert_eq!(state.unit(t).unwrap().effect(effect::CELESTIAL_ARMOR).unwrap().strength, 3);
+    // 3 for the armor, 10 for the other one, 12 for the unit.
+    state.add_damage(t, 25, false).unwrap();
+    let losses = state.apply_damage(t).unwrap();
+    assert_eq!((losses.damage, losses.killed, losses.count), (12, 1, 4));
+    assert!(!has(&state, t, effect::CELESTIAL_ARMOR) && !has(&state, t, effect::LIFE_DRAIN));
+    reloaded(&state);
+}
+
+#[test]
+fn wounds_shrink_with_the_hit_points_when_an_effect_ends() {
+    let (mut state, _, t) = battle(("peasant", 20), ("peasant", 5), 1);
+    state.add_effect(t, effect::DRAGON_STRENGTH, 0).unwrap();
+    assert_eq!(state.unit(t).unwrap().hit_points(), 20);
+    state.add_damage(t, 15, false).unwrap();
+    assert_eq!(state.apply_damage(t).unwrap().killed, 0);
+    assert_eq!(state.unit(t).unwrap().wounds_without_effects(), 7);
+    reloaded(&state);
+    state.remove_effect(t, effect::DRAGON_STRENGTH).unwrap();
+    // 15 of 20 become 7 of 10: nobody dies of it.
+    let unit = state.unit(t).unwrap();
+    assert_eq!((unit.hit_points(), unit.body.wounds, unit.body.count), (10, 7, 5));
+    reloaded(&state);
+}
+
+#[test]
+fn raised_creatures_fall_when_their_spell_is_dispelled() {
+    for dispels in [effect::DISPEL, effect::ANTI_MAGIC] {
+        let (mut state, _, t) = battle(("peasant", 20), ("peasant", 5), 1);
+        state.add_effect(t, effect::RAISE_SKELETONS, 0).unwrap();
+        state.add_effect(t, dispels, 0).unwrap();
+        assert!(!state.unit(t).unwrap().alive());
+        reloaded(&state);
+    }
+}
+
+/// Damage of the lightning of 10 thunderbirds: to the victim and back to the birds.
+fn lightning(victim_effect: Option<u8>) -> (i32, i32) {
+    let (mut state, a, t) = battle(("thunderbird", 10), ("peasant", 200), 1);
+    let record = SpellRecord { flags: flag::ENEMIES | flag::DAMAGE, school: Some(2), base: 0 };
+    state.set_spells(SpellTable::from_records(&[(effect::LIGHTNING, record)]));
+    if let Some(id) = victim_effect {
+        state.add_effect(t, id, 0).unwrap();
+    }
+    // Two hundred would kill the birds before the lightning is back.
+    state.add_effect(t, effect::STUN, 0).unwrap();
+    let report = strike(&mut state, a, t);
+    let to = |whom| {
+        report.strikes.iter().flat_map(|s| &s.after).find_map(|after| match after {
+            AfterHit::Damage { unit, effect: effect::LIGHTNING, losses } if *unit == whom => Some(losses.damage),
+            _ => None,
+        })
+    };
+    (to(t).unwrap_or(0), to(a).unwrap_or(0))
+}
+
+#[test]
+fn lightning_is_resisted_and_comes_back_from_a_mirror() {
+    assert_eq!(lightning(None), (300, 0));
+    assert_eq!(lightning(Some(effect::MAGIC_RESISTANCE)), (150, 0));
+    // The birds have a hundred hit points in all.
+    assert_eq!(lightning(Some(effect::MAGIC_MIRROR)), (300, 100));
+}

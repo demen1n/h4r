@@ -10,6 +10,7 @@ use crate::damage::ability;
 pub mod effect {
     pub const ACID: u8 = 0x00;
     pub const AGING: u8 = 0x01;
+    pub const ANIMATE_DEAD: u8 = 0x02;
     pub const ANTI_MAGIC: u8 = 0x03;
     pub const BERSERK: u8 = 0x06;
     pub const BIND_FLYER: u8 = 0x07;
@@ -18,10 +19,13 @@ pub mod effect {
     pub const BLIND: u8 = 0x0b;
     pub const BLOODLUST: u8 = 0x0d;
     pub const CANCELLATION: u8 = 0x0f;
+    pub const CELESTIAL_ARMOR: u8 = 0x10;
+    pub const CLONE: u8 = 0x12;
     pub const COLD_RESISTANCE: u8 = 0x14;
     pub const CONFUSION: u8 = 0x15;
     pub const COWARDICE: u8 = 0x16;
     pub const CURSE: u8 = 0x17;
+    pub const DEATH_CALL: u8 = 0x18;
     pub const DESPAIR: u8 = 0x19;
     pub const DISPEL: u8 = 0x1b;
     pub const DIVINE_PROTECTION: u8 = 0x1f;
@@ -37,9 +41,12 @@ pub mod effect {
     pub const CHOKING_GAS: u8 = 0x32;
     pub const GIANT_STRENGTH: u8 = 0x33;
     pub const HASTE: u8 = 0x37;
+    pub const HEALTH_BOOST: u8 = 0x39;
     pub const HOLY_ARMOR: u8 = 0x3a;
     pub const HOLY_RETRIBUTION: u8 = 0x3b;
     pub const HYPNOTIZE: u8 = 0x3e;
+    pub const ILLUSIONARY_ALLY: u8 = 0x40;
+    pub const LIFE_DRAIN: u8 = 0x44;
     pub const LIGHTNING: u8 = 0x45;
     pub const LUCK: u8 = 0x46;
     pub const MAGIC_MIRROR: u8 = 0x4a;
@@ -56,6 +63,9 @@ pub mod effect {
     pub const PROTECTION_FROM_NATURE: u8 = 0x78;
     pub const PROTECTION_FROM_ORDER: u8 = 0x79;
     pub const QUICKNESS: u8 = 0x7a;
+    pub const RAISE_GHOST: u8 = 0x7c;
+    pub const RAISE_SKELETONS: u8 = 0x7d;
+    pub const RAISE_VAMPIRES: u8 = 0x7e;
     pub const RAY_OF_SUFFERING: u8 = 0x80;
     pub const SANCTUARY: u8 = 0x89;
     pub const SHORT_HYPNOTISM: u8 = 0x8a;

@@ -169,12 +169,8 @@ pub struct StrengthEffects {
     pub life_drain: Option<i32>,
 }
 
-/// A stack's strength for the morale of its side (`1f5350` with the arguments the
-/// morale code passes: no resurrection part, no effect left out): hit points of one,
-/// a quarter more (rounded half up: `(hp + 2) >> 2`) for each of giant strength, health
-/// boost and prayer in that order, doubled by dragon strength; times the number, minus
-/// the top creature's wounds; plus the celestial armor and life drain pools.
-pub fn strength(count: i32, hit_points: i32, wounds: i32, e: &StrengthEffects) -> i32 {
+/// Hit points of one creature under effects (`1efa50`, and the same inside `1f5350`).
+pub fn hit_points_with_effects(hit_points: i32, e: &StrengthEffects) -> i32 {
     let mut hp = hit_points;
     for on in [e.giant_strength, e.health_boost, e.prayer] {
         if on {
@@ -184,6 +180,16 @@ pub fn strength(count: i32, hit_points: i32, wounds: i32, e: &StrengthEffects) -
     if e.dragon_strength {
         hp = hp.wrapping_add(hp);
     }
+    hp
+}
+
+/// A stack's strength for the morale of its side (`1f5350` with the arguments the
+/// morale code passes: no resurrection part, no effect left out): hit points of one,
+/// a quarter more (rounded half up: `(hp + 2) >> 2`) for each of giant strength, health
+/// boost and prayer in that order, doubled by dragon strength; times the number, minus
+/// the top creature's wounds; plus the celestial armor and life drain pools.
+pub fn strength(count: i32, hit_points: i32, wounds: i32, e: &StrengthEffects) -> i32 {
+    let hp = hit_points_with_effects(hit_points, e);
     let mut total = count.wrapping_mul(hp).wrapping_sub(wounds);
     if let Some(pool) = e.celestial_armor {
         total = total.wrapping_add(pool);
