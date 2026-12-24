@@ -74,6 +74,12 @@ pub mod effect {
     pub const WEAKNESS: u8 = 0xb9;
     pub const TERRAIN_WALK: u8 = 0xb3;
     pub const FROZEN: u8 = 0xba;
+    // The rest aren't effects: numbers of pictures the game shows on a unit.
+    pub const BERSERK_SIGN: u8 = 0xbc;
+    pub const BLOCK: u8 = 0xbd;
+    pub const DEVOUR: u8 = 0xbe;
+    pub const HYPNOTIZE_SIGN: u8 = 0xc0;
+    pub const VAMPIRISM: u8 = 0xc3;
 }
 
 /// Bits of an effect record's +0x3c word, one for each yes/no column of `table.Spells`

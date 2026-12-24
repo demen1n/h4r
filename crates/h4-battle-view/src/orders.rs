@@ -230,7 +230,9 @@ pub fn turn_news(battle: &BattleState, events: &[CombatEvent]) -> Vec<String> {
                 let end = if *count == 0 { ", nobody is left" } else { "" };
                 Some(format!("{}: poison, {damage} damage, {killed} killed{end}", name(battle, *unit)))
             }
-            CombatEvent::TurnSkipped { unit } => Some(format!("{} can't act", name(battle, *unit))),
+            CombatEvent::TurnSkipped { unit, effect } => {
+                Some(format!("{} can't act: {}", name(battle, *unit), spell_name(*effect)))
+            }
             _ => None,
         })
         .collect()

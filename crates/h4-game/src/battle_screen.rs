@@ -126,8 +126,9 @@ impl BattleScreen {
         let news = turn_news(&battle.battle, &battle.battle.events()[seen..]);
         if !news.is_empty() {
             news.into_iter().for_each(|line| self.say(line));
-            // Poison has no animation here yet: only the numbers change.
-            self.view.skip(&battle.battle);
+            // The turn itself waits until this has been seen.
+            self.view.play_turn_start(&battle.battle.events()[seen..]);
+            return Ok(false);
         }
         let Some(unit) = turn else { return Ok(self.left || self.settings.unattended && !self.settings.show_results) };
         if self.options.is_some() {

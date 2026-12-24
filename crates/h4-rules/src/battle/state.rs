@@ -32,7 +32,7 @@ use crate::random::{CombatDice, CombatRandom};
 use crate::spells::SpellTable;
 
 /// Version of our JSON fixture, not the original game's saved-battle format.
-pub const SNAPSHOT_VERSION: u32 = 10;
+pub const SNAPSHOT_VERSION: u32 = 11;
 
 /// Stable within one battle. Also the occupant ID in the collision grid and the
 /// ID passed to combat dice. IDs are never vector indices or adventure army IDs.
@@ -327,6 +327,8 @@ pub enum CombatEvent {
     },
     /// Stunned, blind or frozen: the turn passes without an action.
     TurnSkipped {
+        /// What keeps it from acting.
+        effect: u8,
         unit: UnitId,
     },
     /// Hit points and creatures that came back.
@@ -1741,7 +1743,7 @@ impl BattleState {
                 | CombatEvent::Turned { unit, .. }
                 | CombatEvent::EffectAdded { unit, .. }
                 | CombatEvent::EffectRemoved { unit, .. }
-                | CombatEvent::TurnSkipped { unit }
+                | CombatEvent::TurnSkipped { unit, .. }
                 | CombatEvent::Healed { unit, .. } => ids.contains(unit),
                 CombatEvent::RoundStarted { order, .. } => order.iter().all(|id| ids.contains(id)),
                 CombatEvent::InitiativeStarted { state } => {

@@ -8,6 +8,7 @@ use std::collections::hash_map::Entry;
 use std::collections::HashMap;
 
 use h4_formats::adv_actor::DIRECTIONS;
+use h4_formats::animation;
 use h4_formats::archive::Resources;
 use h4_formats::combat_actor::CombatActorModel;
 use h4_formats::sprite::{ActorSequence, Rect as Area};
@@ -17,12 +18,14 @@ use h4_rules::battle::scenery::Scenery as PlacedScenery;
 use h4_rules::battle::state::{BattleState, BattleUnit, CombatEvent, UnitId};
 use h4_rules::battle::Side;
 use h4_rules::battlefield::CombatFootprint;
+use h4_rules::effects::effect;
+use h4_rules::spells;
 use h4_ui::{Ink, Screen, TextFont};
 use macroquad::prelude::*;
 
 use crate::files::BattleData;
 use crate::ground;
-use crate::playback::{Clip, Clips, Effect, Playback, Shown, WalkLengths};
+use crate::playback::{Clip, Clips, Effect, Playback, Shown, SpellClip, WalkLengths};
 use crate::scenery::{cell_corner, draw_part, load_scenery, texture, Scenery, SceneryPart};
 
 /// Size of the battlefield picture in its own pixels.
@@ -133,6 +136,19 @@ struct Animation {
     key_frame: u8,
 }
 
+/// The picture of a spell or an effect on a unit.
+struct SpellPicture {
+    pictures: Vec<Texture2D>,
+    /// Which picture to show at each step.
+    steps: Vec<usize>,
+    milliseconds: u32,
+    /// Where its upper left corner is, from the point over the unit.
+    corner: Vec2,
+}
+
+/// Lower than this the game moves a picture down when it would stick out at the top.
+const TALL_PICTURE: f32 = 350.;
+
 /// Combat models and animations, loaded on first use. `None` remembers a missing one, so
 /// that it isn't looked for again every frame.
 #[derive(Default)]
@@ -140,6 +156,8 @@ struct Sprites {
     models: HashMap<String, Option<CombatActorModel>>,
     /// By model, action and facing.
     animations: HashMap<(String, &'static str, u8), Option<Animation>>,
+    /// By the number of the spell.
+    spells: HashMap<u8, Option<SpellPicture>>,
 }
 
 impl Sprites {
@@ -164,6 +182,31 @@ impl Sprites {
         }
         self.animations.get(&key)?.as_ref()
     }
+
+    /// Spells without a picture of their own have that of misfortune, as in the game
+    /// (`462050`).
+    fn spell(&mut self, res: &Resources, spell: u8) -> Option<&SpellPicture> {
+        self.spells
+            .entry(spell)
+            .or_insert_with(|| load_spell(res, spell).or_else(|| load_spell(res, effect::MISFORTUNE)))
+            .as_ref()
+    }
+}
+
+fn load_spell(res: &Resources, spell: u8) -> Option<SpellPicture> {
+    let keyword = spells::KEYWORDS.get(usize::from(spell))?;
+    let data = res.read(&format!("animation.spell.{keyword}.h4d")).ok()?;
+    let animation = animation::Animation::read(&data).ok()?;
+    let (area, corner) = (animation.bounds()?, animation.corner()?);
+    let pictures = (0..animation.pictures.len())
+        .map(|i| texture(area.width(), area.height(), &animation.picture(i, area)).ok())
+        .collect::<Option<Vec<_>>>()?;
+    Some(SpellPicture {
+        pictures,
+        steps: animation.steps,
+        milliseconds: animation.milliseconds.into(),
+        corner: vec2(corner.0 as f32, corner.1 as f32),
+    })
 }
 
 fn load_animation(res: &Resources, model: &CombatActorModel, action: &str, facing: u8) -> Option<Animation> {
@@ -211,6 +254,11 @@ impl Clips for SpriteClips<'_> {
             walk: model.walk_length.into(),
             postwalk: model.postwalk_length.into(),
         })
+    }
+
+    fn spell_clip(&mut self, spell: u8) -> Option<SpellClip> {
+        let picture = self.sprites.spell(self.res, spell)?;
+        Some(SpellClip { steps: picture.steps.len(), milliseconds: picture.milliseconds })
     }
 
     fn missile_stride(&mut self, model: &str) -> Option<u32> {
@@ -322,6 +370,11 @@ impl BattleView {
         self.playback.play(report);
     }
 
+    /// Show what happened by itself as a turn began ([`Playback::play_turn_start`]).
+    pub fn play_turn_start(&mut self, events: &[CombatEvent]) {
+        self.playback.play_turn_start(events);
+    }
+
     /// The cell under a point of the window. May be off the field.
     pub fn cell_at(&self, layout: &Layout, point: Vec2) -> (i32, i32) {
         self.relief.cell_at(layout.to_field(point))
@@ -420,6 +473,22 @@ impl BattleView {
             }
         }
 
+        // Pictures of spells are over everything on the field; a sign waits while one is played.
+        let spells = self.playback.spells();
+        for picture in standing.iter().chain(&fallen) {
+            let of_unit = spells.iter().filter(|s| s.unit == picture.unit.id);
+            let mut shown: Vec<(u8, usize)> = of_unit.map(|s| (s.spell, s.step)).collect();
+            if let Some(sign) = picture.shown.sign.filter(|_| shown.is_empty()) {
+                let Some(loaded) = self.sprites.spell(res, sign) else { continue };
+                // The signs go round and round, whatever the combat speed.
+                let step = (clock * 1000. / loaded.milliseconds.max(1) as f32) as usize % loaded.steps.len().max(1);
+                shown.push((sign, step));
+            }
+            for (spell, step) in shown {
+                draw_spell(res, &mut self.sprites, picture, (spell, step), &self.relief, layout);
+            }
+        }
+
         // Stack sizes on top, so trees don't hide them.
         for picture in &standing {
             draw_count(&self.numbers, picture, &self.relief, layout);
@@ -469,6 +538,30 @@ fn draw_effect(res: &Resources, sprites: &mut Sprites, effect: &Effect, layout: 
     let Some(anim) = sprites.animation(res, &effect.model, effect.action, effect.facing) else { return };
     let at = field_point(effect.at.0, effect.at.1) - vec2(0., effect.height);
     draw_frame(anim, effect.frame.min(anim.frames.len() - 1), at, layout);
+}
+
+/// A step of a spell's picture over the head of a unit (`1f6b90`).
+fn draw_spell(
+    res: &Resources,
+    sprites: &mut Sprites,
+    picture: &UnitPicture,
+    (spell, step): (u8, usize),
+    relief: &Relief,
+    layout: &Layout,
+) {
+    let model = picture.unit.model_name().ok().and_then(|name| sprites.model(res, &name));
+    let height = model.map_or(0., |m| f32::from(m.height()));
+    let Some(loaded) = sprites.spell(res, spell) else { return };
+    let Some(shown) = loaded.steps.get(step).and_then(|&i| loaded.pictures.get(i)) else { return };
+    let mut at = picture.feet(relief) - vec2(0., height) + loaded.corner;
+    if shown.height() < TALL_PICTURE {
+        at.y = at.y.max(0.);
+    }
+    let at = layout.to_window(at);
+    draw_texture_ex(shown, at.x, at.y, WHITE, DrawTextureParams {
+        dest_size: Some(shown.size() * layout.scale),
+        ..Default::default()
+    });
 }
 
 /// One frame of an animation, standing at a point of the battlefield picture.
