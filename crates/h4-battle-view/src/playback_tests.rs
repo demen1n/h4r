@@ -311,6 +311,40 @@ fn a_fire_shield_burns_when_the_blows_are_over() {
     assert!(burnt && flinched);
 }
 
+/// The changes of the colours of `unit`, each once.
+fn tints(playback: &mut Playback, state: &BattleState, unit: UnitId) -> Vec<Option<(Tint, f32)>> {
+    let mut seen = Vec::new();
+    watch(playback, state, |p| {
+        let tint = p.shown(unit).unwrap().tint;
+        if seen.last() != Some(&tint) {
+            seen.push(tint);
+        }
+    });
+    seen
+}
+
+#[test]
+fn a_frozen_unit_turns_blue_little_by_little_and_stays_so() {
+    let (mut state, mut playback, _, t) =
+        blow_with(|_, t| vec![AfterHit::Effect { unit: t, effect: effect::FROZEN }]);
+    let curse = h4_rules::spells::SpellRecord { flags: u32::MAX, school: None, base: 0 };
+    state.set_spells(h4_rules::spells::SpellTable::from_records(&[(effect::FROZEN, curse)]));
+    state.add_effect(t, effect::FROZEN, 0).unwrap();
+    let seen = tints(&mut playback, &state, t);
+    let expected: Vec<_> =
+        std::iter::once(None).chain((0..=16).map(|i| Some((Tint::Ice, i as f32 / 16.)))).collect();
+    assert_eq!(seen, expected);
+}
+
+#[test]
+fn who_is_left_of_the_stoned_gets_its_colours_back() {
+    let losses = Losses { damage: 20, killed: 2, count: 41, died: false };
+    let (state, mut playback, _, t) =
+        blow_with(|_, t| vec![AfterHit::Killed { unit: t, by_stone: true, losses }]);
+    let seen = tints(&mut playback, &state, t);
+    assert_eq!(seen[seen.len() - 2..], [Some((Tint::Stone, 1.)), None]);
+}
+
 #[test]
 fn a_blocked_blow_shows_a_shield() {
     let (mut state, a, t) = battle(50, 50);

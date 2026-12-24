@@ -23,6 +23,7 @@
 //! animation frame, as in animated buildings.
 
 use crate::reader::{bad, Reader};
+use crate::recolor::Recolor;
 use crate::Result;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -204,6 +205,11 @@ impl Layer {
 
     pub fn is_empty(&self) -> bool {
         self.rows.is_empty()
+    }
+
+    /// The same picture in other colours.
+    pub fn recolored(&self, recolor: Recolor) -> Layer {
+        Layer { palette: self.palette.iter().map(|&color| recolor.apply(color)).collect(), ..self.clone() }
     }
 
     /// Alpha-blend this layer over an RGBA8 `canvas` that covers `area` in layer coordinates.

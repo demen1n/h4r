@@ -11,6 +11,7 @@ use h4_formats::adv_actor::DIRECTIONS;
 use h4_formats::animation;
 use h4_formats::archive::Resources;
 use h4_formats::combat_actor::CombatActorModel;
+use h4_formats::recolor::Recolor;
 use h4_formats::sprite::{ActorSequence, Rect as Area};
 use h4_rules::battle::action::ActionReport;
 use h4_rules::battle::ground_heights::Heights;
@@ -25,7 +26,7 @@ use macroquad::prelude::*;
 
 use crate::files::BattleData;
 use crate::ground;
-use crate::playback::{Clip, Clips, Effect, Playback, Shown, SpellClip, WalkLengths};
+use crate::playback::{Clip, Clips, Effect, Playback, Shown, SpellClip, Tint, WalkLengths};
 use crate::scenery::{cell_corner, draw_part, load_scenery, texture, Scenery, SceneryPart};
 
 /// Size of the battlefield picture in its own pixels.
@@ -156,6 +157,8 @@ struct Sprites {
     models: HashMap<String, Option<CombatActorModel>>,
     /// By model, action and facing.
     animations: HashMap<(String, &'static str, u8), Option<Animation>>,
+    /// The same animations in other colours and without shadows, to be drawn over them.
+    tinted: HashMap<(String, &'static str, u8, Tint), Option<Animation>>,
     /// By the number of the spell.
     spells: HashMap<u8, Option<SpellPicture>>,
 }
@@ -174,13 +177,26 @@ impl Sprites {
     fn animation(&mut self, res: &Resources, name: &str, action: &'static str, facing: u8) -> Option<&Animation> {
         let key = (name.to_string(), action, facing);
         if !self.animations.contains_key(&key) {
-            let loaded = self.model(res, name).and_then(|model| load_animation(res, model, action, facing));
+            let loaded = self.model(res, name).and_then(|model| load_animation(res, model, action, facing, None));
             if loaded.is_none() {
                 log::warn!("{name}: no animation {action} toward {facing}");
             }
             self.animations.insert(key.clone(), loaded);
         }
         self.animations.get(&key)?.as_ref()
+    }
+
+    fn tinted(&mut self, res: &Resources, name: &str, action: &'static str, facing: u8, tint: Tint) -> Option<&Animation> {
+        let key = (name.to_string(), action, facing, tint);
+        if !self.tinted.contains_key(&key) {
+            let recolor = match tint {
+                Tint::Ice => Recolor::FROZEN,
+                Tint::Stone => Recolor::STONE,
+            };
+            let loaded = self.model(res, name).and_then(|m| load_animation(res, m, action, facing, Some(recolor)));
+            self.tinted.insert(key.clone(), loaded);
+        }
+        self.tinted.get(&key)?.as_ref()
     }
 
     /// Spells without a picture of their own have that of misfortune, as in the game
@@ -209,13 +225,25 @@ fn load_spell(res: &Resources, spell: u8) -> Option<SpellPicture> {
     })
 }
 
-fn load_animation(res: &Resources, model: &CombatActorModel, action: &str, facing: u8) -> Option<Animation> {
+/// `recolor`: only the unit itself in these colours, without the shadow.
+fn load_animation(
+    res: &Resources,
+    model: &CombatActorModel,
+    action: &str,
+    facing: u8,
+    recolor: Option<Recolor>,
+) -> Option<Animation> {
     let name = model.sequence(action, DIRECTIONS[usize::from(facing % 8)])?;
     let described = model.action(action)?;
-    let sequence = res.read(&name).and_then(|d| ActorSequence::read(&d)).ok()?;
+    let mut sequence = res.read(&name).and_then(|d| ActorSequence::read(&d)).ok()?;
     let area = sequence.bounds()?;
+    if let Some(recolor) = recolor {
+        for frame in &mut sequence.frames {
+            *frame = frame.recolored(recolor);
+        }
+    }
     let frames = (0..sequence.frames.len().max(1))
-        .map(|i| texture(area.width(), area.height(), &sequence.compose(i, area, true)).ok())
+        .map(|i| texture(area.width(), area.height(), &sequence.compose(i, area, recolor.is_none())).ok())
         .collect::<Option<Vec<_>>>()?;
     Some(Animation {
         frames,
@@ -530,14 +558,21 @@ fn draw_unit(
         Some(frame) => frame.min(anim.frames.len() - 1),
         None => (clock * f32::from(anim.fps)) as usize % anim.frames.len(),
     };
-    draw_frame(anim, frame, picture.feet(relief), layout);
+    draw_frame(anim, frame, picture.feet(relief), layout, 1.);
+    // The game computes the colours in between; laying the new ones over the old ones more
+    // and more looks the same and needs no new pictures.
+    if let Some((tint, share)) = picture.shown.tint {
+        if let Some(anim) = sprites.tinted(res, &model, action, facing, tint) {
+            draw_frame(anim, frame, picture.feet(relief), layout, share);
+        }
+    }
 }
 
 /// A missile or its impact.
 fn draw_effect(res: &Resources, sprites: &mut Sprites, effect: &Effect, layout: &Layout) {
     let Some(anim) = sprites.animation(res, &effect.model, effect.action, effect.facing) else { return };
     let at = field_point(effect.at.0, effect.at.1) - vec2(0., effect.height);
-    draw_frame(anim, effect.frame.min(anim.frames.len() - 1), at, layout);
+    draw_frame(anim, effect.frame.min(anim.frames.len() - 1), at, layout, 1.);
 }
 
 /// A step of a spell's picture over the head of a unit (`1f6b90`).
@@ -565,9 +600,9 @@ fn draw_spell(
 }
 
 /// One frame of an animation, standing at a point of the battlefield picture.
-fn draw_frame(anim: &Animation, frame: usize, feet: Vec2, layout: &Layout) {
+fn draw_frame(anim: &Animation, frame: usize, feet: Vec2, layout: &Layout, alpha: f32) {
     let at = layout.to_window(feet + anim.offset + vec2(anim.area.left as f32, anim.area.top as f32));
-    draw_texture_ex(&anim.frames[frame], at.x, at.y, WHITE, DrawTextureParams {
+    draw_texture_ex(&anim.frames[frame], at.x, at.y, Color::new(1., 1., 1., alpha), DrawTextureParams {
         dest_size: Some(vec2(anim.area.width() as f32, anim.area.height() as f32) * layout.scale),
         ..Default::default()
     });

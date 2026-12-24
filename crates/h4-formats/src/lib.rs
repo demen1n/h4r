@@ -33,6 +33,7 @@ pub mod map_army;
 pub mod map_body;
 pub mod map_script;
 pub mod png;
+pub mod recolor;
 pub mod sound;
 pub mod sprite;
 pub mod strings;

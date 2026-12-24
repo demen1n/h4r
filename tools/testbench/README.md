@@ -461,6 +461,15 @@ cases of `11ee50` followed by `11edb0` (the flight's straight line) on random po
 size (virtual `+8`).
 
 ```sh
+.venv/bin/python tools/testbench/recolor.py --exe bin/heroes4.exe \
+  --out crates/h4-formats/tests/fixtures/recolor.tsv
+```
+
+`recolor.py`: the colours of frozen and stoned units (`decomp/spell_animation.md`). 2000
+colours through `348460`, `3480e0`, `3480a0`, `348160` and `3482f0`, without a boundary.
+Colours left without saturation are skipped: the exe packs them for the screen format.
+
+```sh
 .venv/bin/python tools/testbench/move_points.py --exe bin/heroes4.exe \
   --out crates/h4-rules/tests/move_points_vectors.tsv
 ```
