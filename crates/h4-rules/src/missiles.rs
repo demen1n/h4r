@@ -13,9 +13,21 @@ pub struct Missile {
     pub name: &'static str,
     /// Flies in an arc; the others go straight.
     pub lobbed: bool,
-    /// The model shown where it hits, if any: boulders raise dust.
-    pub impact: Option<&'static str>,
+    /// What is seen where it hits, if anything.
+    pub impact: Option<Impact>,
 }
+
+/// Dust or an explosion: a model and its animations to play one after another.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Impact {
+    /// The full name after `combat_actor.`.
+    pub model: &'static str,
+    pub actions: &'static [&'static str],
+}
+
+const DUST: Impact = Impact { model: "missile.Boulder_Puff", actions: &["cast_spell"] };
+/// The parts of the explosion are kept as those of a walk (`1d38c0`).
+const EXPLOSION: Impact = Impact { model: "spells.Fireball", actions: &["prewalk", "walk", "postwalk"] };
 
 const fn straight(name: &'static str) -> Missile {
     Missile { name, lobbed: false, impact: None }
@@ -25,7 +37,8 @@ const fn lobbed(name: &'static str) -> Missile {
     Missile { name, lobbed: true, impact: None }
 }
 
-const BOULDER: Missile = Missile { name: "boulder", lobbed: true, impact: Some("missile.Boulder_Puff") };
+const BOULDER: Missile = Missile { name: "boulder", lobbed: true, impact: Some(DUST) };
+const FIREBALL: Missile = Missile { name: "fireball", lobbed: true, impact: Some(EXPLOSION) };
 
 /// By creature id. The other creatures have none.
 const CREATURES: [(usize, Missile); 17] = [
@@ -45,7 +58,7 @@ const CREATURES: [(usize, Missile); 17] = [
     (66, lobbed("thorn")),      // waspwort
     (68, straight("magic")),    // evil sorceress
     (69, BOULDER),              // gargantuan
-    (71, lobbed("fireball")),   // catapult
+    (71, FIREBALL),             // catapult
 ];
 
 /// What a unit shoots. `None` for a creature that has no missile: its shot hits at once.
