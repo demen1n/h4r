@@ -8,17 +8,20 @@
 //! The timing is the game's (`decomp/combat_animation.md`): how long a frame lasts, how a
 //! walk is divided into setting off, whole strides and stopping, and the frame at which a
 //! blow lands. A shot hits when its missile arrives (`decomp/missiles.md`). Read from the
-//! exe, not compared with the running game. Missing: the arc of a flight over obstacles,
-//! the look of a teleport (the unit is simply there), blocking.
+//! exe, not compared with the running game. Effects are shown by the pictures of their
+//! spells (`decomp/spell_animation.md`). Missing: the arc of a flight over obstacles, the
+//! look of a teleport (the unit is simply there), units turning to ice and stone.
 
 use std::collections::{BTreeMap, VecDeque};
 
 use h4_rules::abilities;
 use h4_rules::battle::action::ActionReport;
+use h4_rules::battle::after_hit::AfterHit;
 use h4_rules::battle::facing;
 use h4_rules::battle::melee_command::StrikeReport;
 use h4_rules::battle::move_command::{AttackOrder, MoveReport};
-use h4_rules::battle::state::{BattleState, BattleUnit, UnitId, UnitKind};
+use h4_rules::battle::state::{BattleState, BattleUnit, CombatEvent, Losses, UnitId, UnitKind};
+use h4_rules::effects::effect;
 use h4_rules::missiles::{self, Missile};
 
 /// The combat speed setting in percent: the game's default (VA `0xa75d9c`).
@@ -43,6 +46,21 @@ impl Clip {
     }
 }
 
+/// What has to be known about the picture of a spell to play it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SpellClip {
+    pub steps: usize,
+    /// How long a step lasts at normal speed.
+    pub milliseconds: u32,
+}
+
+impl SpellClip {
+    /// Whole milliseconds here too (`11ef30`).
+    fn step_seconds(self) -> f32 {
+        (self.milliseconds * 100 / SPEED).max(1) as f32 / 1000.
+    }
+}
+
 /// Lengths of the parts of a walk, in 1/16 of a cell.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WalkLengths {
@@ -56,6 +74,8 @@ pub trait Clips {
     /// `None` if the unit's model has no such animation; it is skipped then.
     fn clip(&mut self, unit: &BattleUnit, action: &'static str, facing: u8) -> Option<Clip>;
     fn walk_lengths(&mut self, unit: &BattleUnit) -> Option<WalkLengths>;
+    /// The picture of a spell or an effect, by its number (`h4_rules::spells::KEYWORDS`).
+    fn spell_clip(&mut self, spell: u8) -> Option<SpellClip>;
     /// The animation of something that is not a unit: a missile, dust. `model` is the full
     /// name after `combat_actor.`.
     fn effect_clip(&mut self, model: &str, action: &'static str, facing: u8) -> Option<Clip>;
@@ -87,6 +107,14 @@ pub struct Effect {
     pub height: f32,
 }
 
+/// The picture of a spell on a unit as it looks now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SpellShown {
+    pub unit: UnitId,
+    pub spell: u8,
+    pub step: usize,
+}
+
 /// How a unit looks now.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Shown {
@@ -98,6 +126,8 @@ pub struct Shown {
     /// The animation and its frame. `None` while standing idle.
     pub action: Option<(&'static str, usize)>,
     pub alive: bool,
+    /// The sign over a unit that isn't its own master: the number of its picture.
+    pub sign: Option<u8>,
 }
 
 /// One frame of a walk.
@@ -117,6 +147,7 @@ struct Hit {
     /// The victim's number after it.
     number: i32,
     died: bool,
+    blocked: bool,
 }
 
 /// Something that takes time. The steps of an action follow one another.
@@ -125,6 +156,9 @@ enum Step {
     Walk(MoveReport),
     /// One blow, or two that fall together.
     Blows(Vec<StrikeReport>, &'static str),
+    /// The picture of a spell on a unit; if it takes something from the unit, that is seen
+    /// at the end.
+    Spell { unit: UnitId, spell: u8, losses: Option<Losses> },
 }
 
 /// One animation being played on the spot.
@@ -197,18 +231,42 @@ struct Impact {
     clock: f32,
 }
 
+/// The picture of a spell being played on a unit.
+#[derive(Debug)]
+struct Flash {
+    unit: UnitId,
+    spell: u8,
+    clip: SpellClip,
+    clock: f32,
+    /// What it does to the unit when it's over.
+    hit: Option<Hit>,
+}
+
+impl Flash {
+    fn step(&self) -> usize {
+        (self.clock / self.clip.step_seconds()) as usize
+    }
+}
+
 /// Animations played at the same time, the missiles between them, and who falls after them.
 #[derive(Debug, Default)]
 struct Scene {
     acts: Vec<Act>,
     flights: Vec<Flight>,
     impacts: Vec<Impact>,
+    flashes: Vec<Flash>,
+    /// What the blows do besides, until all of them have landed.
+    after: Vec<AfterHit>,
     die_later: Vec<UnitId>,
 }
 
 impl Scene {
     fn is_over(&self) -> bool {
-        self.acts.is_empty() && self.flights.is_empty() && self.impacts.is_empty()
+        self.acts.is_empty()
+            && self.flights.is_empty()
+            && self.impacts.is_empty()
+            && self.flashes.is_empty()
+            && self.after.is_empty()
     }
 }
 
@@ -252,6 +310,17 @@ impl Playback {
         }
     }
 
+    /// Pictures of spells being played on units.
+    pub fn spells(&self) -> Vec<SpellShown> {
+        match &self.running {
+            Some(Running::Acts(scene)) => {
+                let shown = |f: &Flash| SpellShown { unit: f.unit, spell: f.spell, step: f.step() };
+                scene.flashes.iter().map(shown).collect()
+            }
+            _ => Vec::new(),
+        }
+    }
+
     /// Show the battle as it is, dropping whatever was still to be played.
     pub fn skip(&mut self, battle: &BattleState) {
         self.steps.clear();
@@ -274,12 +343,42 @@ impl Playback {
         }
     }
 
+    /// Play what happened by itself as a turn began: poison, a lost turn. `events` are those
+    /// the start of the turn has added ([`BattleState::events`]).
+    pub fn play_turn_start(&mut self, events: &[CombatEvent]) {
+        for event in events {
+            match *event {
+                CombatEvent::DamageApplied { unit, damage, killed, count, .. } => {
+                    let losses = Losses { damage, killed, count, died: killed > 0 && count == 0 };
+                    self.steps.push_back(Step::Spell { unit, spell: effect::POISON, losses: Some(losses) });
+                }
+                // The game shows nothing for a frozen unit.
+                CombatEvent::TurnSkipped { unit, effect } if effect != effect::FROZEN => {
+                    self.steps.push_back(Step::Spell { unit, spell: effect, losses: None });
+                }
+                _ => {}
+            }
+        }
+    }
+
     fn push_blows<'a>(&mut self, strikes: impl Iterator<Item = &'a StrikeReport>, action: &'static str) {
         for strike in strikes {
             match self.steps.back_mut() {
                 Some(Step::Blows(blows, _)) if strike.simultaneous => blows.push(strike.clone()),
                 _ => self.steps.push_back(Step::Blows(vec![strike.clone()], action)),
             }
+            // What comes back at the striker, and the like, waits for the blows to be over.
+            // Of two simultaneous ones only the second has anything here.
+            self.steps.extend(strike.after.iter().filter_map(|after| match *after {
+                AfterHit::Damage { unit, effect, losses } => {
+                    Some(Step::Spell { unit, spell: effect, losses: Some(losses) })
+                }
+                AfterHit::Killed { unit, by_stone, losses } => {
+                    let spell = if by_stone { effect::STONE_GAZE } else { effect::DEVOUR };
+                    Some(Step::Spell { unit, spell, losses: Some(losses) })
+                }
+                AfterHit::Effect { .. } | AfterHit::Healed { .. } => None,
+            }));
         }
     }
 
@@ -336,6 +435,7 @@ impl Playback {
             }
             Step::Blows(blows, action) => {
                 let mut acts = Vec::new();
+                let after = blows.iter().flat_map(|blow| blow.after.clone()).collect();
                 for blow in blows {
                     let facing = match blow.fell_on {
                         Some(point) => battle.facing_to_point(blow.striker, point),
@@ -344,26 +444,33 @@ impl Playback {
                     if let (Some(shown), Ok(facing)) = (self.shown.get_mut(&blow.striker), facing) {
                         shown.facing = facing;
                     }
-                    let others = blow.others.iter().map(|o| (o.victim, &o.losses));
-                    let hits = std::iter::once((blow.victim, &blow.losses))
+                    let others = blow.others.iter().map(|o| (o.victim, &o.losses, o.blocked));
+                    let hits = std::iter::once((blow.victim, &blow.losses, blow.blocked))
                         .chain(others)
-                        .map(|(victim, losses)| {
-                            let number = match battle.unit(victim).map(|u| &u.kind) {
-                                // A hero's number is its hit points, a stack's its creatures.
-                                Some(UnitKind::Hero { .. }) => {
-                                    self.shown.get(&victim).map_or(0, |s| (s.number - losses.damage).max(0))
-                                }
-                                _ => losses.count,
-                            };
-                            Hit { victim, number, died: losses.died }
-                        })
+                        .map(|(victim, losses, blocked)| Hit { blocked, ..self.hit(battle, victim, losses) })
                         .collect();
                     let missile = battle.unit(blow.striker).filter(|_| action == "ranged").and_then(missiles::of_unit);
                     acts.push(Act { missile, fell_on: blow.fell_on, ..self.act(battle, clips, blow.striker, action, hits) });
                 }
-                Running::Acts(Scene { acts, ..Default::default() })
+                Running::Acts(Scene { acts, after, ..Default::default() })
+            }
+            Step::Spell { unit, spell, losses } => {
+                let hit = losses.map(|losses| self.hit(battle, unit, &losses));
+                Running::Acts(Scene { flashes: vec![flash(clips, unit, spell, hit)], ..Default::default() })
             }
         }
+    }
+
+    /// What losses mean for the number under a unit.
+    fn hit(&self, battle: &BattleState, victim: UnitId, losses: &Losses) -> Hit {
+        let number = match battle.unit(victim).map(|u| &u.kind) {
+            // A hero's number is its hit points, a stack's its creatures.
+            Some(UnitKind::Hero { .. }) => {
+                self.shown.get(&victim).map_or(0, |s| (s.number - losses.damage).max(0))
+            }
+            _ => losses.count,
+        };
+        Hit { victim, number, died: losses.died, blocked: false }
     }
 
     fn act(
@@ -435,8 +542,18 @@ impl Playback {
     }
 
     fn update_scene(&mut self, battle: &BattleState, clips: &mut dyn Clips, scene: &mut Scene, dt: f32) {
-        let Scene { acts, flights, impacts, die_later } = scene;
+        let Scene { acts, flights, impacts, flashes, after, die_later } = scene;
         let mut landed = Vec::new();
+        for flash in flashes.iter_mut() {
+            flash.clock += dt;
+        }
+        flashes.retain(|flash| {
+            let goes_on = flash.step() < flash.clip.steps;
+            if !goes_on {
+                landed.extend(flash.hit);
+            }
+            goes_on
+        });
         for impact in impacts.iter_mut() {
             impact.clock += dt;
             impact.effect.frame = (impact.clock / impact.clip.frame_seconds()) as usize;
@@ -492,7 +609,35 @@ impl Playback {
                 (true, true) => die_later.push(hit.victim),
                 (true, false) => {}
                 (false, true) => acts.push(self.fall(battle, clips, hit.victim)),
-                (false, false) => acts.push(self.act(battle, clips, hit.victim, "flinch", Vec::new())),
+                (false, false) => {
+                    let block = self.act(battle, clips, hit.victim, "block", Vec::new());
+                    // Whoever has no such animation flinches, and no shield is shown (`1f5e90`).
+                    if hit.blocked && block.clip.frames > 0 {
+                        flashes.push(flash(clips, hit.victim, effect::BLOCK, None));
+                        acts.push(block);
+                    } else {
+                        acts.push(self.act(battle, clips, hit.victim, "flinch", Vec::new()));
+                    }
+                }
+            }
+        }
+        // All blows of the moment have fallen: what they did besides.
+        if flights.is_empty() && acts.iter().all(|act| act.hits.is_empty()) {
+            for after in after.drain(..) {
+                match after {
+                    // The unit itself freezes, there is no picture over it.
+                    AfterHit::Effect { effect: effect::FROZEN, .. } => {}
+                    AfterHit::Effect { unit, effect } => flashes.push(flash(clips, unit, effect, None)),
+                    AfterHit::Healed { unit, revived, healed } => {
+                        let is_hero = matches!(battle.unit(unit).map(|u| &u.kind), Some(UnitKind::Hero { .. }));
+                        if let Some(shown) = self.shown.get_mut(&unit) {
+                            shown.number += if is_hero { healed } else { revived };
+                        }
+                        flashes.push(flash(clips, unit, effect::VAMPIRISM, None));
+                    }
+                    // These have steps of their own.
+                    AfterHit::Damage { .. } | AfterHit::Killed { .. } => {}
+                }
             }
         }
         let (ready, waiting) = die_later.iter().partition(|&&unit| !acts.iter().any(|a| a.unit == unit));
@@ -509,6 +654,12 @@ impl Playback {
     }
 }
 
+fn flash(clips: &mut dyn Clips, unit: UnitId, spell: u8, hit: Option<Hit>) -> Flash {
+    // Without a picture it is over at once, what it does still happens.
+    let clip = clips.spell_clip(spell).unwrap_or(SpellClip { steps: 0, milliseconds: 1 });
+    Flash { unit, spell, clip, clock: 0., hit }
+}
+
 /// A unit standing where the battle has it; a dead one lies there.
 fn standing(unit: &BattleUnit) -> Option<Shown> {
     let at = unit.position?.at;
@@ -522,7 +673,21 @@ fn standing(unit: &BattleUnit) -> Option<Shown> {
         // More frames than any animation has: the view shows the last one.
         action: (!unit.alive()).then_some(("die", usize::MAX)),
         alive: unit.alive(),
+        sign: sign(unit),
     })
+}
+
+/// The sign over a berserk or a hypnotized unit (`1f6d00`).
+fn sign(unit: &BattleUnit) -> Option<u8> {
+    if !unit.alive() {
+        None
+    } else if unit.has_effect(effect::BERSERK) {
+        Some(effect::BERSERK_SIGN)
+    } else if unit.has_effect(effect::HYPNOTIZE) || unit.has_effect(effect::SHORT_HYPNOTISM) {
+        Some(effect::HYPNOTIZE_SIGN)
+    } else {
+        None
+    }
 }
 
 /// Length of a straight piece of a path, in 1/16 of a cell. A walker's diagonal step

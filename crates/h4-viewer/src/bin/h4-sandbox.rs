@@ -300,7 +300,7 @@ async fn main() {
             if !news.is_empty() {
                 news.iter().for_each(|line| println!("{line}"));
                 log_lines.extend(news);
-                view.skip(&battle); // poison has no animation yet
+                view.play_turn_start(&battle.events()[seen..]);
             }
         }
         let active = battle.turns().active;

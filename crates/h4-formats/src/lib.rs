@@ -6,6 +6,7 @@
 //! - [`bitmap_raw`]: full-screen pictures without a palette (main menu backgrounds).
 //! - [`font`]: bitmap fonts, the width of text and breaking it into lines.
 //! - [`sprite`]: paletted sprite layers (`t_bitmap_layer_24`), bitmap groups and actor sequences.
+//! - [`animation`]: animations of spells, towns and the interface (`animation.*`).
 //! - [`catalog`]: actors and their animations by action and direction.
 //! - [`terrain`]: terrain metatiles; [`transition`]: masks for edges between terrains.
 //! - [`map`]: adventure maps (`.h4c`): header and tiles; [`map_body`]: events and objects in
@@ -18,6 +19,7 @@
 
 pub mod adv_actor;
 pub mod adv_object;
+pub mod animation;
 pub mod archive;
 pub mod battlefield;
 pub mod bitmap_raw;

@@ -10,6 +10,7 @@ mod common;
 use common::{assert_no_failures, names_with_prefix, resources};
 use h4_formats::adv_actor::AdvActorModel;
 use h4_formats::archive::{data_dir, Archive, LOAD_ORDER};
+use h4_formats::animation::Animation;
 use h4_formats::bitmap_raw::BitmapRaw;
 use h4_formats::font::Font;
 use h4_formats::sound::{Sound, SoundFormat};
@@ -27,6 +28,8 @@ const MASKS_PER_SET: usize = 93;
 const STRING_TABLES: usize = 5;
 const FONTS: usize = 21;
 /// Main menu backgrounds: three screen sizes in each of `heroes4`, `storm` and `x2`.
+/// `animation.*` in the load order, aliases included.
+const ANIMATIONS: usize = 325;
 const BITMAP_RAWS: usize = 9;
 /// Sounds in all archives together (`updates.h4r` here has 178 quieted spell sounds added,
 /// see CLAUDE.local.md; an untouched install has fewer).
@@ -291,6 +294,23 @@ fn fonts() {
         }
     }
     assert_no_failures("fonts", &failures);
+}
+
+#[test]
+fn animations() {
+    let Some(res) = resources() else { return };
+    let names: Vec<_> = res.names().filter(|n| n.to_lowercase().starts_with("animation.")).collect();
+    let mut failures = Vec::new();
+    for name in &names {
+        // Reading fails if anything is left at the end of the file.
+        match res.read(name).and_then(|d| Animation::read(&d)) {
+            Ok(a) if a.milliseconds == 0 => failures.push(format!("{name}: no time for a picture")),
+            Ok(_) => {}
+            Err(e) => failures.push(format!("{name}: {e}")),
+        }
+    }
+    assert_eq!(names.len(), ANIMATIONS);
+    assert_no_failures("animations", &failures);
 }
 
 #[test]

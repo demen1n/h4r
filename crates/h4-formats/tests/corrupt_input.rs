@@ -11,6 +11,7 @@ use flate2::write::GzEncoder;
 use flate2::Compression;
 use h4_formats::adv_actor::AdvActorModel;
 use h4_formats::archive::{read_directory, Archive, Resources};
+use h4_formats::animation::Animation;
 use h4_formats::sprite::{read_bitmap_group, ActorSequence, Rect};
 use h4_formats::terrain::{Metatile, METATILE_SIZE, TILE_HEIGHT, TILE_WIDTH};
 use h4_formats::transition::Transitions;
@@ -470,4 +471,37 @@ fn alias_loop_fails() {
     let path = temp_archive("alias_loop", &data);
     let res = Resources::open(path.parent().unwrap()).expect("open");
     assert!(res.read("a.txt").is_err());
+}
+
+/// Two pictures shown in the order 1, 0, 1, a tenth of a second each.
+fn animation(steps: &[u32]) -> Vec<u8> {
+    let mut out = group(&[small_layer(), small_layer()]);
+    u16le(&mut out, 2);
+    u16le(&mut out, 100);
+    u32le(&mut out, steps.len() as u32);
+    steps.iter().for_each(|&step| u32le(&mut out, step));
+    out.extend([1, 0]); // a point in x, none in y
+    i32le(&mut out, 7);
+    i32le(&mut out, 9);
+    out
+}
+
+#[test]
+fn valid_animations_decode() {
+    let read = Animation::read(&animation(&[1, 0, 1])).unwrap();
+    assert_eq!((read.pictures.len(), read.milliseconds, read.steps.as_slice()), (2, 100, &[1, 0, 1][..]));
+    assert_eq!(read.anchor, (Some(7), None));
+    let area = read.bounds().unwrap();
+    assert_eq!(read.corner(), Some((area.left - 7, area.top - area.height())));
+    // No steps at all: every picture once.
+    assert_eq!(Animation::read(&animation(&[])).unwrap().steps, [0, 1]);
+}
+
+#[test]
+fn broken_animations_fail() {
+    assert_truncations_fail("animation", &animation(&[1, 0, 1]), Animation::read);
+    assert!(Animation::read(&animation(&[2])).is_err(), "a step to a picture that isn't there");
+    let mut longer = animation(&[0]);
+    longer.push(0);
+    assert!(Animation::read(&longer).is_err());
 }

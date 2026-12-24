@@ -21,6 +21,9 @@ impl Clips for Fixture {
     fn walk_lengths(&mut self, _: &BattleUnit) -> Option<WalkLengths> {
         Some(LENGTHS)
     }
+    fn spell_clip(&mut self, _: u8) -> Option<SpellClip> {
+        Some(SpellClip { steps: 5, milliseconds: 150 })
+    }
     fn effect_clip(&mut self, _: &str, _: &'static str, _: u8) -> Option<Clip> {
         Some(Clip { frames: 4, fps: 10, key_frame: 0 })
     }
@@ -188,7 +191,7 @@ fn skipping_shows_the_battle_as_it_is() {
 
 fn flight(name: &str, cells: i32) -> Flight {
     let missile = (0..74).filter_map(missiles::of_creature).find(|m| m.name == name).unwrap();
-    let hit = Hit { victim: UnitId(1), number: 1, died: false };
+    let hit = Hit { victim: UnitId(1), number: 1, died: false, blocked: false };
     let clip = Clip { frames: 4, fps: 10, key_frame: 0 };
     let length = cells * 16;
     Flight { missile, facing: 0, from: (0, 8, 50), to: (length, 8, 50), length, stride: 64, clip, clock: 0., hits: vec![hit] }
@@ -237,4 +240,100 @@ fn a_shot_hits_when_its_missile_arrives() {
     // 34 cells: 9 moves and the hit, 33 ms each; watched every 10 ms.
     assert!((31..=35).contains(&flew), "{flew}");
     assert!(state.unit(t).unwrap().body.count < 50);
+}
+
+/// A blow of the first unit with something made up that it did besides.
+fn blow_with(after: impl Fn(UnitId, UnitId) -> Vec<AfterHit>) -> (BattleState, Playback, UnitId, UnitId) {
+    let (mut state, a, t) = battle(50, 50);
+    let mut playback = Playback::new(&state);
+    let mut report = melee_attack(&mut state, a, t, &MeleeContext::default()).unwrap();
+    report.strikes.truncate(1);
+    report.strikes[0].after = after(a, t);
+    playback.play(&struck(report));
+    (state, playback, a, t)
+}
+
+#[test]
+fn an_effect_is_seen_once_the_blow_has_landed() {
+    let (state, mut playback, _, t) =
+        blow_with(|_, t| vec![AfterHit::Effect { unit: t, effect: effect::STUN }]);
+    let mut seen = Vec::new();
+    watch(&mut playback, &state, |p| {
+        for shown in p.spells() {
+            assert_eq!((shown.unit, shown.spell), (t, effect::STUN));
+            assert!(p.shown(t).unwrap().number < 50, "shown before the losses");
+            if seen.last() != Some(&shown.step) {
+                seen.push(shown.step);
+            }
+        }
+    });
+    assert_eq!(seen, [0, 1, 2, 3, 4]);
+}
+
+#[test]
+fn a_fire_shield_burns_when_the_blows_are_over() {
+    let losses = Losses { damage: 20, killed: 2, count: 41, died: false };
+    let (state, mut playback, a, _) =
+        blow_with(|a, _| vec![AfterHit::Damage { unit: a, effect: effect::FIRE_SHIELD, losses }]);
+    let (mut burnt, mut flinched) = (false, false);
+    watch(&mut playback, &state, |p| {
+        let striker = p.shown(a).unwrap();
+        if p.spells().iter().any(|s| s.spell == effect::FIRE_SHIELD) {
+            burnt = true;
+            assert_eq!((striker.action, striker.number), (None, 50));
+        }
+        if striker.action.is_some_and(|(action, _)| action == "flinch") {
+            flinched = true;
+            assert!(burnt);
+            assert_eq!(striker.number, 41);
+        }
+    });
+    assert!(burnt && flinched);
+}
+
+#[test]
+fn a_blocked_blow_shows_a_shield() {
+    let (mut state, a, t) = battle(50, 50);
+    let mut playback = Playback::new(&state);
+    let mut report = melee_attack(&mut state, a, t, &MeleeContext::default()).unwrap();
+    report.strikes.truncate(1);
+    report.strikes[0].blocked = true;
+    playback.play(&struck(report));
+    let (mut shield, mut blocks) = (false, false);
+    watch(&mut playback, &state, |p| {
+        shield |= p.spells().iter().any(|s| s.spell == effect::BLOCK);
+        let action = p.shown(t).unwrap().action.map(|a| a.0);
+        blocks |= action == Some("block");
+        assert_ne!(action, Some("flinch"));
+    });
+    assert!(shield && blocks);
+}
+
+#[test]
+fn poison_and_a_lost_turn_are_played_one_after_the_other() {
+    let (state, a, _) = battle(50, 50);
+    let mut playback = Playback::new(&state);
+    playback.play_turn_start(&[
+        CombatEvent::DamageApplied { unit: a, damage: 10, killed: 1, count: 49, wounds: 0 },
+        CombatEvent::TurnSkipped { unit: a, effect: effect::STUN },
+        CombatEvent::TurnSkipped { unit: a, effect: effect::FROZEN },
+    ]);
+    let mut spells = Vec::new();
+    watch(&mut playback, &state, |p| {
+        for shown in p.spells() {
+            if spells.last() != Some(&shown.spell) {
+                spells.push(shown.spell);
+            }
+        }
+    });
+    assert_eq!(spells, [effect::POISON, effect::STUN]);
+}
+
+#[test]
+fn a_hypnotized_unit_has_a_sign() {
+    let (mut state, a, t) = battle(50, 50);
+    state.add_effect(t, effect::HYPNOTIZE, 0).unwrap();
+    let playback = Playback::new(&state);
+    assert_eq!(playback.shown(t).unwrap().sign, Some(effect::HYPNOTIZE_SIGN));
+    assert_eq!(playback.shown(a).unwrap().sign, None);
 }

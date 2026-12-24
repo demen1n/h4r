@@ -33,7 +33,7 @@ pub struct UnitEffect {
 
 /// With one of these a unit loses its turn (`1eed50`).
 const CANNOT_ACT: [u8; 6] =
-    [effect::BLIND, effect::FROZEN, effect::STUN, effect::TERROR, effect::CONFUSION, effect::SUMMON_STINKBUG];
+    [effect::BLIND, effect::STUN, effect::TERROR, effect::CONFUSION, effect::SUMMON_STINKBUG, effect::FROZEN];
 
 /// Magic resistance by mastery of the skill, without the skill first (VA `0x989264`).
 const RESISTANCE_BY_SKILL: [i32; 6] = [0, 30, 50, 70, 80, 100];
@@ -110,7 +110,13 @@ impl BattleUnit {
 
     /// Alive, and nothing takes its turn away.
     pub fn can_act(&self) -> bool {
-        self.alive() && !CANNOT_ACT.iter().any(|&id| self.has_effect(id))
+        self.alive() && self.held_by().is_none()
+    }
+
+    /// The effect that keeps it from acting; of several the one the game shows (VA
+    /// `0xa58d48`; it shows nothing for a frozen unit).
+    fn held_by(&self) -> Option<u8> {
+        CANNOT_ACT.into_iter().find(|&id| self.has_effect(id))
     }
 
     /// Resistance to an effect of this school, percent. `None` asks for the resistance to
@@ -590,10 +596,8 @@ impl BattleState {
                 return Ok(false);
             }
         }
-        if self.unit(unit).is_some_and(|u| u.can_act()) {
-            return Ok(true);
-        }
-        self.log(CombatEvent::TurnSkipped { unit });
+        let Some(effect) = self.unit(unit).and_then(|u| u.held_by()) else { return Ok(true) };
+        self.log(CombatEvent::TurnSkipped { unit, effect });
         self.finish_turn()?;
         Ok(false)
     }
