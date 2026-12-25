@@ -7,11 +7,12 @@
 //! that tell what happened are ours, the game has only cursors and numbers.
 
 use h4_battle_view::files::BattleData;
-use h4_battle_view::orders::{action_at, describe, name, preview, turn_news, Click, Preview};
+use h4_battle_view::cursors::Cursors;
+use h4_battle_view::orders::{action_at, describe, idle_pointer, name, preview, turn_news, Click, Pointer, Preview};
 use h4_battle_view::view::{BattleView, Layout, Marks};
 use h4_formats::archive::Resources;
 use h4_rules::battle::action::{options, perform, Action, ActionReport, Options};
-use h4_rules::battle::state::UnitId;
+use h4_rules::battle::state::{BattleState, UnitId};
 use h4_rules::battle::Side;
 use h4_rules::map_battle::MapBattle;
 use h4_ui::{Align, Ink, Screen, Ui};
@@ -47,6 +48,7 @@ pub enum BattleOrder {
 
 pub struct BattleScreen {
     view: BattleView,
+    cursors: Cursors,
     panel: BattlePanel,
     results: ResultsWindow,
     portraits: Portraits,
@@ -86,6 +88,7 @@ impl BattleScreen {
     ) -> Result<BattleScreen, String> {
         Ok(BattleScreen {
             view: BattleView::new(res, data, &battle.battle, battle.scenery.clone(), battle.heights.clone(), colors)?,
+            cursors: Cursors::load(res)?,
             panel: BattlePanel::load(res)?,
             results: ResultsWindow::load(res)?,
             portraits: Portraits::default(),
@@ -250,7 +253,7 @@ impl BattleScreen {
         } else if button == Some(PanelButton::Attack) {
             Some(BattleOrder::ToggleMelee)
         } else if clicked {
-            self.click_under_mouse(ui).map(BattleOrder::Click)
+            self.click_under_mouse(ui, &battle.battle).map(BattleOrder::Click)
         } else {
             None
         }
@@ -261,7 +264,8 @@ impl BattleScreen {
         let screen = &ui.screen;
         let state = &battle.battle;
         let layout = self.layout(screen);
-        let under_mouse = self.options.as_ref().and_then(|options| preview(state, options, self.click_under_mouse(ui)?));
+        let click = self.click_under_mouse(ui, state);
+        let under_mouse = self.options.as_ref().and_then(|options| preview(state, options, click?));
         let place = under_mouse.as_ref().and_then(|p| p.place);
         let playing = self.view.is_playing();
         // while an action is shown the panel and the arrow tell of the one who acts, not of the next one
@@ -301,6 +305,13 @@ impl BattleScreen {
         if let (Some(result), false) = (state.result(), playing) {
             self.results.draw(res, screen, &self.texts, &mut self.portraits, state, result.winner, &self.by_hand);
         }
+        let pointer = match (under_mouse, click) {
+            (Some(preview), _) => preview.pointer,
+            // units can be looked at only while the player chooses (`1718f0`)
+            (None, Some(click)) if self.options.is_some() => idle_pointer(state, click.cell),
+            _ => Pointer::Normal,
+        };
+        self.cursors.draw(pointer);
     }
 
     fn headline(&self, battle: &MapBattle, under_mouse: Option<&Preview>) -> String {
@@ -317,10 +328,10 @@ impl BattleScreen {
     }
 
     /// What a click would be now. `None` when the mouse is over the panel, not the field.
-    fn click_under_mouse(&self, ui: &Ui) -> Option<Click> {
+    fn click_under_mouse(&self, ui: &Ui, battle: &BattleState) -> Option<Click> {
         let shift = is_key_down(KeyCode::LeftShift) || is_key_down(KeyCode::RightShift);
-        let cell = self.view.cell_at(&self.layout(&ui.screen), mouse_position().into());
-        ui.pointer_is_free().then_some(Click { cell, melee: self.melee || shift })
+        let click = self.view.click_at(battle, &self.layout(&ui.screen), mouse_position().into(), self.melee || shift);
+        ui.pointer_is_free().then_some(click)
     }
 
     /// The field fills the window beside the panel.

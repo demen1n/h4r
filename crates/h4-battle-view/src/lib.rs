@@ -7,8 +7,10 @@
 //! - [`scenery`] — pictures of backdrops and obstacles;
 //! - [`view`] — the field with its scenery and units;
 //! - [`playback`] — an action's report as walks, blows and deaths over time;
+//! - [`cursors`] — the pictures of the mouse;
 //! - [`orders`] — what a click on the field means, and an action's result in words.
 
+pub mod cursors;
 pub mod files;
 pub mod ground;
 mod labels;

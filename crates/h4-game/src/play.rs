@@ -37,6 +37,7 @@ use h4_state::army::{ArmyId, Hero, Slot, Stack};
 use h4_state::map::{Content, ObjectId};
 use h4_state::{GameState, Standing};
 use h4_ui::Ui;
+use macroquad::prelude::show_mouse;
 
 use crate::actor_view::Actors;
 use crate::armies::ArmyLooks;
@@ -756,6 +757,8 @@ impl Play {
     pub fn draw_battle(&mut self, res: &Resources, ui: &Ui, fonts: &Fonts) {
         if let Some(Fight { battle, screen: Some(screen), .. }) = &mut self.battle {
             screen.draw(res, ui, fonts, battle);
+        } else {
+            show_mouse(true); // no screen, no pictures of the mouse
         }
     }
 
