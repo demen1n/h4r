@@ -4,10 +4,10 @@
 use h4_rules::battle::after_hit::AfterHit;
 use h4_rules::battle::action::{Action, ActionReport, Options, StrikeOption};
 use h4_rules::battle::area_shot::cell_center;
+use h4_rules::battle::attack_angles::angle_difference;
 use h4_rules::battle::melee::Striker;
 use h4_rules::battle::melee_command::StrikeReport;
 use h4_rules::battle::move_command::AttackOrder;
-use h4_rules::battle::path::flags;
 use h4_rules::battle::state::{BattleState, CombatEvent, UnitId, UnitKind};
 use h4_rules::battlefield::CombatFootprint;
 use h4_rules::heroes::BASE_CLASSES;
@@ -25,11 +25,19 @@ pub fn unit_at(battle: &BattleState, cell: (i32, i32)) -> Option<UnitId> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Click {
     pub cell: (i32, i32),
+    /// How far right of and below the middle of the unit there the mouse is, in pixels of the
+    /// field's picture. `None` in scripted orders.
+    pub from_middle: Option<(i32, i32)>,
     /// Strike the enemy there, even if the unit could shoot it (Shift is held).
     pub melee: bool,
 }
 
 impl Click {
+    /// A click on the middle of a cell.
+    pub fn on(cell: (i32, i32)) -> Click {
+        Click { cell, from_middle: None, melee: false }
+    }
+
     /// A click written as `x,y` or `x,y,melee`, for scripted orders.
     pub fn parse(text: &str) -> Option<Click> {
         let mut parts = text.split(',').map(str::trim);
@@ -39,42 +47,36 @@ impl Click {
             Some("melee") => true,
             Some(_) => return None,
         };
-        parts.next().is_none().then_some(Click { cell, melee })
+        parts.next().is_none().then_some(Click { melee, ..Click::on(cell) })
     }
 }
 
-/// The place to strike `target` from when the mouse is on `cell` of it: the one whose
-/// direction from the target's middle is closest to the mouse's, so pointing at a side of the
-/// target chooses that side. By direction and not by distance, as the places of one target
-/// are not equally far from it. Places that can be reached this turn come first; in the very
-/// middle the cheapest one wins. This rule is ours, how the game reads the mouse wasn't
-/// looked up.
-fn strike_place<'a>(
-    battle: &BattleState,
-    options: &'a Options,
-    target: UnitId,
-    cell: (i32, i32),
-) -> Option<&'a StrikeOption> {
-    let middle = |corner: (i32, i32), size: u8| {
-        let half = (f32::from(size) - 1.) / 2.;
-        (corner.0 as f32 + half, corner.1 as f32 + half)
+/// The place to strike `target` from (`16f4a0`): the one whose blow is nearest to the
+/// direction from the mouse to the target's middle, so pointing at a side of the target
+/// chooses that side.
+fn strike_place<'a>(battle: &BattleState, options: &'a Options, target: UnitId, click: Click) -> Option<&'a StrikeOption> {
+    let from_middle = match click.from_middle {
+        Some(offset) => offset,
+        None => {
+            // A scripted click has only the cell: take its middle, on flat ground.
+            let p = battle.unit(target)?.position?;
+            let half = (i32::from(p.size) - 1) as f32 / 2.;
+            let (x, y) = ((click.cell.0 - p.at.0) as f32 - half, (click.cell.1 - p.at.1) as f32 - half);
+            ((16. * (y - x)) as i32, (8. * (x + y)) as i32)
+        }
     };
-    let size = battle.unit(options.unit)?.position?.size;
-    let struck = battle.unit(target)?.position?;
-    let center = middle(struck.at, struck.size);
-    let mouse = (cell.0 as f32 - center.0, cell.1 as f32 - center.1);
-    // How far the place is turned from the mouse: the cosine of the angle between them,
-    // times the mouse's distance, which is the same for every place.
-    let toward_mouse = |place: &StrikeOption| {
-        let at = middle(place.stand_at, size);
-        let (x, y) = (at.0 - center.0, at.1 - center.1);
-        (x * mouse.0 + y * mouse.1) / x.hypot(y).max(1.)
-    };
+    let wanted = pointed_angle(from_middle);
     let places = options.strikes.iter().filter(|s| s.target == target);
-    places.min_by(|a, b| {
-        let nearer_turn = b.now.cmp(&a.now);
-        nearer_turn.then(toward_mouse(b).total_cmp(&toward_mouse(a))).then(a.cost.cmp(&b.cost))
-    })
+    // the first of equals, as in the game
+    places.min_by_key(|place| angle_difference(wanted, place.angle))
+}
+
+/// The angle of the blow for a mouse this far right of and below the target's middle. The
+/// game halves the height, although the field is drawn half as high as it is wide and
+/// doubling would undo that: so blows from the left and right take more of the target.
+fn pointed_angle(from_middle: (i32, i32)) -> i32 {
+    let (right, down) = (-from_middle.0, -from_middle.1 / 2);
+    45 + f64::from(down).atan2(f64::from(right)).to_degrees() as i32
 }
 
 /// What a click of the active unit means: shoot or strike an enemy there, otherwise walk.
@@ -96,15 +98,34 @@ pub fn action_at(battle: &BattleState, options: &Options, click: Click) -> Resul
     match target {
         Some(target) if !click.melee && options.shots.iter().any(|s| s.target == target) => Ok(Action::Shoot { target }),
         Some(target) => {
-            let place = strike_place(battle, options, target, cell).ok_or("no place to strike from")?;
+            let place = strike_place(battle, options, target, click).ok_or("no place to strike from")?;
             Ok(Action::Strike { target, stand_at: place.stand_at })
         }
         None => {
-            // The click is the center the unit should stand on: its corner is half a size back.
-            let half = i32::from(active.position.ok_or("not on the field")?.size) / 2;
-            Ok(Action::MoveTo { at: (cell.0 - half, cell.1 - half) })
+            let at = options.place_covering(cell).ok_or("the unit can't get there")?;
+            Ok(Action::MoveTo { at })
         }
     }
+}
+
+/// What the mouse looks like.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pointer {
+    /// Nothing to do here.
+    Normal,
+    /// Only a unit to look at.
+    Info,
+    Walk { turns: i32 },
+    Fly { turns: i32 },
+    /// The damage is divided by this.
+    Shoot { penalty: i32 },
+    /// The direction of the blow in degrees, and in how many turns it can fall.
+    Strike { angle: i32, turns: i32 },
+}
+
+/// The mouse where a click does nothing.
+pub fn idle_pointer(battle: &BattleState, cell: (i32, i32)) -> Pointer {
+    if unit_at(battle, cell).is_some() { Pointer::Info } else { Pointer::Normal }
 }
 
 /// What a click would do, to show before it is made.
@@ -113,27 +134,26 @@ pub struct Preview {
     pub place: Option<((i32, i32), u8)>,
     /// Whom it would hit.
     pub targets: Vec<UnitId>,
+    pub pointer: Pointer,
     pub text: String,
 }
 
 /// What a click of the active unit would do. `None` if nothing.
 pub fn preview(battle: &BattleState, options: &Options, click: Click) -> Option<Preview> {
     let size = battle.unit(options.unit)?.position?.size;
-    let too_far = |cost: u32| i64::from(cost) > i64::from(options.movement);
     match action_at(battle, options, click).ok()? {
         Action::MoveTo { at } => {
-            let reached = options.paths.map.cell(at)?;
-            if reached.flags & flags::REACHED == 0 || reached.flags & flags::OCCUPIED != 0 {
-                return None;
-            }
-            let text = if too_far(reached.cost) { "walk toward this place" } else { "walk here" };
-            Some(Preview { place: Some((at, size)), targets: Vec::new(), text: text.into() })
+            let turns = options.turns_to(battle, at);
+            let pointer = if options.flies() { Pointer::Fly { turns } } else { Pointer::Walk { turns } };
+            let text = if turns > 1 { "walk toward this place" } else { "walk here" };
+            Some(Preview { place: Some((at, size)), targets: Vec::new(), pointer, text: text.into() })
         }
         Action::Strike { target, stand_at } => {
             let place = options.strikes.iter().find(|s| s.target == target && s.stand_at == stand_at)?;
             let verb = if place.now { "strike" } else { "come closer to" };
             let text = format!("{verb} {}", name(battle, target));
-            Some(Preview { place: Some((stand_at, size)), targets: vec![target], text })
+            let pointer = Pointer::Strike { angle: place.angle, turns: options.turns_to(battle, stand_at) };
+            Some(Preview { place: Some((stand_at, size)), targets: vec![target], pointer, text })
         }
         Action::ShootArea { at } => {
             let hit = battle.caught_in(battle.blast(options.unit)?, cell_center(at));
@@ -145,13 +165,15 @@ pub fn preview(battle: &BattleState, options: &Options, click: Click) -> Option<
             };
             let careful = if friends > 0 { format!(", {friends} of ours") } else { String::new() };
             // The place shown is the cell the shot falls on.
-            Some(Preview { place: Some((at, 1)), targets: hit, text: format!("shoot here: {whom}{careful}") })
+            let pointer = Pointer::Shoot { penalty: battle.aim_penalty(options.unit, at)? };
+            Some(Preview { place: Some((at, 1)), targets: hit, pointer, text: format!("shoot here: {whom}{careful}") })
         }
         Action::Shoot { target } => {
             let shot = options.shots.iter().find(|s| s.target == target)?;
             let penalty = if shot.penalty > 1 { format!(", damage / {}", shot.penalty) } else { String::new() };
             let text = format!("shoot {}{penalty}", name(battle, target));
-            Some(Preview { place: None, targets: vec![target], text })
+            let pointer = Pointer::Shoot { penalty: shot.penalty };
+            Some(Preview { place: None, targets: vec![target], pointer, text })
         }
         Action::Wait | Action::Defend => None,
     }
@@ -301,7 +323,7 @@ mod tests {
         let (target, corner) = enemy(&battle, &options);
         // The cells in the middle of the target's four sides.
         for (dx, dy) in [(0, 1), (3, 2), (1, 0), (2, 3)] {
-            let click = Click { cell: (corner.0 + dx, corner.1 + dy), melee: false };
+            let click = Click::on((corner.0 + dx, corner.1 + dy));
             let Action::Strike { target: struck, stand_at } = action_at(&battle, &options, click).unwrap() else {
                 panic!("not a strike");
             };
@@ -320,20 +342,46 @@ mod tests {
     }
 
     #[test]
+    fn the_mouse_picks_the_direction_of_the_blow() {
+        // from the left the blow goes east, from the right west
+        assert_eq!(pointed_angle((-40, 0)), 45);
+        assert_eq!(pointed_angle((40, 0)), 225);
+        // from above south, from below north
+        assert_eq!(pointed_angle((0, -40)), 135);
+        assert_eq!(pointed_angle((0, 40)), -45);
+        // the height counts for half
+        assert_eq!(pointed_angle((-20, -40)), 90);
+    }
+
+    #[test]
+    fn the_unit_goes_where_it_covers_the_cell_pointed_at() {
+        let battle = duel("pikeman");
+        let options = options(&battle).unwrap();
+        let from = battle.unit(options.unit).unwrap().position.unwrap().at;
+        // its own cells are no place to go
+        assert!(action_at(&battle, &options, Click::on(from)).is_err());
+        let cell = (from.0 + 10, from.1);
+        let shown = preview(&battle, &options, Click::on(cell)).unwrap();
+        let (at, size) = shown.place.unwrap();
+        assert!(CombatFootprint { size }.contains(cell.0 - at.0, cell.1 - at.1));
+        assert_eq!(shown.pointer, Pointer::Walk { turns: 1 });
+    }
+
+    #[test]
     fn a_shooter_strikes_only_when_told_to() {
         let battle = duel("crossbowman");
         let options = options(&battle).unwrap();
         let (target, cell) = enemy(&battle, &options);
         let cell = (cell.0 + 1, cell.1 + 1);
-        assert_eq!(action_at(&battle, &options, Click { cell, melee: false }), Ok(Action::Shoot { target }));
-        let strike = action_at(&battle, &options, Click { cell, melee: true });
+        assert_eq!(action_at(&battle, &options, Click::on(cell)), Ok(Action::Shoot { target }));
+        let strike = action_at(&battle, &options, Click { melee: true, ..Click::on(cell) });
         assert!(matches!(strike, Ok(Action::Strike { target: t, .. }) if t == target), "{strike:?}");
     }
 
     #[test]
     fn clicks_are_read_from_text() {
-        assert_eq!(Click::parse("50, 40"), Some(Click { cell: (50, 40), melee: false }));
-        assert_eq!(Click::parse("50,40,melee"), Some(Click { cell: (50, 40), melee: true }));
+        assert_eq!(Click::parse("50, 40"), Some(Click::on((50, 40))));
+        assert_eq!(Click::parse("50,40,melee"), Some(Click { melee: true, ..Click::on((50, 40)) }));
         for wrong in ["w", "50", "50,x", "50,40,shoot", "50,40,melee,1"] {
             assert_eq!(Click::parse(wrong), None, "{wrong}");
         }

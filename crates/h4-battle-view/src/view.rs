@@ -17,7 +17,7 @@ use h4_rules::battle::action::ActionReport;
 use h4_rules::battle::ground_heights::Heights;
 use h4_rules::battle::scenery::Scenery as PlacedScenery;
 use h4_rules::battle::state::{BattleState, BattleUnit, CombatEvent, UnitId, UnitKind};
-use h4_rules::battlefield::CombatFootprint;
+use h4_rules::battlefield::{CombatFootprint, FLAG_NO_GRID};
 use h4_rules::effects::effect;
 use h4_rules::spells;
 use h4_ui::Screen;
@@ -27,6 +27,8 @@ use crate::files::BattleData;
 use crate::ground;
 use crate::labels::{Content, Label, Labels};
 use crate::playback::{Clip, Clips, Effect, Playback, Shown, SpellClip, Tint, WalkLengths};
+use crate::orders::{unit_at, Click};
+use crate::shading::{grid_colors, GridColors, REACH};
 use crate::scenery::{cell_corner, draw_part, load_scenery, texture, Scenery, SceneryPart};
 
 /// Size of the battlefield picture in its own pixels.
@@ -100,17 +102,10 @@ impl Relief {
     }
 
     fn fill_cell(&self, layout: &Layout, x: i32, y: i32, color: Color) {
-        let [a, b, c, d] = self.diamond(x, y).map(|p| layout.to_window(p));
+        // Half of a cell at the side is off the picture: its corner there goes to the edge.
+        let [a, b, c, d] = self.diamond(x, y).map(|p| layout.to_window(vec2(p.x.clamp(0., FIELD.x), p.y)));
         draw_triangle(a, b, c, color);
         draw_triangle(a, c, d, color);
-    }
-
-    fn outline_cell(&self, layout: &Layout, x: i32, y: i32, color: Color) {
-        let corners = self.diamond(x, y).map(|p| layout.to_window(p));
-        for i in 0..4 {
-            let (a, b) = (corners[i], corners[(i + 1) % 4]);
-            draw_line(a.x, a.y, b.x, b.y, 1., color);
-        }
     }
 }
 
@@ -317,8 +312,10 @@ pub struct Marks {
     pub targets: Vec<UnitId>,
     /// A place to stand, as a footprint corner and size: where a click would lead.
     pub place: Option<((i32, i32), u8)>,
-    /// Outline the free cells and darken the blocked ones, also under scenery.
+    /// Show the cells, also under scenery.
     pub grid: bool,
+    /// Cells to show as within reach (`Options::reach`).
+    pub reach: Vec<(i32, i32)>,
 }
 
 /// Everything needed to draw one battle.
@@ -330,6 +327,7 @@ pub struct BattleView {
     pictures: HashMap<usize, Scenery>,
     sprites: Sprites,
     playback: Playback,
+    grid_colors: GridColors,
     labels: Labels,
     rings: Rings,
 }
@@ -408,6 +406,7 @@ impl BattleView {
             pictures,
             sprites: Sprites::default(),
             playback: Playback::new(battle),
+            grid_colors: grid_colors(res, battle.field())?,
             labels: Labels::load(res, colors)?,
             rings: Rings::default(),
         })
@@ -427,6 +426,18 @@ impl BattleView {
     /// The cell under a point of the window. May be off the field.
     pub fn cell_at(&self, layout: &Layout, point: Vec2) -> (i32, i32) {
         self.relief.cell_at(layout.to_field(point))
+    }
+
+    /// A click at a point of the window.
+    pub fn click_at(&self, battle: &BattleState, layout: &Layout, point: Vec2, melee: bool) -> Click {
+        let cell = self.cell_at(layout, point);
+        let under = unit_at(battle, cell).and_then(|id| battle.unit(id)?.position);
+        let from_middle = under.map(|p| {
+            let half = f32::from(p.size) / 2.;
+            let offset = layout.to_field(point) - self.relief.point(p.at.0 as f32 + half, p.at.1 as f32 + half);
+            (offset.x as i32, offset.y as i32)
+        });
+        Click { cell, from_middle, melee }
     }
 
     pub fn is_playing(&self) -> bool {
@@ -455,7 +466,10 @@ impl BattleView {
             ..Default::default()
         });
         if marks.grid {
-            draw_grid(battle, &self.relief, layout);
+            draw_grid(battle, &self.grid_colors, &self.relief, layout);
+        }
+        for &(x, y) in &marks.reach {
+            self.relief.fill_cell(layout, x, y, REACH);
         }
 
         let (standing, fallen): (Vec<_>, Vec<_>) = battle
@@ -572,16 +586,15 @@ fn label_content(picture: &UnitPicture) -> Content {
     }
 }
 
-/// The grid: outlines of the free cells, the blocked ones darkened.
-fn draw_grid(battle: &BattleState, relief: &Relief, layout: &Layout) {
+/// The grid: a checkerboard over the whole field, also under scenery (`188890`).
+fn draw_grid(battle: &BattleState, colors: &GridColors, relief: &Relief, layout: &Layout) {
     let field = battle.field();
     for x in 0..field.row_count() as i32 {
         let Some((start, end)) = field.row_bounds(x) else { continue };
         for y in start..end {
-            if field.is_blocked(x, y, None) {
-                relief.fill_cell(layout, x, y, Color::new(0., 0., 0., 0.35));
-            } else {
-                relief.outline_cell(layout, x, y, Color::new(1., 1., 1., 0.12));
+            let hidden = field.cell(x, y).is_some_and(|cell| cell.surface.flags & FLAG_NO_GRID != 0);
+            if let Some(color) = colors[((x + y) & 1) as usize].filter(|_| !hidden) {
+                relief.fill_cell(layout, x, y, color);
             }
         }
     }
