@@ -8,6 +8,7 @@
 //! alive. What comes back at the attacker, and kills that aren't damage, waits until the
 //! whole list is through; vampires drink in between.
 
+use super::luck::TargetLuck;
 use super::state::{BattleState, Losses, UnitId};
 use super::unit_effects::damage_through_resistance;
 use crate::abilities;
@@ -49,6 +50,8 @@ pub struct Hit {
     pub damage: i32,
     /// The victim blocked it ([`super::block`]): no damage, but the rest still happens.
     pub blocked: bool,
+    /// What the victim's luck did to the damage.
+    pub luck: TargetLuck,
     /// Creatures in the striking stack at that moment.
     pub strikers: i32,
     pub ranged: bool,
