@@ -15,7 +15,7 @@ use h4_rules::heroes::{adv_model_name, BASE_CLASSES, CLASSES};
 use h4_rules::skills::{primary_of, PRIMARY};
 use h4_rules::tables::Tables;
 use h4_state::army::{Army, ArmyId, Hero, Skill, Slot};
-use h4_ui::{font_for_height, Align, Button, Ink, Layers, Screen, TextFont, Ui};
+use h4_ui::{font_for_height, Align, Button, ButtonLook, Ink, Layers, Screen, TextFont, Ui};
 use macroquad::prelude::{vec2, Color, Rect, Vec2, WHITE};
 
 use crate::portraits::{PortraitSize, Portraits};
@@ -113,6 +113,15 @@ impl HeroWindow {
             let inner = Rect::new(area.x + 10., area.y + 8., area.w - 20., area.h - 16.);
             scene.fonts.text.draw_in(&ui.screen, &text, inner, Align::Left, Ink::light(WHITE));
         }
+        let book = self.window.place("SpellBook_Released")?.offset(corner);
+        let (look, opened) = ui.button("hero_book", book, true);
+        let picture = match look {
+            ButtonLook::Pressed => "SpellBook_Pressed",
+            ButtonLook::Highlighted => "SpellBook_Highlighted",
+            _ => "SpellBook_Released",
+        };
+        self.window.draw(&ui.screen, picture, corner);
+        order = order.or(opened.then_some(WindowOrder::Spells));
         let at = self.window.place("ok_button")?.point() + corner;
         let (look, clicked) = ui.button("hero_ok", self.ok.area(at), true);
         self.ok.draw(&ui.screen, at, look);
@@ -169,7 +178,7 @@ impl HeroWindow {
         number("Speed", stats.speed.to_string());
         let steps = sum(hero, |does| if let Does::CombatMovement(n) = does { Some(n) } else { None });
         number("Move", (HERO_MOVE + steps / 100).to_string());
-        number("Spell_Points", stats.spell_points.to_string());
+        number("Spell_Points", format!("{}/{}", hero.spell_points, stats.spell_points));
         let shoots = stats.abilities.contains(&abilities::RANGED);
         number("Shots", if shoots { stats.shots.to_string() } else { "-".into() });
     }

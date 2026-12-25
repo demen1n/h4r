@@ -174,8 +174,12 @@ impl<'a> GuildDraw<'a> {
 /// Schools of the two libraries by town type (VA `0x995d38`).
 const LIBRARY_SCHOOLS: [[usize; 2]; STRONGHOLD] = [[4, 1], [0, 2], [1, 3], [2, 4], [3, 0]];
 
-/// Level of the mage guild, 0 without one.
+/// Level of the mage guild, 0 without one. Maps mark guilds as built even in strongholds,
+/// which can't have them; those don't count.
 pub fn guild_level(town: &Town) -> usize {
+    if town.town_type >= STRONGHOLD {
+        return 0;
+    }
     (1..=LEVELS).rev().find(|level| town.built.contains(MAGE_GUILD_1 + level - 1)).unwrap_or(0)
 }
 

@@ -22,6 +22,7 @@ mod battle_screen;
 mod flags;
 mod fonts;
 mod hero_window;
+mod magic_window;
 mod mover;
 mod object_view;
 mod play;
@@ -127,7 +128,8 @@ impl Order {
     /// `col,row`, `end`, `tab`, `town`, `inspect` (a hero), `save`, `load` or `level`; in a battle `x,y`,
     /// `x,y,melee`, `w`, `d`, `melee` or `auto`; in a window `build N`, `hire DWELLING [COUNT]`,
     /// `give SLOT`, `take SLOT`, `out`, `page`, `gold`, `learn`, `hero SLOT`,
-    /// `skill N` (of the offered ones, from 0), `wear N` (of the backpack), `strip PLACE` or `close`. Anything else is skipped.
+    /// `skill N` (of the offered ones, from 0), `wear N` (of the backpack), `strip PLACE` `spells` (the book of a hero or a town), `bookmark N`, `turn PAGE`
+    /// or `close`. Anything else is skipped.
     fn parse(s: &str) -> Option<Order> {
         let words: Vec<&str> = s.split_whitespace().collect();
         let number = |i: usize| words.get(i)?.parse::<usize>().ok();
@@ -143,6 +145,9 @@ impl Order {
             "learn" => Some(WindowOrder::Learn),
             "wear" => Some(WindowOrder::PutOn(number(1)?)),
             "strip" => Some(WindowOrder::TakeOff(number(1)?)),
+            "spells" => Some(WindowOrder::Spells),
+            "bookmark" => Some(WindowOrder::Choose(number(1)?)),
+            "turn" => Some(WindowOrder::TurnTo(number(1)?)),
             "close" => Some(WindowOrder::Close),
             _ => None,
         };
@@ -628,6 +633,7 @@ async fn main() {
                 (KeyCode::O, WindowOrder::MarchOut),
                 (KeyCode::G, WindowOrder::TakeGold),
                 (KeyCode::E, WindowOrder::Learn),
+                (KeyCode::S, WindowOrder::Spells),
             ];
             for (_, order) in by_key.into_iter().filter(|&(code, _)| key(code)) {
                 play.window_order(order);

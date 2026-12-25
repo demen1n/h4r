@@ -43,6 +43,7 @@ use crate::armies::ArmyLooks;
 use crate::battle_screen::{BattleOrder, BattleScreen};
 use crate::fonts::Fonts;
 use crate::mover::Mover;
+use crate::magic_window::BOOKMARKS;
 use crate::windows::{color_name, describe, gem_effect, standing_line, Window, WindowOrder};
 use crate::world::Pos;
 
@@ -530,6 +531,40 @@ impl Play {
                     self.window = Some(Window::Hero { army, slot });
                 }
                 is_hero.then_some(()).ok_or_else(|| format!("no hero in slot {slot}"))
+            }
+            (Window::Hero { army, slot }, WindowOrder::Spells) => {
+                self.window = Some(Window::Book { army, slot, bookmark: 0, page: 0 });
+                Ok(())
+            }
+            (Window::Book { army, slot, .. }, WindowOrder::Choose(bookmark)) if bookmark < BOOKMARKS.len() => {
+                self.window = Some(Window::Book { army, slot, bookmark, page: 0 });
+                Ok(())
+            }
+            (Window::Book { army, slot, bookmark, .. }, WindowOrder::TurnTo(page)) => {
+                self.window = Some(Window::Book { army, slot, bookmark, page });
+                Ok(())
+            }
+            (Window::Book { army, slot, .. }, WindowOrder::OtherPage) => {
+                self.window = Some(Window::Hero { army, slot });
+                Ok(())
+            }
+            (Window::Buildings { town }, WindowOrder::Spells) => {
+                let guild = match self.state.object(town).map(|o| &o.content) {
+                    Some(Content::Town(town)) => magic::guild_level(town),
+                    _ => 0,
+                };
+                if guild > 0 {
+                    self.window = Some(Window::Guild { town, page: 0 });
+                }
+                (guild > 0).then_some(()).ok_or_else(|| "no mage guild here".into())
+            }
+            (Window::Guild { town, .. }, WindowOrder::TurnTo(page)) if page < 2 => {
+                self.window = Some(Window::Guild { town, page });
+                Ok(())
+            }
+            (Window::Guild { town, .. }, WindowOrder::OtherPage) => {
+                self.window = Some(Window::Buildings { town });
+                Ok(())
             }
             (Window::Hero { army, slot }, WindowOrder::PutOn(index)) => {
                 let put_on = match hero_in(&mut self.state, army, slot) {
