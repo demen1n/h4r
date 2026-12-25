@@ -138,8 +138,8 @@ fn choices_of_people_and_others() {
     assert_eq!(next_choice(&mut state, &tables, &mut rng), Some((own, 2)));
     assert_eq!((hero_of(&state, own).offered, rng.state), (offered.clone(), before));
 
-    assert!(choose(&mut state, own, 2, 3).is_err());
-    let learned = choose(&mut state, own, 2, 0).unwrap();
+    assert!(choose(&mut state, own, 2, 3, &mut rng).is_err());
+    let learned = choose(&mut state, own, 2, 0, &mut rng).unwrap();
     let hero = hero_of(&state, own);
     assert_eq!(hero.skills.get(&offered[0].skill), Some(&offered[0].mastery));
     assert_eq!((learned.new_class, hero.advanced_class, hero.class), (Some(11), Some(11), 0));

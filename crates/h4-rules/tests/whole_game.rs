@@ -127,7 +127,7 @@ impl Game<'_> {
         }
         // the first skill offered is as good as any
         while let Some((army, slot)) = skills::next_choice(&mut self.state, &self.files.tables, &mut self.rng) {
-            skills::choose(&mut self.state, army, slot, 0).unwrap();
+            skills::choose(&mut self.state, army, slot, 0, &mut self.rng).unwrap();
             self.done[4] += 1;
         }
         standing::update(&mut self.state);

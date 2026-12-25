@@ -48,7 +48,7 @@ pub mod skill {
 }
 
 /// The secondary skills that add spell points (VA `0x989000`).
-const SPELL_POINT_SKILLS: [u8; 5] = [21, 24, 27, 30, 33];
+pub(crate) const SPELL_POINT_SKILLS: [u8; 5] = [21, 24, 27, 30, 33];
 
 // Each table starts with the value without the skill, then basic .. grandmaster.
 /// Defense by `TOUGHNESS` (VA `0x989170`).

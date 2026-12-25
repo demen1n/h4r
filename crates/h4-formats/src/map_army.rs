@@ -107,6 +107,8 @@ pub struct Hero {
     /// (`h4_rules::hero_stats::SKILLS`): -1 none, 0 basic .. 4 grandmaster. `None` if the
     /// map stores no skills; the game then gives the starting skills of the class.
     pub skills: Option<[i8; SKILL_COUNT]>,
+    /// The spells the hero knows besides those its skills bring.
+    pub spells: SpellSet,
     /// Artifacts in the 14 equipment slots.
     pub equipped: Vec<Option<u16>>,
     pub backpack: Vec<u16>,
@@ -146,7 +148,7 @@ pub(crate) fn read_hero(r: &mut Reader) -> Result<Hero> {
     } else {
         None
     };
-    read_spell_set(r)?;
+    let spells = read_spell_set(r)?;
     // rva 72f8d0: 14 equipment slots, each a presence byte and an artifact
     let mut equipped = Vec::with_capacity(14);
     for _ in 0..14 {
@@ -169,6 +171,7 @@ pub(crate) fn read_hero(r: &mut Reader) -> Result<Hero> {
         name,
         biography,
         skills,
+        spells,
         equipped,
         backpack,
         events,
@@ -177,14 +180,29 @@ pub(crate) fn read_hero(r: &mut Reader) -> Result<Hero> {
 
 /// A set of spells (rva `865e40` -> `865bf0`): u8 version, then a bit set.
 /// Version 0 has 184 bits (23 bytes); versions 1 and 2 have 24 bytes.
-pub(crate) fn read_spell_set(r: &mut Reader) -> Result<Vec<u8>> {
+pub(crate) fn read_spell_set(r: &mut Reader) -> Result<SpellSet> {
     let at = r.pos;
     let bytes = match r.u8()? {
         0 => 23,
         1 | 2 => 24,
         v => return bad(format!("spell set: unknown version {v} at {at:#x}")),
     };
-    Ok(r.take(bytes)?.to_vec())
+    Ok(SpellSet(r.take(bytes)?.to_vec()))
+}
+
+/// A set of spells as maps store it: bit i of the bytes, the lowest first, is spell i of the
+/// game's enum (`h4_rules::spells::KEYWORDS`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SpellSet(pub Vec<u8>);
+
+impl SpellSet {
+    pub fn contains(&self, spell: usize) -> bool {
+        self.0.get(spell / 8).is_some_and(|byte| byte >> (spell % 8) & 1 == 1)
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = usize> + '_ {
+        (0..self.0.len() * 8).filter(|&spell| self.contains(spell))
+    }
 }
 
 /// A set of skills (rva `858150`): u8 version 0, then 5 bytes (36 bits).

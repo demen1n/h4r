@@ -23,6 +23,7 @@ use h4_rules::artifacts;
 use h4_rules::creatures::KEYWORDS;
 use h4_rules::equipment;
 use h4_rules::heroes::CLASSES;
+use h4_rules::magic;
 use h4_rules::map_battle::MapBattle;
 use h4_rules::movement::{self, MoveEvent, Obstacle};
 use h4_rules::objects::{self, VisitEvent};
@@ -379,6 +380,7 @@ impl Play {
                         said.push(format!("+{} experience{level}", h.experience));
                     }
                 }
+                VisitEvent::LearnedSpells { army, slot, spells } => said.push(self.learned(army, slot, &spells)),
                 VisitEvent::Captured { object, .. } => {
                     let name = self.state.object(object).map_or(String::new(), object_name);
                     said.push(format!("{} owns {name} now", color_name(self.color())));
@@ -475,7 +477,7 @@ impl Play {
             // the level is gained: something has to be learnt
             (Window::Skill { .. }, WindowOrder::Close) => Ok(()),
             (Window::Skill { army, slot }, WindowOrder::Choose(index)) => {
-                skills::choose(&mut self.state, army, slot, index).map(|learned| {
+                skills::choose(&mut self.state, army, slot, index, &mut self.rng).map(|learned| {
                     self.window = None;
                     let class = learned.new_class.and_then(|c| CLASSES.get(c));
                     let class = class.map_or(String::new(), |c| format!(", now a {}", c.keyword.replace('_', " ")));
@@ -580,6 +582,23 @@ impl Play {
         Ok(())
     }
 
+    /// The garrison somebody was just put into.
+    fn town_garrison(&self, to: Place) -> Option<ArmyId> {
+        let Place::Garrison(object) = to else { return None };
+        self.state.garrison(object).map(|g| g.id)
+    }
+
+    /// Who learned which spells, for the message line.
+    fn learned(&self, army: ArmyId, slot: usize, spells: &[u8]) -> String {
+        let hero = match self.state.army(army).and_then(|a| a.army.slots[slot].as_ref()) {
+            Some(Slot::Hero(hero)) => hero.name.as_str(),
+            _ => "a hero",
+        };
+        let names: Vec<&str> =
+            spells.iter().filter_map(|&s| self.tables.spells.get(usize::from(s))).map(|s| s.name.as_str()).collect();
+        format!("{hero} learns {}", names.join(", "))
+    }
+
     fn transfer(&mut self, from: ArmyId, slot: usize, half: bool, to: Place) -> Result<(), String> {
         let member = self.state.army(from).and_then(|a| a.army.slots.get(slot)).and_then(Option::as_ref);
         let count = match member {
@@ -588,6 +607,14 @@ impl Play {
         };
         armies::transfer(&mut self.state, from, slot, count, to).map_err(|e| e.to_string())?;
         self.figures_stale = true;
+        // whoever comes into a town reads its books
+        if let (Place::Garrison(town), Some(garrison)) = (to, self.town_garrison(to)) {
+            let learned = magic::teach(&mut self.state, town, &[garrison], &self.tables.spells);
+            let said: Vec<String> = learned.iter().map(|(army, slot, spells)| self.learned(*army, *slot, spells)).collect();
+            if !said.is_empty() {
+                self.message = said.join("; ");
+            }
+        }
         // an army that gave away its last member is gone
         if let Some(Window::Troops { other, army, .. }) = &mut self.window {
             for id in [other, army] {

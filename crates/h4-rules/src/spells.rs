@@ -52,7 +52,7 @@ const FLAG_COLUMNS: [(&str, u32); 16] = [
 ];
 
 /// The schools as the table names them, in the order of the town types.
-const SCHOOLS: [&str; 6] = ["life", "order", "death", "chaos", "nature", "might"];
+pub(crate) const SCHOOLS: [&str; 6] = ["life", "order", "death", "chaos", "nature", "might"];
 
 impl SpellTable {
     pub fn from_table(table: &Table) -> Result<SpellTable, String> {

@@ -41,6 +41,7 @@ pub mod effects;
 pub mod equipment;
 pub mod hero_stats;
 pub mod heroes;
+pub mod magic;
 pub mod map_battle;
 pub mod missiles;
 pub mod movement;
