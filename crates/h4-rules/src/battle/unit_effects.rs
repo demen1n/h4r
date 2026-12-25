@@ -108,7 +108,8 @@ fn cancels(id: u8) -> &'static [u8] {
 const MIRTH: u8 = 0x67;
 
 /// Resistance to magic that a unit has by itself, percent (`+0xac`; creatures `23e230`,
-/// heroes `3337e0`: each artifact stops its share of what the skill lets through).
+/// heroes `3337e0`: each artifact stops its share of what the skill lets through,
+/// the towns' magic dampeners theirs of the rest).
 fn own_resistance(unit: &BattleUnit) -> i32 {
     match &unit.kind {
         UnitKind::Creature { creature, .. } => match creatures::KEYWORDS.get(*creature) {
@@ -124,7 +125,8 @@ fn own_resistance(unit: &BattleUnit) -> i32 {
                 (Whom::Wearer | Whom::Everybody, Does::MagicResistance(n)) => stopped + (100 - stopped) * n / 100,
                 _ => stopped,
             });
-            skill + artifacts * (100 - skill) / 100
+            let own = skill + artifacts * (100 - skill) / 100;
+            own + (100 - own) * unit.body.dampening / 100
         }
     }
 }

@@ -20,7 +20,11 @@ use crate::equipment;
 use crate::hero_stats::{keep_health_share, stats_of_hero};
 use crate::movement;
 use crate::placement::DIFFICULTY_STRENGTH;
+use crate::special_buildings;
 use crate::tables::Tables;
+
+/// The town type whose grail helps necromancy ([`crate::creatures::TOWN_TYPES`]).
+const DEATH: usize = 2;
 
 /// What is left of one army member when the battle ends.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -135,9 +139,8 @@ pub fn settle(
             mastery: hero.skills[&SKILL_NECROMANCY],
             level: hero.level,
             artifacts_percent: skill_power(&hero, SKILL_NECROMANCY),
-            // Our state doesn't know what is built in towns yet.
-            towns_percent: 0,
-            death_grail: false,
+            towns_percent: won.owner.map_or(0, |color| special_buildings::necromancy_bonus(state, color)),
+            death_grail: won.owner.is_some_and(|color| special_buildings::has_grail(state, color, DEATH)),
         };
         let mut bodies = Vec::new();
         for slot in killed {
@@ -325,7 +328,7 @@ pub(crate) fn give_experience(army: &mut MapArmy, amount: i32) -> Result<Vec<Her
 
 /// Bring the hero's level up to its experience; returns the levels gained. Each level
 /// also gives a skill to choose: here they are only counted, see [`crate::skills`].
-fn raise_level(hero: &mut Hero) -> u32 {
+pub(crate) fn raise_level(hero: &mut Hero) -> u32 {
     let reached = level_for_experience(hero.experience);
     let mut gained = 0;
     while hero.level < reached {

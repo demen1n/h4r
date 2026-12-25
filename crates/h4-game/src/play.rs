@@ -29,12 +29,14 @@ use h4_rules::movement::{self, MoveEvent, Obstacle};
 use h4_rules::objects::{self, VisitEvent};
 use h4_rules::random::GlobalRandom;
 use h4_rules::skills;
+use h4_rules::special_buildings::{self, Gift};
 use h4_rules::standing::{self, StandingEvent};
 use h4_rules::tables::Tables;
 use h4_rules::turns::{self, TurnEvent};
 use h4_rules::tavern;
+use h4_rules::towns::building::{ARENA, GROVE, TRAINING_GROUNDS};
 use h4_rules::towns::{self, TownError};
-use h4_state::army::{ArmyId, Hero, Slot, Stack};
+use h4_state::army::{ArmyId, Hero, Slot, Stack, SLOTS};
 use h4_state::map::{Content, ObjectId};
 use h4_state::{GameState, Standing};
 use h4_ui::Ui;
@@ -384,7 +386,7 @@ impl Play {
                         said.push(format!("+{} experience{level}", h.experience));
                     }
                 }
-                VisitEvent::LearnedSpells { army, slot, spells } => said.push(self.learned(army, slot, &spells)),
+                VisitEvent::TownGave { army, slot, gift } => said.push(self.gift_text(army, slot, &gift)),
                 VisitEvent::Captured { object, .. } => {
                     let name = self.state.object(object).map_or(String::new(), object_name);
                     said.push(format!("{} owns {name} now", color_name(self.color())));
@@ -594,7 +596,28 @@ impl Play {
                 }
                 there.then_some(()).ok_or_else(|| TownError::NoSuchHero.to_string())
             }
-            (Window::Guild { town, .. } | Window::Tavern { town, .. }, WindowOrder::OtherPage) => {
+            (Window::Buildings { town }, WindowOrder::Vortex) => match self.state.object(town).map(|o| &o.content) {
+                Some(Content::Town(t)) if !t.built.contains(towns::building::MANA_VORTEX) => Err(TownError::NoVortex.to_string()),
+                Some(Content::Town(t)) if t.days_to_vortex > 0 => {
+                    Err(format!("{} ({} days left)", TownError::VortexRests, t.days_to_vortex))
+                }
+                _ => {
+                    self.window = Some(Window::Vortex { town });
+                    Ok(())
+                }
+            },
+            (Window::Vortex { town }, WindowOrder::Choose(index)) => {
+                // the slots of all armies here in one row
+                let armies = special_buildings::guests(&self.state, town, self.color());
+                let army = armies.get(index / SLOTS).copied().ok_or_else(|| TownError::NoSuchHero.to_string());
+                army.and_then(|army| {
+                    special_buildings::use_vortex(&mut self.state, town, army, index % SLOTS).map_err(|e| e.to_string())?;
+                    self.window = Some(Window::Buildings { town });
+                    self.message = "twice the spell points".into();
+                    Ok(())
+                })
+            }
+            (Window::Guild { town, .. } | Window::Tavern { town, .. } | Window::Vortex { town }, WindowOrder::OtherPage) => {
                 self.window = Some(Window::Buildings { town });
                 Ok(())
             }
@@ -655,11 +678,18 @@ impl Play {
         self.state.garrison(object).map(|g| g.id)
     }
 
-    /// Who learned which spells, for the message line.
-    fn learned(&self, army: ArmyId, slot: usize, spells: &[u8]) -> String {
+    /// What a town gave to whom, for the message line.
+    fn gift_text(&self, army: ArmyId, slot: usize, gift: &Gift) -> String {
         let hero = match self.state.army(army).and_then(|a| a.army.slots[slot].as_ref()) {
             Some(Slot::Hero(hero)) => hero.name.as_str(),
             _ => "a hero",
+        };
+        let spells = match gift {
+            Gift::Spells(spells) => spells,
+            Gift::Building(GROVE) => return format!("{hero}: +3 spell points"),
+            Gift::Building(ARENA) => return format!("{hero}: +3 defense"),
+            Gift::Building(TRAINING_GROUNDS) => return format!("{hero}: +3 attack"),
+            Gift::Building(_) => return format!("{hero}: +1000 experience"),
         };
         let names: Vec<&str> =
             spells.iter().filter_map(|&s| self.tables.spells.get(usize::from(s))).map(|s| s.name.as_str()).collect();
@@ -674,10 +704,10 @@ impl Play {
         };
         armies::transfer(&mut self.state, from, slot, count, to).map_err(|e| e.to_string())?;
         self.figures_stale = true;
-        // whoever comes into a town reads its books
+        // whoever comes into a town reads its books and visits its schools
         if let (Place::Garrison(town), Some(garrison)) = (to, self.town_garrison(to)) {
-            let learned = magic::teach(&mut self.state, town, &[garrison], &self.tables.spells);
-            let said: Vec<String> = learned.iter().map(|(army, slot, spells)| self.learned(*army, *slot, spells)).collect();
+            let gifts = special_buildings::welcome(&mut self.state, town, &[garrison], &self.tables);
+            let said: Vec<String> = gifts.iter().map(|(army, slot, gift)| self.gift_text(*army, *slot, gift)).collect();
             if !said.is_empty() {
                 self.message = said.join("; ");
             }
