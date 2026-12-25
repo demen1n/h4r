@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 
 /// Version of the state layout. Saved games will store it, so an old save can be told
 /// apart from a new one; raise it whenever a field changes meaning or is added.
-pub const VERSION: u32 = 6;
+pub const VERSION: u32 = 7;
 
 /// Player color as in the game and its maps: 0..=5. Objects with no owner have `None`
 /// in our state (the maps store 6 for "nobody").
@@ -90,6 +90,19 @@ pub struct GameState {
     pub standing: Standing,
     /// Skills heroes may learn in this game, bit i = skill i of the game's enum.
     pub allowed_skills: u64,
+    /// Which of the game's own heroes have come to the map.
+    pub heroes_used: HeroesUsed,
+}
+
+/// Which of the game's own heroes (`h4_rules::standard_heroes`) have come to the map, so that
+/// the next one is somebody else.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HeroesUsed {
+    /// By portrait: whether the map lets it be chosen. `None`: the game's table decides.
+    pub allowed: Option<Vec<bool>>,
+    /// By row of the table: how many heroes have its portrait, and how many its name.
+    pub portraits: Vec<u32>,
+    pub names: Vec<u32>,
 }
 
 impl GameState {
@@ -108,6 +121,7 @@ impl GameState {
             next_object_id: 1,
             standing: Standing::Open,
             allowed_skills: u64::MAX,
+            heroes_used: HeroesUsed::default(),
         }
     }
 

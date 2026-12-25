@@ -146,6 +146,7 @@ pub fn from_map(
     let mut state = GameState::new(ground(map), players);
     state.difficulty = setup.difficulty;
     state.allowed_skills = body.allowed_skills.unwrap_or(u64::MAX);
+    state.heroes_used = placements.heroes_used.clone();
 
     let mut guilds = GuildDraw::new(&tables.spells, body.allowed_spells.as_ref());
     for (i, o) in body.objects.iter().enumerate() {

@@ -58,5 +58,6 @@ pub mod spells;
 pub mod standard_heroes;
 pub mod standing;
 pub mod tables;
+pub mod tavern;
 pub mod towns;
 pub mod turns;

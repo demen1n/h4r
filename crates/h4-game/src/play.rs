@@ -32,7 +32,8 @@ use h4_rules::skills;
 use h4_rules::standing::{self, StandingEvent};
 use h4_rules::tables::Tables;
 use h4_rules::turns::{self, TurnEvent};
-use h4_rules::towns;
+use h4_rules::tavern;
+use h4_rules::towns::{self, TownError};
 use h4_state::army::{ArmyId, Hero, Slot, Stack};
 use h4_state::map::{Content, ObjectId};
 use h4_state::{GameState, Standing};
@@ -44,6 +45,7 @@ use crate::battle_screen::{BattleOrder, BattleScreen};
 use crate::fonts::Fonts;
 use crate::mover::Mover;
 use crate::magic_window::BOOKMARKS;
+use crate::tavern_window::Guest;
 use crate::windows::{color_name, describe, gem_effect, standing_line, Window, WindowOrder};
 use crate::world::Pos;
 
@@ -562,7 +564,36 @@ impl Play {
                 self.window = Some(Window::Guild { town, page });
                 Ok(())
             }
-            (Window::Guild { town, .. }, WindowOrder::OtherPage) => {
+            (Window::Buildings { town }, WindowOrder::Tavern) => match self.state.object(town).map(|o| &o.content) {
+                Some(Content::Town(t)) if t.built.contains(towns::building::TAVERN) => {
+                    let guest = Guest::of_town(&self.state, t, &self.tables);
+                    self.window = Some(Window::Tavern { town, guest });
+                    Ok(())
+                }
+                _ => Err(TownError::NoTavern.to_string()),
+            },
+            (Window::Tavern { town, guest }, WindowOrder::HireHero) => {
+                let Guest { class, male, index } = guest;
+                let hired = tavern::hire(&mut self.state, town, (class, male, index), &self.tables, &mut self.rng);
+                hired.map_err(|e| e.to_string()).map(|_| {
+                    // where the hero is now
+                    self.window = Some(self.troops_of(town));
+                    self.message = "a hero joined the garrison".into();
+                })
+            }
+            (Window::Tavern { town, guest }, WindowOrder::Choose(_) | WindowOrder::OtherGender | WindowOrder::TurnTo(_)) => {
+                let guest = match order {
+                    WindowOrder::Choose(class) => Guest::first(&self.state, class, &self.tables),
+                    WindowOrder::TurnTo(index) => Guest { index, ..guest },
+                    _ => Guest { male: !guest.male, index: 0, ..guest },
+                };
+                let there = tavern::candidates(&self.state, guest.class, guest.male, &self.tables).len() > guest.index;
+                if there {
+                    self.window = Some(Window::Tavern { town, guest });
+                }
+                there.then_some(()).ok_or_else(|| TownError::NoSuchHero.to_string())
+            }
+            (Window::Guild { town, .. } | Window::Tavern { town, .. }, WindowOrder::OtherPage) => {
                 self.window = Some(Window::Buildings { town });
                 Ok(())
             }

@@ -284,6 +284,7 @@ pub fn new_town(
         built: BuildingSet::of(&[VILLAGE_HALL]),
         forbidden: BuildingSet::default(),
         built_today: false,
+        days_to_hero: 0,
         population: [0; DWELLINGS],
         guild: Vec::new(),
     };
@@ -357,6 +358,7 @@ pub fn new_day(state: &mut GameState, id: ObjectId, tables: &Tables) {
     let owned = object.owner.is_some();
     let Content::Town(town) = &mut object.content else { return };
     town.built_today = false;
+    town.days_to_hero = town.days_to_hero.saturating_sub(1);
     // the bonuses of the grail and of a hero with Nobility aren't there yet
     let bonus = if town.built.contains(BREEDING_PIT) { 50 } else { 0 };
     for index in 0..DWELLINGS {
@@ -469,6 +471,11 @@ pub enum TownError {
     NotEnoughCreatures,
     /// The garrison has no slot left.
     NoRoom,
+    NoTavern,
+    /// A hero was hired here less than a week ago.
+    HeroNotYet,
+    /// Heroes of this class don't come to this town, or there is no such one.
+    NoSuchHero,
 }
 
 impl std::fmt::Display for TownError {
@@ -482,12 +489,15 @@ impl std::fmt::Display for TownError {
             TownError::TooExpensive => "not enough resources",
             TownError::NotEnoughCreatures => "not so many creatures to hire",
             TownError::NoRoom => "no room in the garrison",
+            TownError::NoTavern => "there is no tavern",
+            TownError::HeroNotYet => "no new hero has come to the tavern yet",
+            TownError::NoSuchHero => "no such hero in this tavern",
         })
     }
 }
 
 /// The town of the player whose turn it is, and their color.
-fn own_town(state: &GameState, id: ObjectId) -> Result<(&Town, Color), TownError> {
+pub(crate) fn own_town(state: &GameState, id: ObjectId) -> Result<(&Town, Color), TownError> {
     let color = state.players.get(state.current_player).map(|p| p.color);
     match state.object(id) {
         Some(MapObject { owner: Some(owner), content: Content::Town(town), .. }) if Some(*owner) == color => {
