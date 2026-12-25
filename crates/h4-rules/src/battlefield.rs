@@ -8,7 +8,7 @@ use h4_formats::battlefield::BattlefieldPreset;
 use h4_formats::combat_object::{CombatObject, CombatObjectSegment};
 use serde::{Deserialize, Serialize};
 
-// Bits of the live cell's flag byte (+1). 0x08 is still unexplained; 0x10 is
+// Bits of the live cell's flag byte (+1). 0x08 only hides the grid; 0x10 is
 // named by value because only one of its readers (the obstacle placer) is known.
 // 0x01, 0x02 and 0x20 come from the objects in the cell (RVA 183720, see
 // `BattlefieldGrid::add_obstacle`).
@@ -22,8 +22,9 @@ pub const FLAG_ROUGH: u8 = 0x01;
 pub const FLAG_HALF_MOVEMENT: u8 = 0x02;
 /// The cell itself cannot be entered (checked by RVA 183a10).
 pub const FLAG_BLOCKED: u8 = 0x04;
-/// Meaning unknown; set by preset codes 0 (on a bridge) and 255.
-pub const FLAG_08: u8 = 0x08;
+/// The grid isn't drawn on the cell (`188890`); set by preset codes 0 (on a bridge) and
+/// 255, whose cells show the backdrop, not the ground.
+pub const FLAG_NO_GRID: u8 = 0x08;
 /// Obstacles may be placed on the cell: the placer rejects cells without it
 /// (RVA 209900). Set by preset code 1 off a bridge and by code 0 on one.
 pub const FLAG_10: u8 = 0x10;
@@ -36,7 +37,7 @@ pub const FLAG_OBSTRUCTS_SHOTS: u8 = 0x20;
 /// The two bits RVA 183720 recomputes from the objects every time.
 const OBJECT_BITS: u8 = FLAG_ROUGH | FLAG_HALF_MOVEMENT;
 /// The three bits preset codes 0/1/2 overwrite.
-const PRESET_BITS: u8 = FLAG_BLOCKED | FLAG_08 | FLAG_10;
+const PRESET_BITS: u8 = FLAG_BLOCKED | FLAG_NO_GRID | FLAG_10;
 
 /// Answers to the virtual queries the cell asks of each object in it: whether
 /// it blocks (RVA 183a10) and which cell flags it sets (RVA 183720).
@@ -112,7 +113,7 @@ pub fn apply_preset_cell(cell: &mut CellSurface, value: u8, on_bridge: bool) {
             cell.flags &= !PRESET_BITS;
         }
         // 255 blocks the cell and clears FLAG_10.
-        255 => cell.flags = (cell.flags & !FLAG_10) | FLAG_BLOCKED | FLAG_08,
+        255 => cell.flags = (cell.flags & !FLAG_10) | FLAG_BLOCKED | FLAG_NO_GRID,
         _ => {}
     }
 }
@@ -485,7 +486,7 @@ mod tests {
         assert_eq!(PRESET_BITS, 0x1c);
         assert_eq!(!PRESET_BITS, 0xe3);
         assert_eq!(!FLAG_10, 0xef);
-        assert_eq!(FLAG_BLOCKED | FLAG_08, 0x0c);
+        assert_eq!(FLAG_BLOCKED | FLAG_NO_GRID, 0x0c);
         // RVA 183720: `and dl, 0xfc`, then `or 2`, `or 1`, `or 0x20`.
         assert_eq!(!OBJECT_BITS, 0xfc);
         assert_eq!(FLAG_OBSTRUCTS_SHOTS, 0x20);

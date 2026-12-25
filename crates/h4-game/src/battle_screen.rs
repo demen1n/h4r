@@ -58,6 +58,8 @@ pub struct BattleScreen {
     settings: BattleSettings,
     /// What the player's unit can do; made when its turn comes, as it takes a path search.
     options: Option<Options>,
+    /// The cells it can get to in this turn, shown with the grid.
+    reach: Vec<(i32, i32)>,
     /// The player wants this unit to strike although it could shoot. Forgotten at the end
     /// of its turn.
     melee: bool,
@@ -92,6 +94,7 @@ impl BattleScreen {
             auto: false,
             settings,
             options: None,
+            reach: Vec::new(),
             melee: false,
             acting: None,
             left: false,
@@ -137,7 +140,9 @@ impl BattleScreen {
         }
         let side = battle.battle.unit(unit).ok_or("unknown battle unit")?.controller();
         if self.by_hand.contains(&side) && !self.auto {
-            self.options = Some(options(&battle.battle)?);
+            let options = options(&battle.battle)?;
+            self.reach = options.reach(&battle.battle);
+            self.options = Some(options);
             self.melee = false;
         } else if self.auto || self.settings.unattended || self.since_action > AI_PAUSE {
             let who = name(&battle.battle, unit);
@@ -265,7 +270,10 @@ impl BattleScreen {
             _ => (state.turns().active, None),
         };
         let targets = under_mouse.as_ref().map(|p| p.targets.clone()).unwrap_or_default();
-        self.view.draw(res, state, &layout, &Marks { active: unit, targets, place, grid: self.grid }, self.clock);
+        // only while the player chooses, as in the game (`17bd90`)
+        let reach = if self.grid && self.options.is_some() { self.reach.clone() } else { Vec::new() };
+        let marks = Marks { active: unit, targets, place, grid: self.grid, reach };
+        self.view.draw(res, state, &layout, &marks, self.clock);
         let unit = unit.and_then(|id| state.unit(id));
         let action = action.map(|key| self.texts.get(key));
         let panel = self.panel_state();
