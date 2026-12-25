@@ -592,7 +592,9 @@ impl Play {
         if self.battle_settings.auto || by_hand.is_empty() {
             return;
         }
-        let screen = BattleScreen::new(res, &self.battle_data, &fight.battle, by_hand, self.battle_settings);
+        let color = |id| self.state.army(id).and_then(|a| a.owner).map_or("gray", color_name);
+        let colors = [color(fight.battle.attacker), color(fight.battle.defender)];
+        let screen = BattleScreen::new(res, &self.battle_data, &fight.battle, by_hand, self.battle_settings, colors);
         let Some(fight) = &mut self.battle else { return };
         fight.waits_for_consent = false;
         match screen {

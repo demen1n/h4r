@@ -16,16 +16,16 @@ use h4_formats::sprite::{ActorSequence, Rect as Area};
 use h4_rules::battle::action::ActionReport;
 use h4_rules::battle::ground_heights::Heights;
 use h4_rules::battle::scenery::Scenery as PlacedScenery;
-use h4_rules::battle::state::{BattleState, BattleUnit, CombatEvent, UnitId};
-use h4_rules::battle::Side;
+use h4_rules::battle::state::{BattleState, BattleUnit, CombatEvent, UnitId, UnitKind};
 use h4_rules::battlefield::CombatFootprint;
 use h4_rules::effects::effect;
 use h4_rules::spells;
-use h4_ui::{Ink, Screen, TextFont};
+use h4_ui::Screen;
 use macroquad::prelude::*;
 
 use crate::files::BattleData;
 use crate::ground;
+use crate::labels::{Content, Label, Labels};
 use crate::playback::{Clip, Clips, Effect, Playback, Shown, SpellClip, Tint, WalkLengths};
 use crate::scenery::{cell_corner, draw_part, load_scenery, texture, Scenery, SceneryPart};
 
@@ -311,8 +311,10 @@ impl Clips for SpriteClips<'_> {
 /// What to point out on the field.
 #[derive(Default)]
 pub struct Marks {
-    /// The unit whose turn it is.
+    /// The unit whose turn it is, or that acts now.
     pub active: Option<UnitId>,
+    /// Whom a click would hit.
+    pub targets: Vec<UnitId>,
     /// A place to stand, as a footprint corner and size: where a click would lead.
     pub place: Option<((i32, i32), u8)>,
     /// Outline the free cells and darken the blocked ones, also under scenery.
@@ -328,8 +330,24 @@ pub struct BattleView {
     pictures: HashMap<usize, Scenery>,
     sprites: Sprites,
     playback: Playback,
-    /// For the stack sizes.
-    numbers: TextFont,
+    labels: Labels,
+    rings: Rings,
+}
+
+/// The rings on the ground around units, by the size of the footprint: a golden one for the
+/// active unit, another for whom a click would hit (`1f3dd0`).
+#[derive(Default)]
+struct Rings(HashMap<(&'static str, u8), Option<Scenery>>);
+
+impl Rings {
+    /// `name`: `active_shadow` or `target_shadow`.
+    fn get(&mut self, res: &Resources, name: &'static str, size: u8) -> Option<&Scenery> {
+        let load = || {
+            let resource = format!("combat_object.{name}.{size}.h4d");
+            load_scenery(res, &resource, true).map_err(|e| log::error!("{resource}: {e}")).ok()
+        };
+        self.0.entry((name, size)).or_insert_with(load).as_ref()
+    }
 }
 
 /// A unit as it is on the screen now.
@@ -361,13 +379,15 @@ enum Upright<'a> {
 
 impl BattleView {
     /// Load the pictures for a battle that was started with `data`; `scenery` is what the
-    /// start placed on the field, `heights` those of the ground it was started on.
+    /// start placed on the field, `heights` those of the ground it was started on, `colors`
+    /// the names of the players' colors, the attacker's first ("gray" for nobody's).
     pub fn new(
         res: &Resources,
         data: &BattleData,
         battle: &BattleState,
         scenery: PlacedScenery,
         heights: Heights,
+        colors: [&str; 2],
     ) -> Result<BattleView, String> {
         let mut pictures = HashMap::new();
         for p in &scenery.placed {
@@ -388,7 +408,8 @@ impl BattleView {
             pictures,
             sprites: Sprites::default(),
             playback: Playback::new(battle),
-            numbers: TextFont::load(res, "prose_antique.14")?,
+            labels: Labels::load(res, colors)?,
+            rings: Rings::default(),
         })
     }
 
@@ -445,21 +466,25 @@ impl BattleView {
             })
             .partition(|picture| picture.shown.alive);
 
-        // Footprints on the ground, colored by side, under every picture.
-        for picture in &standing {
-            let alpha = if Some(picture.unit.id) == marks.active { 0.55 } else { 0.25 };
-            let tint = match picture.unit.controller() {
-                Side::Attacker => Color::new(0.9, 0.3, 0.2, alpha),
-                Side::Defender => Color::new(0.2, 0.4, 0.9, alpha),
-            };
-            let at = picture.cell();
-            for (dx, dy) in (CombatFootprint { size: picture.size }).cells() {
-                self.relief.fill_cell(layout, at.0 + dx, at.1 + dy, tint);
-            }
-        }
         if let Some((at, size)) = marks.place {
             for (dx, dy) in (CombatFootprint { size }).cells() {
                 self.relief.fill_cell(layout, at.0 + dx, at.1 + dy, Color::new(1., 0.9, 0.4, 0.35));
+            }
+        }
+
+        // The rings are there only while the player chooses, not during an action (`169000`).
+        if !self.playback.is_playing() {
+            for picture in &standing {
+                let id = picture.unit.id;
+                let rings = [("target_shadow", marks.targets.contains(&id)), ("active_shadow", marks.active == Some(id))];
+                for (name, _) in rings.into_iter().filter(|&(_, shown)| shown) {
+                    let Some(ring) = self.rings.get(res, name, picture.size) else { continue };
+                    let at = picture.cell();
+                    let lift = self.relief.lift(at.0 as f32 + ring.middle.0, at.1 as f32 + ring.middle.1);
+                    for part in &ring.parts {
+                        draw_part(part, cell_corner(at.0, at.1) - vec2(0., lift), layout.origin, layout.scale, clock);
+                    }
+                }
             }
         }
 
@@ -517,10 +542,33 @@ impl BattleView {
             }
         }
 
-        // Stack sizes on top, so trees don't hide them.
-        for picture in &standing {
-            draw_count(&self.numbers, picture, &self.relief, layout);
-        }
+        // The plates are on top of everything. The active one is last: it makes room for the
+        // others, which so stay where they were.
+        let screen = Screen::current();
+        let mut labels: Vec<Label> = standing
+            .iter()
+            .map(|picture| {
+                let model = picture.unit.model_name().ok().and_then(|name| self.sprites.model(res, &name));
+                let height = model.map_or(0., |m| f32::from(m.height()));
+                Label {
+                    head: screen.to_units(layout.to_window(picture.feet(&self.relief) - vec2(0., height))),
+                    side: picture.unit.side,
+                    selected: marks.active == Some(picture.unit.id),
+                    content: label_content(picture),
+                }
+            })
+            .collect();
+        labels.sort_by_key(|label| label.selected);
+        self.labels.draw(&screen, &labels, clock);
+    }
+}
+
+fn label_content(picture: &UnitPicture) -> Content {
+    let left = picture.shown.number;
+    match picture.unit.kind {
+        UnitKind::Creature { .. } => Content::Count(left),
+        // Nobody has spell points yet (#231).
+        UnitKind::Hero { .. } => Content::Bars { health: (left, picture.unit.hit_points()), spell_points: (0, 0) },
     }
 }
 
@@ -606,18 +654,6 @@ fn draw_frame(anim: &Animation, frame: usize, feet: Vec2, layout: &Layout, alpha
         dest_size: Some(vec2(anim.area.width() as f32, anim.area.height() as f32) * layout.scale),
         ..Default::default()
     });
-}
-
-/// How many creatures, or how many hit points the hero has left. The place and the size are
-/// ours, not checked against the game.
-fn draw_count(font: &TextFont, picture: &UnitPicture, relief: &Relief, layout: &Layout) {
-    let screen = Screen::current();
-    let number = picture.shown.number.to_string();
-    let size = vec2(font.width(&number) + 6., font.line_height() + 1.);
-    let feet = screen.to_units(layout.to_window(picture.feet(relief)));
-    let corner = (feet + vec2(-size.x / 2., 4.)).round();
-    screen.fill(Rect::new(corner.x, corner.y, size.x, size.y), Color::new(0., 0., 0., 0.7));
-    font.draw(&screen, &number, corner + vec2(3., 0.), Ink::light(WHITE));
 }
 
 #[cfg(test)]

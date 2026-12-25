@@ -13,7 +13,7 @@ use crate::Screen;
 /// Width of the texture with the letters. Its height follows from the font.
 const SHEET_WIDTH: i32 = 512;
 
-/// The game's fonts for texts of a given height: (up to this height, name). The table is at
+/// The game's fonts for texts of a given height: (from this height on, name). The table is at
 /// VA `0xa85030`, the names at `0xa850a8`; the heights are a little off the real ones.
 const BY_HEIGHT: [(u32, &str); 15] = [
     (9, "small fonts5"),
@@ -33,11 +33,11 @@ const BY_HEIGHT: [(u32, &str); 15] = [
     (36, "prose_antique.36"),
 ];
 
-/// The font the game takes for a text that should be `height` units high: the smallest one
-/// that is not below it (rva `475de0`).
+/// The font the game takes for a text that should be `height` units high: the largest one
+/// that is not above it (rva `475de0`).
 pub fn font_for_height(height: u32) -> &'static str {
-    let (_, largest) = BY_HEIGHT[BY_HEIGHT.len() - 1];
-    BY_HEIGHT.into_iter().find(|&(h, _)| h >= height).map_or(largest, |(_, name)| name)
+    let (_, smallest) = BY_HEIGHT[0];
+    BY_HEIGHT.into_iter().rev().find(|&(h, _)| h <= height).map_or(smallest, |(_, name)| name)
 }
 
 /// Colors of a text.
@@ -216,7 +216,7 @@ mod tests {
     #[test]
     fn fonts_by_height() {
         assert_eq!(font_for_height(14), "prose_antique.14");
-        assert_eq!(font_for_height(21), "prose_antique.22");
+        assert_eq!(font_for_height(21), "prose_antique.20");
         assert_eq!(font_for_height(1), "small fonts5");
         assert_eq!(font_for_height(99), "prose_antique.36");
     }
