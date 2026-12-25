@@ -59,6 +59,8 @@ pub enum ActionReport {
 pub struct StrikeOption {
     pub target: UnitId,
     pub stand_at: (i32, i32),
+    /// The direction of the blow in degrees ([`attack_angles`](super::attack_angles)).
+    pub angle: i32,
     /// Path cost of the place.
     pub cost: u32,
     /// The movement is enough to strike this turn.
@@ -90,17 +92,30 @@ pub struct Options {
 }
 
 impl Options {
+    /// Whether the unit goes by air.
+    pub fn flies(&self) -> bool {
+        self.mover.flies
+    }
+
+    /// In how many turns the unit gets to a place, at most 4; -1 if it can't.
+    pub fn turns_to(&self, battle: &BattleState, place: (i32, i32)) -> i32 {
+        let from = battle.unit(self.unit).and_then(|u| u.position).map(|p| p.at);
+        from.map_or(-1, |from| turns_to_reach(&self.paths, from, place, self.movement))
+    }
+
+    /// Where the unit goes when a cell is pointed at (`227140`): the cheapest place from
+    /// which it covers the cell. `None` if there is none or it already stands there.
+    pub fn place_covering(&self, cell: (i32, i32)) -> Option<(i32, i32)> {
+        let map = &self.paths.map;
+        let place = map.cell(cell).filter(|cell| cell.flags & flags::COVERED != 0)?.origin;
+        map.cell(place).filter(|place| place.cost > 0).map(|_| place)
+    }
+
     /// The cells the unit can cover in this turn, wherever within its movement it goes
     /// (`17b9a0`). Without those only its present place covers.
     pub fn reach(&self, battle: &BattleState) -> Vec<(i32, i32)> {
-        let Some(from) = battle.unit(self.unit).and_then(|u| u.position).map(|p| p.at) else { return Vec::new() };
         let map = &self.paths.map;
-        let near = |at: (i32, i32)| {
-            let Some(cell) = map.cell(at).filter(|cell| cell.flags & flags::COVERED != 0) else { return false };
-            // a cell belongs to the cheapest place from which the unit covers it
-            map.cell(cell.origin).is_some_and(|c| c.cost > 0)
-                && turns_to_reach(&self.paths, from, cell.origin, self.movement) == 1
-        };
+        let near = |at| self.place_covering(at).is_some_and(|place| self.turns_to(battle, place) == 1);
         let rows = (0..map.row_count() as i32).filter_map(|x| map.row(x).map(|(start, end)| (x, start, end)));
         rows.flat_map(|(x, start, end)| (start..end).map(move |y| (x, y))).filter(|&at| near(at)).collect()
     }
@@ -281,7 +296,7 @@ pub fn options(battle: &BattleState) -> Result<Options, String> {
         }
         for place in attack_positions_on(battle, &paths, unit, target, &rules)? {
             let now = i64::from(place.cost) <= i64::from(mover.movement);
-            strikes.push(StrikeOption { target, stand_at: place.at, cost: place.cost, now });
+            strikes.push(StrikeOption { target, stand_at: place.at, angle: place.angle, cost: place.cost, now });
         }
     }
     let can_wait = battle

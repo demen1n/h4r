@@ -39,7 +39,8 @@
 //! draw order of units and scenery is our own (by the near corner), not the game's.
 
 use h4_battle_view::files::BattleData;
-use h4_battle_view::orders::{action_at, describe, name, preview, turn_news, Click};
+use h4_battle_view::cursors::Cursors;
+use h4_battle_view::orders::{action_at, describe, idle_pointer, name, preview, turn_news, Click, Pointer};
 use h4_battle_view::view::{BattleView, Layout, Marks};
 use h4_formats::archive::{data_dir, Resources};
 use h4_formats::table::Table;
@@ -184,10 +185,10 @@ fn new_battle(res: &Resources, files: &BattleData, seed: u32) -> Result<(BattleS
 }
 
 /// What a click would be now. `None` over the text above the field.
-fn click_under_mouse(view: &BattleView, layout: &Layout) -> Option<Click> {
+fn click_under_mouse(view: &BattleView, battle: &BattleState, layout: &Layout) -> Option<Click> {
     let mouse = Vec2::from(mouse_position());
     let melee = is_key_down(KeyCode::LeftShift) || is_key_down(KeyCode::RightShift);
-    (mouse.y >= TOP).then(|| Click { cell: view.cell_at(layout, mouse), melee })
+    (mouse.y >= TOP).then(|| view.click_at(battle, layout, mouse, melee))
 }
 
 /// Carry out a click of the active unit. The turn ends when something happened.
@@ -241,9 +242,9 @@ async fn main() {
         let (battle, scenery, heights) = new_battle(&res, &files, seed)?;
         println!("{} obstacles, {} segments cleared away", scenery.placed.len(), scenery.removed.len());
         let view = BattleView::new(&res, &files, &battle, scenery, heights, ["red", "blue"])?;
-        Ok((battle, view))
+        Ok((battle, view, Cursors::load(&res)?))
     });
-    let (mut battle, mut view) = match started {
+    let (mut battle, mut view, cursors) = match started {
         Ok(b) => b,
         Err(e) => return log::error!("{e}"),
     };
@@ -317,6 +318,7 @@ async fn main() {
         // One order per frame: from H4_ORDERS, the keyboard or the mouse.
         let ai_acts = over.is_none()
             && active.and_then(|a| battle.unit(a)).is_some_and(|u| ai_sides.contains(&u.controller()));
+        let mut clicked = None;
         let order = if playing {
             None
         } else if ai_acts {
@@ -332,10 +334,9 @@ async fn main() {
             Some("w".into())
         } else if is_key_pressed(KeyCode::D) {
             Some("d".into())
-        } else if let Some(Click { cell: (x, y), melee }) =
-            click_under_mouse(&view, &layout).filter(|_| is_mouse_button_pressed(MouseButton::Left))
-        {
-            Some(format!("{x},{y}{}", if melee { ",melee" } else { "" }))
+        } else if is_mouse_button_pressed(MouseButton::Left) {
+            clicked = click_under_mouse(&view, &battle, &layout);
+            clicked.map(|_| "click".to_string())
         } else {
             None
         };
@@ -346,7 +347,7 @@ async fn main() {
                 "ai" => ai_turn(&mut battle),
                 "w" => battle.wait().map(|_| ActionReport::Waited),
                 "d" => battle.defend().map(|_| ActionReport::Defended),
-                order => match Click::parse(order) {
+                order => match clicked.or_else(|| Click::parse(order)) {
                     Some(order) => click(&mut battle, order),
                     None => Err(format!("unknown order {order:?}")),
                 },
@@ -378,10 +379,11 @@ async fn main() {
             can_do = options(&battle).ok();
             reach = can_do.as_ref().map(|can_do| can_do.reach(&battle)).unwrap_or_default();
         }
+        let pointed = click_under_mouse(&view, &battle, &layout);
         let under_mouse = can_do
             .as_ref()
             .filter(|_| by_hand.is_some())
-            .and_then(|can_do| preview(&battle, can_do, click_under_mouse(&view, &layout)?));
+            .and_then(|can_do| preview(&battle, can_do, pointed?));
         let place = under_mouse.as_ref().and_then(|p| p.place);
         let reach = if grid && by_hand.is_some() { reach.clone() } else { Vec::new() };
         let targets = under_mouse.as_ref().map(|p| p.targets.clone()).unwrap_or_default();
@@ -407,6 +409,12 @@ async fn main() {
             let mouse = mouse_position();
             draw_text(&under_mouse.text, mouse.0 + 16., mouse.1, 18., WHITE);
         }
+        let pointer = match (&under_mouse, pointed) {
+            (Some(preview), _) => preview.pointer,
+            (None, Some(click)) if by_hand.is_some() => idle_pointer(&battle, click.cell),
+            _ => Pointer::Normal,
+        };
+        cursors.draw(pointer);
         for (i, line) in log_lines.iter().rev().take(5).enumerate() {
             draw_text(line, 10., 48. + 20. * i as f32, 18., LIGHTGRAY);
         }

@@ -156,7 +156,7 @@ impl Order {
             "melee" => Some(Order::Battle(BattleOrder::ToggleMelee)),
             "auto" => Some(Order::Battle(BattleOrder::ToggleAuto)),
             s => match Click::parse(s)? {
-                Click { cell: (a, b), melee: false } => Some(Order::At(a, b)),
+                Click { cell: (a, b), melee: false, .. } => Some(Order::At(a, b)),
                 click => Some(Order::Battle(BattleOrder::Click(click))),
             },
         }
@@ -537,7 +537,7 @@ async fn main() {
         if play.in_battle() {
             if play.battle_waits_for_order() {
                 match orders.pop() {
-                    Some(Order::At(x, y)) => play.battle_order(BattleOrder::Click(Click { cell: (x, y), melee: false })),
+                    Some(Order::At(x, y)) => play.battle_order(BattleOrder::Click(Click::on((x, y)))),
                     Some(Order::Battle(order)) => play.battle_order(order),
                     Some(order) => log::warn!("order {order:?} skipped: there is a battle"),
                     None => {}
@@ -560,6 +560,8 @@ async fn main() {
             next_frame().await;
             continue;
         }
+
+        show_mouse(true); // a battle has its own
 
         // the text lies over the map: a click on it is not a click on the map
         let window_open = play.window.is_some();
