@@ -15,4 +15,5 @@ mod labels;
 pub mod orders;
 pub mod playback;
 pub mod scenery;
+mod shading;
 pub mod view;

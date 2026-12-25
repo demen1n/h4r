@@ -239,3 +239,17 @@ fn it_plays_whole_battles_to_the_end() {
         assert_eq!(end, play());
     }
 }
+
+#[test]
+fn the_reach_covers_what_the_unit_can_walk_to_in_a_turn() {
+    let battle = placed(&[("pikeman", 5)], &[("orc", 5)], &[(50, 40), (50, 52)]);
+    let options = options(&battle).unwrap();
+    let reach = options.reach(&battle);
+    let steps = options.movement / 100;
+    assert!(reach.contains(&(50, 46)), "a few steps toward the enemy");
+    assert!(!reach.contains(&(51, 54)), "the enemy stands there");
+    assert!(!reach.contains(&(51, 41)), "the unit's own place");
+    // straight on it covers its footprint beyond the last step, and no more
+    assert!(reach.iter().all(|&(x, _)| x <= 50 + steps + 3));
+    assert!(reach.iter().any(|&(x, _)| x == 50 + steps + 3 || x == 50 + steps + 2));
+}
