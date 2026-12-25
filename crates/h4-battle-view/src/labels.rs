@@ -154,7 +154,7 @@ fn make_room(mut plate: Rect, taken: &[Rect]) -> Rect {
 }
 
 /// Macroquad's own test also takes rectangles that only touch.
-fn overlap(a: &Rect, b: &Rect) -> bool {
+pub(crate) fn overlap(a: &Rect, b: &Rect) -> bool {
     a.left() < b.right() && b.left() < a.right() && a.top() < b.bottom() && b.top() < a.bottom()
 }
 

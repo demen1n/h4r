@@ -14,6 +14,7 @@ pub mod cursors;
 pub mod files;
 pub mod ground;
 mod labels;
+mod messages;
 pub mod orders;
 pub mod playback;
 pub mod scenery;
