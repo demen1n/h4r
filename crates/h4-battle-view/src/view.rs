@@ -27,6 +27,7 @@ use crate::files::BattleData;
 use crate::ground;
 use crate::labels::{Content, Label, Labels};
 use crate::playback::{Clip, Clips, Effect, Playback, Shown, SpellClip, Tint, WalkLengths};
+use crate::orders::{unit_at, Click};
 use crate::shading::{grid_colors, GridColors, REACH};
 use crate::scenery::{cell_corner, draw_part, load_scenery, texture, Scenery, SceneryPart};
 
@@ -425,6 +426,18 @@ impl BattleView {
     /// The cell under a point of the window. May be off the field.
     pub fn cell_at(&self, layout: &Layout, point: Vec2) -> (i32, i32) {
         self.relief.cell_at(layout.to_field(point))
+    }
+
+    /// A click at a point of the window.
+    pub fn click_at(&self, battle: &BattleState, layout: &Layout, point: Vec2, melee: bool) -> Click {
+        let cell = self.cell_at(layout, point);
+        let under = unit_at(battle, cell).and_then(|id| battle.unit(id)?.position);
+        let from_middle = under.map(|p| {
+            let half = f32::from(p.size) / 2.;
+            let offset = layout.to_field(point) - self.relief.point(p.at.0 as f32 + half, p.at.1 as f32 + half);
+            (offset.x as i32, offset.y as i32)
+        });
+        Click { cell, from_middle, melee }
     }
 
     pub fn is_playing(&self) -> bool {
