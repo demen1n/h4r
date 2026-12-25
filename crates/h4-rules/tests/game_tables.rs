@@ -107,6 +107,6 @@ fn every_portrait_and_creature_has_a_picture() {
             assert!(layers(&format!("{group}.{size}")).iter().any(|l| l == name), "{group} {name} {size}");
             count += 1;
         }
-        assert_eq!(count, 311);
+        assert_eq!(count, 312);
     }
 }

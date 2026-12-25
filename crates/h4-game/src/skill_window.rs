@@ -1,8 +1,6 @@
 //! The window where a hero learns a skill at a new level: the game's own picture
 //! (`dialog.choose_skill`) and texts. Click a skill, then OK.
 
-use std::collections::HashMap;
-
 use h4_formats::archive::Resources;
 use h4_rules::hero_stats::{stats_of_hero, SKILLS};
 use h4_rules::heroes::CLASSES;
@@ -12,6 +10,7 @@ use h4_ui::{font_for_height, Align, Button, ButtonLook, Ink, Layers, Screen, Tex
 use macroquad::prelude::{vec2, Color, Rect, Vec2, WHITE};
 
 use crate::portraits::{PortraitSize, Portraits};
+use crate::skill_icons::SkillIcons;
 use crate::texts::Texts;
 use crate::windows::Scene;
 
@@ -31,8 +30,7 @@ pub struct SkillWindow {
     texts: Texts,
     /// For the narrow scrolls under the skills: long names take two lines there.
     small: TextFont,
-    /// Groups of skill pictures by resource name; `None`: can't be loaded.
-    icons: HashMap<String, Option<Layers>>,
+    icons: SkillIcons,
     /// The offer on screen and which of its skills was clicked.
     chosen: Option<(Vec<Skill>, usize)>,
 }
@@ -47,7 +45,7 @@ impl SkillWindow {
             ok: Button::load(res, "ok")?,
             texts: Texts::load(res)?,
             small: TextFont::load(res, font_for_height(14))?,
-            icons: HashMap::new(),
+            icons: SkillIcons::default(),
             chosen: None,
         })
     }
@@ -75,7 +73,7 @@ impl SkillWindow {
                 described = Some((skill, OVER_KNOWN));
             }
             let is_chosen = self.chosen.as_ref().is_some_and(|&(_, c)| c == i);
-            self.draw_icon(scene.res, &ui.screen, skill, 82, at + self.frame_icon);
+            self.icons.draw(scene.res, &ui.screen, skill, 82, at + self.frame_icon);
             self.frame.draw(&ui.screen, at, if is_chosen { ButtonLook::Pressed } else { ButtonLook::of(response) });
             // the scroll with the name is drawn for the first of three places
             let first = self.window.place("frame_1_of_3").map_or(Vec2::ZERO, |p| p.point());
@@ -116,7 +114,7 @@ impl SkillWindow {
         };
         let class = |class: usize| self.texts.get(CLASSES.get(class).map_or("hero", |c| c.keyword)).to_string();
         let now = class(hero.current_class());
-        // heroes without a name of their own get one later (#254)
+        // only our own test hero has no name
         let name = if hero.name.is_empty() { &now } else { &hero.name };
         write("hero_name", &scene.fonts.title, name);
         write("dialog_text", &scene.fonts.title, self.texts.get("skill_choice_choose_skill.misc"));
@@ -149,7 +147,7 @@ impl SkillWindow {
                 let is_learnt = learnt.filter(|s| s.skill == skill);
                 let known = hero.skills.get(&skill).map(|&mastery| Skill { skill, mastery });
                 if let Some(shown) = is_learnt.or(known) {
-                    self.draw_icon(scene.res, &ui.screen, shown, 52, at);
+                    self.icons.draw(scene.res, &ui.screen, shown, 52, at);
                     if ui.clickable(("known", usize::from(skill)), Rect::new(at.x, at.y, 52., 52.)).hovered {
                         hovered = Some(shown);
                     }
@@ -168,24 +166,5 @@ impl SkillWindow {
         let x = self.window.place(&format!("Skill_{}", column + 1))?.x;
         let y = if row == 0 { self.window.place("Skill_1")?.y } else { self.window.place(&format!("Row_{}", row + 1))?.y };
         Some(vec2(x, y))
-    }
-
-    /// The picture of a skill with the sign of its mastery over it, 27, 52 or 82 units wide.
-    fn draw_icon(&mut self, res: &Resources, screen: &Screen, skill: Skill, size: u32, at: Vec2) {
-        let name = |s: u8| SKILLS.get(usize::from(s)).copied().unwrap_or("");
-        // the group of "toughness" is called by what the interface calls the skill
-        let group = match name(primary_of(skill.skill)) {
-            "toughness" => "combat",
-            other => other,
-        };
-        let icons = self.icons.entry(format!("icons.skills.{group}.{size}")).or_insert_with_key(|resource| {
-            Layers::load(res, resource).map_err(|e| log::error!("{e}")).ok()
-        });
-        if let Some(icons) = icons {
-            icons.draw(screen, name(skill.skill), at);
-            // basic has no sign
-            let signs = ["", "Advanced", "Expert", "Master", "Grandmaster"];
-            icons.draw(screen, signs.get(usize::from(skill.mastery)).copied().unwrap_or(""), at);
-        }
     }
 }

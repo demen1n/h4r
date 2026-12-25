@@ -56,8 +56,7 @@ impl Portraits {
         }
     }
 
-    /// A hero without a portrait stays blank: the game gives each one a portrait at the
-    /// start, we don't yet (#254).
+    /// Nothing for a hero without a portrait; those of a map all have one.
     pub fn draw_hero(&mut self, res: &Resources, screen: &Screen, hero: &Hero, size: PortraitSize, center: Vec2) {
         if let Some((group, name)) = portrait_picture(hero.portrait) {
             self.draw_picture(res, screen, &group, name, size, size.around(center));

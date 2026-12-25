@@ -21,6 +21,7 @@ use h4_rules::battle::{Aftermath, Side};
 use h4_rules::armies::{self, Place};
 use h4_rules::artifacts;
 use h4_rules::creatures::KEYWORDS;
+use h4_rules::equipment;
 use h4_rules::heroes::CLASSES;
 use h4_rules::map_battle::MapBattle;
 use h4_rules::movement::{self, MoveEvent, Obstacle};
@@ -31,7 +32,7 @@ use h4_rules::standing::{self, StandingEvent};
 use h4_rules::tables::Tables;
 use h4_rules::turns::{self, TurnEvent};
 use h4_rules::towns;
-use h4_state::army::{ArmyId, Slot, Stack};
+use h4_state::army::{ArmyId, Hero, Slot, Stack};
 use h4_state::map::{Content, ObjectId};
 use h4_state::{GameState, Standing};
 use h4_ui::Ui;
@@ -419,6 +420,19 @@ impl Play {
         self.message = if self.message.is_empty() { said } else { format!("{}; {said}", self.message) };
     }
 
+    /// Open the window of the first hero of the selected army.
+    pub fn open_hero(&mut self) {
+        if self.busy() || self.is_over() {
+            return;
+        }
+        let army = self.selected.and_then(|id| self.state.army(id));
+        let hero = army.and_then(|a| Some((a.id, a.army.slots.iter().position(|s| matches!(s, Some(Slot::Hero(_))))?)));
+        match hero {
+            Some((army, slot)) => self.window = Some(Window::Hero { army, slot }),
+            None => self.message = "no hero in this army".into(),
+        }
+    }
+
     /// Open the window of the player's next town.
     pub fn open_town(&mut self) {
         if self.busy() || self.is_over() {
@@ -508,6 +522,24 @@ impl Play {
                     self.selected = Some(id);
                     self.window = None;
                 })
+            }
+            (Window::Hero { army, .. }, WindowOrder::Choose(slot)) => {
+                let is_hero = hero_in(&mut self.state, army, slot).is_some();
+                if is_hero {
+                    self.window = Some(Window::Hero { army, slot });
+                }
+                is_hero.then_some(()).ok_or_else(|| format!("no hero in slot {slot}"))
+            }
+            (Window::Hero { army, slot }, WindowOrder::PutOn(index)) => {
+                let put_on = match hero_in(&mut self.state, army, slot) {
+                    Some(hero) => equipment::put_on(hero, index, &self.tables.artifacts),
+                    None => false,
+                };
+                put_on.then_some(()).ok_or_else(|| "this can't be worn".into())
+            }
+            (Window::Hero { army, slot }, WindowOrder::TakeOff(place)) => {
+                let taken = hero_in(&mut self.state, army, slot).is_some_and(|hero| equipment::take_off(hero, place));
+                taken.then_some(()).ok_or_else(|| "nothing is worn there".into())
             }
             (Window::Gem { army, object, .. }, WindowOrder::Choose(slot)) => {
                 self.window = None;
@@ -834,6 +866,14 @@ fn object_name(o: &h4_state::map::MapObject) -> String {
         Content::Wagon { .. } => "medicine wagon".into(),
         Content::Gem(gem) => format!("gem, {}", gem_effect(*gem)),
         Content::Artifact { artifact } => (*artifacts::KEYWORDS.get(*artifact).unwrap_or(&"artifact")).into(),
+    }
+}
+
+/// The hero in a slot of an army, if one is there.
+fn hero_in(state: &mut GameState, army: ArmyId, slot: usize) -> Option<&mut Hero> {
+    match state.army_mut(army)?.army.slots.get_mut(slot)? {
+        Some(Slot::Hero(hero)) => Some(hero),
+        _ => None,
     }
 }
 

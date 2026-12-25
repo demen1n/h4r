@@ -150,6 +150,7 @@ The prototype can add a test army if the current player has none. All colors tha
 | `U` | Switch surface / underground (after movement finishes) |
 | `Space` | Center on the selected army |
 | `Enter` | End the turn |
+| `H` | The hero of the selected army: numbers, skills, artifacts; click a thing to put it on or take it off |
 | `T` | The next town: buildings; `B` switches to its troops and hiring |
 | `F5` / `F9` | Save / load the quick save |
 
