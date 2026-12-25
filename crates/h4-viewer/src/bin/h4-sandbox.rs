@@ -280,6 +280,7 @@ async fn main() {
     // What the active unit can do, for showing what a click would. Kept until something
     // happens, as it takes a path search.
     let mut can_do: Option<Options> = None;
+    let mut reach = Vec::new();
     loop {
         if is_key_pressed(KeyCode::Escape) {
             break;
@@ -375,14 +376,16 @@ async fn main() {
         let by_hand = marked.filter(|_| !ai_acts && battle.result().is_none() && battle.turns().active == active);
         if by_hand.is_some() && can_do.is_none() {
             can_do = options(&battle).ok();
+            reach = can_do.as_ref().map(|can_do| can_do.reach(&battle)).unwrap_or_default();
         }
         let under_mouse = can_do
             .as_ref()
             .filter(|_| by_hand.is_some())
             .and_then(|can_do| preview(&battle, can_do, click_under_mouse(&view, &layout)?));
         let place = under_mouse.as_ref().and_then(|p| p.place);
+        let reach = if grid && by_hand.is_some() { reach.clone() } else { Vec::new() };
         let targets = under_mouse.as_ref().map(|p| p.targets.clone()).unwrap_or_default();
-        view.draw(&res, &battle, &layout, &Marks { active: marked, targets, grid, place }, clock);
+        view.draw(&res, &battle, &layout, &Marks { active: marked, targets, grid, place, reach }, clock);
         // Text.
         let headline = match (&over, active) {
             _ if playing => "Space: skip the animation".into(),
