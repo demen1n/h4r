@@ -1,5 +1,5 @@
 //! The windows over the adventure map: a town's buildings, troops of a town, a dwelling or
-//! two armies, a treasure chest, a hero's new skill ([`crate::skill_window`]), and the end of
+//! two armies, a treasure chest, a hero's new skill ([`crate::skill_window`]), a hero ([`crate::hero_window`]), and the end of
 //! the game.
 //!
 //! They only show and ask: every click becomes a [`WindowOrder`], which [`crate::play::Play`]
@@ -22,6 +22,7 @@ use h4_ui::{Align, Button, Ink, Layers, Screen, Ui};
 use macroquad::prelude::{is_key_down, vec2, Color as Paint, KeyCode, Rect, Vec2, GRAY, GREEN, LIGHTGRAY, WHITE, YELLOW};
 
 use crate::fonts::Fonts;
+use crate::hero_window::HeroWindow;
 use crate::portraits::{PortraitSize, Portraits};
 use crate::skill_window::SkillWindow;
 
@@ -47,6 +48,8 @@ pub enum Window {
     Chest { army: ArmyId, object: ObjectId, gold: i32, experience: i32 },
     /// The hero in this slot has gained a level and learns a skill.
     Skill { army: ArmyId, slot: usize },
+    /// The hero in this slot: what it is and wears.
+    Hero { army: ArmyId, slot: usize },
     /// Somebody has won.
     End { team: u8 },
 }
@@ -67,7 +70,11 @@ pub enum WindowOrder {
     /// Between a town's buildings and its troops.
     OtherPage,
     TakeGold,
-    /// The hero in this slot of the army is to take the gem, or a hero learns this one of the
+    /// Put on the thing at this place of the backpack, or take off the one worn at this place
+    /// ([`h4_rules::artifacts::SLOTS`]).
+    PutOn(usize),
+    TakeOff(usize),
+    /// The hero in this slot of the army is to take the gem or to be shown, or a hero learns this one of the
     /// offered skills.
     Choose(usize),
     Learn,
@@ -97,6 +104,7 @@ pub struct WindowArt {
     thumbnails: HashMap<usize, Option<Layers>>,
     portraits: Portraits,
     skills: SkillWindow,
+    hero: HeroWindow,
 }
 
 /// What windows are drawn with and from.
@@ -116,6 +124,7 @@ impl WindowArt {
             thumbnails: HashMap::new(),
             portraits: Portraits::default(),
             skills: SkillWindow::load(res)?,
+            hero: HeroWindow::load(res)?,
         })
     }
 
@@ -130,6 +139,7 @@ impl WindowArt {
             Window::Skill { army, slot } => {
                 self.skills.show(army, slot, scene, &mut self.portraits, ui).map(WindowOrder::Choose)
             }
+            Window::Hero { army, slot } => self.hero.show(army, slot, scene, &mut self.portraits, ui),
             Window::Gem { army, gem, .. } => self.show_gem(army, gem, scene, ui, corner),
             Window::End { team } => show_end(team, scene, ui, corner),
         };

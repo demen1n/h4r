@@ -21,12 +21,14 @@ mod battle_results;
 mod battle_screen;
 mod flags;
 mod fonts;
+mod hero_window;
 mod mover;
 mod object_view;
 mod play;
 mod portraits;
 mod relief;
 mod saves;
+mod skill_icons;
 mod skill_window;
 mod terrain_view;
 mod texts;
@@ -112,6 +114,7 @@ enum Order {
     NextArmy,
     NextLevel,
     NextTown,
+    ShowHero,
     Save,
     Load,
     /// Only during a battle.
@@ -121,10 +124,10 @@ enum Order {
 }
 
 impl Order {
-    /// `col,row`, `end`, `tab`, `town`, `save`, `load` or `level`; in a battle `x,y`,
+    /// `col,row`, `end`, `tab`, `town`, `inspect` (a hero), `save`, `load` or `level`; in a battle `x,y`,
     /// `x,y,melee`, `w`, `d`, `melee` or `auto`; in a window `build N`, `hire DWELLING [COUNT]`,
     /// `give SLOT`, `take SLOT`, `out`, `page`, `gold`, `learn`, `hero SLOT`,
-    /// `skill N` (of the offered ones, from 0) or `close`. Anything else is skipped.
+    /// `skill N` (of the offered ones, from 0), `wear N` (of the backpack), `strip PLACE` or `close`. Anything else is skipped.
     fn parse(s: &str) -> Option<Order> {
         let words: Vec<&str> = s.split_whitespace().collect();
         let number = |i: usize| words.get(i)?.parse::<usize>().ok();
@@ -138,6 +141,8 @@ impl Order {
             "gold" => Some(WindowOrder::TakeGold),
             "hero" | "skill" => Some(WindowOrder::Choose(number(1)?)),
             "learn" => Some(WindowOrder::Learn),
+            "wear" => Some(WindowOrder::PutOn(number(1)?)),
+            "strip" => Some(WindowOrder::TakeOff(number(1)?)),
             "close" => Some(WindowOrder::Close),
             _ => None,
         };
@@ -146,6 +151,7 @@ impl Order {
         }
         match s.trim() {
             "town" => Some(Order::NextTown),
+            "inspect" => Some(Order::ShowHero),
             "save" => Some(Order::Save),
             "load" => Some(Order::Load),
             "end" => Some(Order::EndTurn),
@@ -676,6 +682,7 @@ async fn main() {
             Some(Order::EndTurn) => play.end_turn(),
             Some(Order::NextArmy) => play.select_next(),
             Some(Order::NextTown) => play.open_town(),
+            Some(Order::ShowHero) => play.open_hero(),
             Some(Order::Window(order)) => play.window_order(order),
             Some(Order::Battle(_)) => log::warn!("order {order:?} skipped: there is no battle"),
             Some(Order::NextLevel | Order::Save | Order::Load) | None => {}
@@ -693,6 +700,9 @@ async fn main() {
             }
             if key(KeyCode::R) {
                 play.retry_battle_screen(&res);
+            }
+            if key(KeyCode::H) {
+                play.open_hero();
             }
             if key(KeyCode::Tab) {
                 play.select_next();
@@ -802,7 +812,7 @@ async fn main() {
         if let Some(player) = play.state.players.get(play.state.current_player) {
             window_art.draw_cost(&scene, screen, &player.resources, vec2(MARGIN, 72.));
         }
-        let keys = "click: walk / attack / enter   tab: next army   T: town   enter: end turn   F5: save   F9: load   \
+        let keys = "click: walk / attack / enter   tab: next army   T: town   H: hero   enter: end turn   F5: save   F9: load   \
                     U: level   space: centre   right drag / arrows: scroll   wheel / - =: zoom";
         let area = Rect::new(MARGIN, bottom.y + 4., bottom.w - 2. * MARGIN, bottom.h - 4.);
         fonts.text.draw_in(screen, keys, area, Align::Left, Ink::light(LIGHTGRAY));
