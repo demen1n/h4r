@@ -7,7 +7,9 @@
 use h4_formats::archive::Resources;
 use h4_rules::abilities::{RANGED, UNLIMITED_SHOTS};
 use h4_rules::battle::state::BattleUnit;
-use h4_ui::{font_for_height, Button, ButtonLook, Ink, Layers, Screen, TextFont, Ui};
+use h4_rules::battle::unit_effects::UnitEffect;
+use h4_rules::spells::SpellTable;
+use h4_ui::{font_for_height, Align, Button, ButtonLook, Ink, Layers, Screen, TextFont, Ui};
 use macroquad::prelude::*;
 
 use crate::portraits::{PortraitSize, Portraits};
@@ -19,6 +21,13 @@ const WINDOWS: [(Vec2, &str); 3] =
 
 /// Size of all numbers in the panel (rva `230330`).
 const TEXT_SIZE: u32 = 14;
+
+/// Places for the effects on the unit. Only the largest of the windows has them, see
+/// [`Fitted::effect_area`].
+const EFFECT_PLACES: [&str; 4] = ["spell_1", "spell_2", "spell_3", "spell_4"];
+
+/// Width and height of the picture of an effect.
+const EFFECT_SIZE: f32 = 52.;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PanelButton {
@@ -110,6 +119,8 @@ pub struct BattlePanel {
     /// How the buttons were after the last [`BattlePanel::input`], in the order of `BUTTONS`.
     looks: [ButtonLook; BUTTONS.len()],
     pointed: Option<PanelButton>,
+    /// Which of `EFFECT_PLACES` the mouse was over.
+    pointed_effect: Option<usize>,
 }
 
 /// One of the windows, put into the screen.
@@ -149,6 +160,21 @@ impl<'a> Fitted<'a> {
         let place = self.layers.place(name)?;
         let down = if place.y >= self.cut { self.gap } else { 0. };
         Some(place.offset(vec2(self.left, down)))
+    }
+
+    /// Where the picture of the effect number `index` goes.
+    ///
+    /// The game shows no effects in its two smaller windows, and those are the ones a large
+    /// screen gets once everything is enlarged. There we put them at half the size on the
+    /// field, beside the unit's portrait.
+    fn effect_area(&self, index: usize) -> Option<Rect> {
+        if let Some(place) = self.place(EFFECT_PLACES.get(index)?) {
+            return Some(Rect::new(place.x, place.y, EFFECT_SIZE, EFFECT_SIZE));
+        }
+        let size = EFFECT_SIZE / 2.;
+        let step = size + 2.;
+        let portrait = self.place("ring_released")?;
+        Some(Rect::new(self.left + self.panel - step, portrait.y + step * index as f32, size, size))
     }
 
     /// The panel's place on the screen.
@@ -195,6 +221,7 @@ impl BattlePanel {
             font: TextFont::load(res, font_for_height(TEXT_SIZE))?,
             looks: [ButtonLook::default(); BUTTONS.len()],
             pointed: None,
+            pointed_effect: None,
         })
     }
 
@@ -224,6 +251,8 @@ impl BattlePanel {
                 chosen = Some(button);
             }
         }
+        self.pointed_effect =
+            (0..EFFECT_PLACES.len()).find(|&i| window.effect_area(i).is_some_and(|area| area.contains(pointer)));
         ui.cover(window.area(ui.screen.size));
         chosen
     }
@@ -232,6 +261,11 @@ impl BattlePanel {
     pub fn hint<'a>(&self, texts: &'a Texts, state: &PanelState) -> Option<&'a Help> {
         let (_, hint) = self.pointed?.picture_and_hint(state.melee);
         texts.help("combat_screen", hint)
+    }
+
+    /// The effect on the unit whose picture is under the mouse.
+    pub fn effect_under_mouse(&self, unit: &BattleUnit) -> Option<u8> {
+        shown_effects(&unit.body.effects).nth(self.pointed_effect?)
     }
 
     /// `unit`: whose turn it is. `action`: what is being shown right now; it takes the
@@ -243,6 +277,7 @@ impl BattlePanel {
         screen: &Screen,
         texts: &Texts,
         portraits: &mut Portraits,
+        spells: &SpellTable,
         state: &PanelState,
         unit: Option<&BattleUnit>,
         action: Option<&str>,
@@ -281,9 +316,15 @@ impl BattlePanel {
                 "health_icon" => unit.top_hit_points().to_string(),
                 "shots_icon" => shots(unit, texts),
                 // nobody has spell points yet: there are no spells
-                _ => texts.get("not_applicable.dialog").to_string(),
+                _ => "0".to_string(),
             };
-            self.font.draw_centered(screen, &text, place, Ink::PLAIN);
+            self.font.draw_in(screen, &text, place, Align::Center, Ink::PLAIN);
+        }
+        let effects = unit.map_or(&[][..], |unit| &unit.body.effects);
+        for (i, effect) in shown_effects(effects).enumerate() {
+            if let Some(area) = window.effect_area(i) {
+                portraits.draw_spell(res, screen, spells, effect, area);
+            }
         }
     }
 
@@ -291,6 +332,12 @@ impl BattlePanel {
     fn draw_picture(&self, screen: &Screen, window: &Fitted, name: &str, place: Rect) {
         window.layers.draw_part(screen, name, Rect::new(0., 0., place.w, place.h), place.point());
     }
+}
+
+/// The effects there is room for: the last ones, the newest first. The game puts a new
+/// effect at the front of its list (`1f020f`) and shows the list from there (`2315f0`).
+fn shown_effects(effects: &[UnitEffect]) -> impl Iterator<Item = u8> + '_ {
+    effects.iter().rev().take(EFFECT_PLACES.len()).map(|effect| effect.id)
 }
 
 /// The shots a unit has left, in the words of rva `2315f0`.
@@ -301,5 +348,17 @@ fn shots(unit: &BattleUnit, texts: &Texts) -> String {
         texts.get("infinity_abbreviation.misc").to_string()
     } else {
         format!("{} {}", unit.body.shots, texts.get("shots.dialog"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shows_the_four_newest_effects_from_the_last() {
+        let effects = [1, 2, 3, 4, 5].map(|id| UnitEffect { id, turns: 0, strength: 0 });
+        assert_eq!(shown_effects(&effects).collect::<Vec<_>>(), [5, 4, 3, 2]);
+        assert_eq!(shown_effects(&effects[..1]).collect::<Vec<_>>(), [1]);
     }
 }

@@ -102,6 +102,14 @@ impl SpellTable {
         self.get(spell).is_some_and(|r| r.flags & flags != 0)
     }
 
+    /// The small picture of a spell: the group of the pictures of its school, without the
+    /// size, and the name in it (`4632d0`). `None` for effects the table doesn't have. Not
+    /// every name has a picture.
+    pub fn picture(&self, spell: u8) -> Option<(String, &'static str)> {
+        let school = SCHOOLS.get(usize::from(self.get(spell)?.school?))?;
+        Some((format!("icons.spells.{school}"), KEYWORDS.get(usize::from(spell))?))
+    }
+
     /// How strong the spell is when a creature uses it (`23d8c0`, `465490`): the base of
     /// the table. Damage and summoning grow with the creature's own `Spell Power` and
     /// number instead; that belongs to the casters (#76), none of the abilities that work
@@ -173,6 +181,8 @@ mod tests {
         let expected = SpellRecord { flags: flag::CURSE | flag::DAMAGE | flag::RESISTIBLE, school: Some(2), base: 10 };
         assert_eq!(spells.get(crate::effects::effect::POISON), Some(&expected));
         assert_eq!(spells.creature_power(crate::effects::effect::POISON), 0);
+        assert_eq!(spells.picture(crate::effects::effect::POISON), Some(("icons.spells.death".into(), "poison")));
+        assert_eq!(spells.picture(crate::effects::effect::BLOCK), None);
         assert_eq!(spells.get(0), Some(&SpellRecord::default()));
     }
 }

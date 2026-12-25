@@ -269,7 +269,10 @@ impl BattleScreen {
         let unit = unit.and_then(|id| state.unit(id));
         let action = action.map(|key| self.texts.get(key));
         let panel = self.panel_state();
-        self.panel.draw(res, screen, &self.texts, &mut self.portraits, &panel, unit, action);
+        self.panel.draw(res, screen, &self.texts, &mut self.portraits, state.spells(), &panel, unit, action);
+
+        // the pictures of effects are there only while no action takes their place
+        let effect = unit.filter(|_| action.is_none()).and_then(|unit| self.panel.effect_under_mouse(unit));
 
         let width = self.panel.field(screen).x - 2. * MARGIN;
         let below_title = 8. + fonts.title.line_height();
@@ -277,6 +280,8 @@ impl BattleScreen {
             fonts.title.draw(screen, &hint.name, vec2(MARGIN, 6.), Ink::light(WHITE));
             let area = Rect::new(MARGIN, below_title, width, screen.size.y - below_title);
             fonts.text.draw_in(screen, &hint.text, area, Align::Left, Ink::light(WHITE));
+        } else if let Some(name) = effect.and_then(|id| self.texts.spell(id)) {
+            fonts.title.draw(screen, name, vec2(MARGIN, 6.), Ink::light(WHITE));
         } else {
             fonts.title.draw(screen, &self.headline(battle, under_mouse.as_ref()), vec2(MARGIN, 6.), Ink::light(WHITE));
             let count = if self.long_log { LONG_LOG } else { SHORT_LOG };
