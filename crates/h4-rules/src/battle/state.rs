@@ -610,14 +610,25 @@ impl BattleState {
     }
 
     /// A copy to try something out on, with different dice from here on: whoever looks
-    /// ahead must not learn what this battle is going to roll. The copy's log no longer
-    /// matches its dice, so it can't be saved.
+    /// ahead must not learn what this battle is going to roll. The copy starts with an
+    /// empty log, as no rule reads it, so it can't be saved.
     pub(crate) fn with_other_dice(&self, trial: u32) -> BattleState {
-        let mut copy = self.clone();
-        let modulus = self.data.random.snapshot().id_modulus;
-        // Any fixed numbers would do; the same battle has to give the same answer.
-        copy.data.random = CombatRandom::new(0x5eed + trial, modulus);
-        copy
+        // Every field by name: `clone()` would copy the log and the old dice for nothing.
+        let BattleData { version, field, armies, units, turns, random, events: _, morale, spells } = &self.data;
+        BattleState {
+            data: BattleData {
+                version: *version,
+                field: field.clone(),
+                armies: armies.clone(),
+                units: units.clone(),
+                turns: turns.clone(),
+                // Any fixed numbers would do; the same battle has to give the same answer.
+                random: random.reseeded(0x5eed + trial),
+                events: Vec::new(),
+                morale: *morale,
+                spells: spells.clone(),
+            },
+        }
     }
 
     /// How the battle ended, for [`crate::battle::outcome::settle`]. `None` while both

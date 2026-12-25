@@ -264,6 +264,21 @@ pub fn move_unit(
     walk(state, id, &search, target, rules)
 }
 
+/// [`move_unit`] on a finished search. The search must be of this unit on this same
+/// battle, with the same rules: nothing may have changed since.
+pub(super) fn move_unit_on(
+    state: &mut BattleState,
+    search: &PathSearch,
+    id: UnitId,
+    target: (i32, i32),
+    rules: &MoveRules,
+) -> Result<MoveReport, String> {
+    if state.turns().active != Some(id) {
+        return Err("only the unit whose turn it is can move".into());
+    }
+    walk(state, id, search, target, rules)
+}
+
 /// What [`approach_and_attack`] did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AttackOrder {
@@ -300,7 +315,23 @@ pub fn approach_and_attack(
         return Err("only the unit whose turn it is can attack".into());
     }
     let search = search_for(state, attacker, rules, zone)?;
-    if !attack_positions_on(state, &search, attacker, target, rules)?.iter().any(|p| p.at == stand_at) {
+    approach_and_attack_on(state, &search, attacker, target, stand_at, rules, melee)
+}
+
+/// [`approach_and_attack`] on a finished search, which must be as for [`move_unit_on`].
+pub(super) fn approach_and_attack_on(
+    state: &mut BattleState,
+    search: &PathSearch,
+    attacker: UnitId,
+    target: UnitId,
+    stand_at: (i32, i32),
+    rules: &MoveRules,
+    melee: &MeleeContext,
+) -> Result<AttackOrder, String> {
+    if state.turns().active != Some(attacker) {
+        return Err("only the unit whose turn it is can attack".into());
+    }
+    if !attack_positions_on(state, search, attacker, target, rules)?.iter().any(|p| p.at == stand_at) {
         return Err("not an attack position against this target".into());
     }
     let cell = *search.map.cell(stand_at).ok_or("the attack position is off the field")?;
@@ -316,12 +347,12 @@ pub fn approach_and_attack(
         return Ok(AttackOrder::Attacked { walked: None, melee });
     }
     if rules.movement < 0 || cell.cost > rules.movement as u32 {
-        let report = walk(state, attacker, &search, stand_at, rules)?;
+        let report = walk(state, attacker, search, stand_at, rules)?;
         return Ok(AttackOrder::Approached(report));
     }
     // Strike only if the walk worked: on a failed attack the walk is undone.
     let before = state.clone();
-    let report = walk_to(state, attacker, &search, stand_at, rules)?;
+    let report = walk_to(state, attacker, search, stand_at, rules)?;
     match strike(state, report.cost) {
         Ok(melee) => Ok(AttackOrder::Attacked { walked: Some(report), melee }),
         Err(error) => {
