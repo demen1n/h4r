@@ -3,9 +3,10 @@
 //! `tests/area_shot_vectors.tsv`). Friends in the circle are hit too.
 
 use crate::abilities;
+use crate::battle::attack_angles::rounded_length;
 use crate::battle::facing;
 use crate::battle::fire_field::{position_in_sixteenths, BattleFire};
-use crate::battle::shooting::{footprint_center, trace_line_of_fire, FireField, LineOfFire};
+use crate::battle::shooting::{footprint_center, range_effect, trace_line_of_fire, FireField, LineOfFire};
 use crate::battle::state::{BattleState, BattleUnit, UnitId, UnitKind};
 use crate::effects::effect;
 
@@ -142,6 +143,15 @@ impl BattleState {
         let point = cell_center(at);
         let hits_enemy = |id| self.unit(id).is_some_and(|u| u.controller() != me.controller());
         self.caught_in(blast, point).into_iter().any(hits_enemy).then_some(at)
+    }
+
+    /// What the distance alone divides an area shot at a cell by (`225cd0`, `1f4050`). The game
+    /// shows it while aiming; everybody hit has a penalty of his own.
+    pub fn aim_penalty(&self, shooter: UnitId, at: (i32, i32)) -> Option<i32> {
+        let unit = self.unit(shooter)?;
+        let (from, to) = (center_of(unit)?, cell_center(at));
+        let distance = rounded_length((to.0 - from.0, to.1 - from.1)) - i32::from(unit.position?.size) * 8;
+        Some(range_effect(distance >> 4, unit.abilities(), false))
     }
 
     /// The direction from a unit's middle to a point (1/16 of a cell).
