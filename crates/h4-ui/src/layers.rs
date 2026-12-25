@@ -49,6 +49,12 @@ impl Layers {
 
     /// Draw a part of a layer's picture, given in the picture's own pixels, at a point.
     pub fn draw_part(&self, screen: &Screen, name: &str, part: Rect, at: Vec2) {
+        self.draw_resized(screen, name, part, Rect::new(at.x, at.y, part.w, part.h));
+    }
+
+    /// The same, but make the part as large as `to`. For the rare place that the game has
+    /// no picture of the right size for.
+    pub fn draw_resized(&self, screen: &Screen, name: &str, part: Rect, to: Rect) {
         let Some(placed) = self.layers.get(&name.to_lowercase()) else { return };
         let (width, height) = (placed.layer.rect.width(), placed.layer.rect.height());
         // the size of a texture is 16 bits; none of the game's pictures is that large
@@ -61,8 +67,7 @@ impl Layers {
             texture.set_filter(FilterMode::Nearest); // units are whole pixels
             texture
         });
-        let at = at.round();
-        let to = screen.to_window(Rect::new(at.x, at.y, part.w, part.h));
+        let to = screen.to_window(Rect::new(to.x.round(), to.y.round(), to.w, to.h));
         let params = DrawTextureParams { dest_size: Some(to.size()), source: Some(part), ..Default::default() };
         draw_texture_ex(texture, to.x, to.y, WHITE, params);
     }
