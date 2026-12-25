@@ -10,7 +10,9 @@ use h4_rules::creatures::CreatureStats;
 use h4_rules::movement::{self, MoveEvent};
 use h4_rules::objects::{self, VisitEvent};
 use h4_rules::random::GlobalRandom;
+use h4_rules::standard_heroes::StandardHeroes;
 use h4_rules::tables::Tables;
+use h4_rules::tavern;
 use h4_rules::turns::{end_turn, TurnEvent};
 use h4_rules::towns::{self, building, TownError, POPULATION_UNIT};
 use h4_state::army::{Army, ArmyId, Hero, Slot, Stack};
@@ -73,6 +75,7 @@ fn town(built: &[usize]) -> Town {
         built: BuildingSet::of(built),
         forbidden: BuildingSet::default(),
         built_today: false,
+        days_to_hero: 0,
         population: [0; 8],
         guild: Vec::new(),
     }
@@ -543,4 +546,39 @@ fn artifacts_bring_gold_and_cheaper_creatures() {
         hero.dead = true;
     }
     assert_eq!(objects::income(&g, 0), [0; 7]);
+}
+
+#[test]
+fn a_tavern_has_a_hero_a_week() {
+    let row = |cells: [&str; 6]| cells.map(String::from).to_vec();
+    let mut rows = vec![row(["Keyword", "Name", "Sex", "Class", "Biography", "Allowed By Default"])];
+    for (keyword, class) in ["aidan", "ajit", "ajwar", "althea"].into_iter().zip(["knight", "knight", "knight", "druid"]) {
+        let sex = if class == "druid" { "female" } else { "male" };
+        rows.push(row([keyword, &format!("the {keyword}"), sex, class, "", "x"]));
+    }
+    let heroes = StandardHeroes::from_table(&Table { rows }).unwrap();
+    let tables = Tables { heroes, ..tables() };
+    let mut g = game();
+    let id = put(&mut g, Some(0), Content::Town(town(&[building::TAVERN])));
+    g.players[0].resources[0] = 4000;
+    let mut rng = GlobalRandom::new(1);
+    let (knight, druid) = (0, 9);
+    assert_eq!(tavern::hire(&mut g, id, (4, true, 0), &tables, &mut rng), Err(TownError::NoSuchHero), "death in a haven");
+    let offered = tavern::candidates(&g, knight, true, &tables);
+    assert_eq!(offered.len(), 3);
+    assert_eq!(tavern::hire(&mut g, id, (knight, true, 1), &tables, &mut rng), Ok(0));
+    assert_eq!(g.players[0].resources[0], 2500);
+    let garrison = g.garrison(id).unwrap();
+    let Some(Slot::Hero(hero)) = &garrison.army.slots[0] else { panic!("no hero") };
+    assert_eq!((&hero.name, hero.level, hero.class), (&offered[1].name, 1, knight));
+    assert!(garrison.movement_left[0] > 0. && !hero.skills.is_empty() && hero.spell_points > 0);
+    assert!(!tavern::candidates(&g, knight, true, &tables).contains(&offered[1]), "the same hero again");
+
+    for day in 0..7 {
+        let again = tavern::hire(&mut g, id, (druid, false, 0), &tables, &mut rng);
+        assert_eq!(again, Err(TownError::HeroNotYet), "day {day}");
+        towns::new_day(&mut g, id, &tables);
+    }
+    assert_eq!(tavern::hire(&mut g, id, (druid, false, 0), &tables, &mut rng), Ok(1));
+    assert_eq!(g.players[0].resources[0], 500);
 }

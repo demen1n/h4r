@@ -27,6 +27,7 @@ use crate::hero_window::HeroWindow;
 use crate::magic_window::MagicWindow;
 use crate::portraits::{PortraitSize, Portraits};
 use crate::skill_window::SkillWindow;
+use crate::tavern_window::{Guest, TavernWindow};
 
 /// Names of the player colors in the game's order; the flags are called so too.
 pub const COLORS: [&str; 6] = ["Red", "Blue", "Green", "Orange", "Purple", "Teal"];
@@ -57,6 +58,8 @@ pub enum Window {
     Book { army: ArmyId, slot: usize, bookmark: usize, page: usize },
     /// What the mage guild of a town teaches.
     Guild { town: ObjectId, page: usize },
+    /// Who can be hired in the tavern of a town.
+    Tavern { town: ObjectId, guest: Guest },
     /// Somebody has won.
     End { team: u8 },
 }
@@ -83,10 +86,14 @@ pub enum WindowOrder {
     TakeOff(usize),
     /// The spells: the book of the hero shown, or the guild of the town shown.
     Spells,
-    /// Another pair of pages of a book.
+    Tavern,
+    /// In the tavern: the hero shown is hired, or one of the other gender is shown.
+    HireHero,
+    OtherGender,
+    /// Another pair of pages of a book, or this hero of the tavern.
     TurnTo(usize),
     /// The hero in this slot of the army is to take the gem or to be shown, or a hero learns this one of the
-    /// offered skills, or this bookmark of a spell book.
+    /// offered skills, or this bookmark of a spell book, or a class in the tavern.
     Choose(usize),
     Learn,
     Close,
@@ -117,6 +124,7 @@ pub struct WindowArt {
     skills: SkillWindow,
     hero: HeroWindow,
     magic: MagicWindow,
+    tavern: TavernWindow,
 }
 
 /// What windows are drawn with and from.
@@ -138,6 +146,7 @@ impl WindowArt {
             skills: SkillWindow::load(res)?,
             hero: HeroWindow::load(res)?,
             magic: MagicWindow::load(res)?,
+            tavern: TavernWindow::load(res)?,
         })
     }
 
@@ -156,6 +165,7 @@ impl WindowArt {
             Window::Book { army, slot, bookmark, page } => {
                 self.magic.show_book((army, slot), (bookmark, page), scene, ui)
             }
+            Window::Tavern { town, guest } => self.tavern.show(town, guest, scene, &mut self.portraits, ui),
             Window::Guild { town, page } => self.magic.show_guild(town, page, scene, ui),
             Window::Gem { army, gem, .. } => self.show_gem(army, gem, scene, ui, corner),
             Window::End { team } => show_end(team, scene, ui, corner),
@@ -224,6 +234,9 @@ impl WindowArt {
             // the guild is built: look what it teaches
             if response.clicked && state == Err(TownError::AlreadyBuilt) && is_library(b) {
                 order = Some(WindowOrder::Spells);
+            }
+            if response.clicked && state == Err(TownError::AlreadyBuilt) && b == building::TAVERN {
+                order = Some(WindowOrder::Tavern);
             }
             let keyword = towns::building(town.town_type, b).map_or("", |b| b.keyword);
             if let (Some(pictures), Some(place)) = (pictures.as_ref(), self.buildings.place("thumbnail")) {

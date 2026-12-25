@@ -2,6 +2,7 @@
 //! that has no portrait or no name gets them from here (`decomp/placement.md`).
 
 use h4_formats::table::Table;
+use h4_state::HeroesUsed;
 
 use crate::heroes::CLASSES;
 use crate::portraits::portrait_by_keyword;
@@ -17,6 +18,7 @@ pub struct StandardHero {
     pub class: Option<usize>,
     /// Number of its picture ([`crate::portraits`]).
     pub portrait: Option<usize>,
+    pub biography: String,
     /// "Allowed By Default": may be chosen at random. Heroes of the campaigns may not.
     pub allowed: bool,
 }
@@ -32,7 +34,7 @@ impl StandardHeroes {
         let (titles, rows) = table.rows.split_first().ok_or("table.heroes is empty")?;
         let column = |title: &str| titles.iter().position(|c| c.trim() == title).ok_or(format!("table.heroes has no column {title:?}"));
         let (keyword, name, sex) = (column("Keyword")?, column("Name")?, column("Sex")?);
-        let (class, allowed) = (column("Class")?, column("Allowed By Default")?);
+        let (class, allowed, biography) = (column("Class")?, column("Allowed By Default")?, column("Biography")?);
         let mut heroes = Vec::new();
         for row in rows {
             let text = |c: usize| row.get(c).map(|s| s.trim()).unwrap_or_default();
@@ -44,10 +46,16 @@ impl StandardHeroes {
                 male: text(sex).eq_ignore_ascii_case("male"),
                 class: CLASSES.iter().position(|c| c.keyword.eq_ignore_ascii_case(text(class))),
                 portrait: portrait_by_keyword(text(keyword)),
+                biography: text(biography).to_string(),
                 allowed: !text(allowed).is_empty(),
             });
         }
         Ok(StandardHeroes(heroes))
+    }
+
+    /// The story of the hero with this portrait, empty if the table has none.
+    pub fn biography(&self, portrait: usize) -> &str {
+        self.of_portrait(portrait).map_or("", |row| &self.0[row].biography)
     }
 
     /// The row of a portrait. If there are several, the game remembers the last.
@@ -70,22 +78,30 @@ pub struct ChosenHero {
 /// two lists of counters at `+0xf0`).
 pub struct Roster<'a> {
     heroes: &'a StandardHeroes,
-    /// By portrait: whether the map lets it be chosen at random.
-    allowed: Option<&'a [bool]>,
-    /// By row: how many heroes have its portrait, and how many its name.
-    portraits: Vec<u32>,
-    names: Vec<u32>,
+    used: HeroesUsed,
 }
 
 impl<'a> Roster<'a> {
     /// `allowed`: the map's own list, by portrait; the table decides about those it leaves out.
     pub fn new(heroes: &'a StandardHeroes, allowed: Option<&'a [bool]>) -> Roster<'a> {
-        let nobody = vec![0; heroes.0.len()];
-        Roster { heroes, allowed, portraits: nobody.clone(), names: nobody }
+        Roster::resume(heroes, HeroesUsed { allowed: allowed.map(<[bool]>::to_vec), ..HeroesUsed::default() })
+    }
+
+    /// Go on with what [`Roster::into_used`] gave.
+    pub fn resume(heroes: &'a StandardHeroes, mut used: HeroesUsed) -> Roster<'a> {
+        // a game without the table of heroes, such as a test, has no counters
+        used.portraits.resize(heroes.0.len(), 0);
+        used.names.resize(heroes.0.len(), 0);
+        Roster { heroes, used }
+    }
+
+    /// What a game has to remember.
+    pub fn into_used(self) -> HeroesUsed {
+        self.used
     }
 
     fn is_allowed(&self, hero: &StandardHero) -> bool {
-        let by_map = hero.portrait.and_then(|p| self.allowed?.get(p).copied());
+        let by_map = hero.portrait.and_then(|p| self.used.allowed.as_ref()?.get(p).copied());
         by_map.unwrap_or(hero.allowed)
     }
 
@@ -93,7 +109,7 @@ impl<'a> Roster<'a> {
     /// `None` if the table doesn't have the portrait.
     pub fn with_portrait(&mut self, portrait: usize) -> Option<ChosenHero> {
         let row = self.heroes.of_portrait(portrait)?;
-        let taken = self.portraits[row] > 0;
+        let taken = self.used.portraits[row] > 0;
         let male = self.heroes.0[row].male;
         let other = if taken { self.names_by_use(male).first().copied() } else { None };
         self.take(row, other.unwrap_or(row))
@@ -104,35 +120,53 @@ impl<'a> Roster<'a> {
     /// game's own table always has somebody).
     pub fn random(&mut self, class: usize, male: bool, rng: &mut GlobalRandom) -> Option<ChosenHero> {
         let roll = rng.next() as usize;
+        let rows = self.rows(class, male);
+        // the remainder of a division by zero would be an error
+        let index = roll.checked_rem(rows.len())?;
+        self.take(rows[index].0, rows[index].1)
+    }
+
+    /// Everybody [`Roster::random`] would choose from now.
+    pub fn candidates(&self, class: usize, male: bool) -> Vec<ChosenHero> {
+        self.rows(class, male).into_iter().filter_map(|(row, name)| self.chosen(row, name)).collect()
+    }
+
+    /// The one with this number among the [`Roster::candidates`] comes to the map.
+    pub fn choose(&mut self, class: usize, male: bool, index: usize) -> Option<ChosenHero> {
+        let &(row, name) = self.rows(class, male).get(index)?;
+        self.take(row, name)
+    }
+
+    /// The candidates: the row of the portrait and the row of the name.
+    fn rows(&self, class: usize, male: bool) -> Vec<(usize, usize)> {
         let fits = |h: &StandardHero| h.class == Some(class) && h.male == male && h.portrait.is_some() && self.is_allowed(h);
         let fitting: Vec<usize> = (0..self.heroes.0.len()).filter(|&row| fits(&self.heroes.0[row])).collect();
-        let least = fitting.iter().map(|&row| self.portraits[row]).min()?;
-        let candidates: Vec<usize> = fitting.into_iter().filter(|&row| self.portraits[row] == least).collect();
-        let index = roll % candidates.len();
-        let row = candidates[index];
-        if least == 0 {
-            return self.take(row, row);
-        }
-        // everybody is on the map already: the candidates get other names, one after another
-        let names = self.names_by_use(male);
-        let name = if names.is_empty() { row } else { names[index % names.len()] };
-        self.take(row, name)
+        let least = fitting.iter().map(|&row| self.used.portraits[row]).min().unwrap_or(0);
+        let candidates = fitting.into_iter().filter(|&row| self.used.portraits[row] == least);
+        // if everybody is on the map already, the candidates get other names, one after another
+        let names = if least == 0 { Vec::new() } else { self.names_by_use(male) };
+        candidates.enumerate().map(|(i, row)| (row, if names.is_empty() { row } else { names[i % names.len()] })).collect()
     }
 
     /// Rows that are only names, the least used first, then in the table's order.
     fn names_by_use(&self, male: bool) -> Vec<usize> {
         let is_name = |h: &StandardHero| h.class.is_none() && h.male == male;
         let mut rows: Vec<usize> = (0..self.heroes.0.len()).filter(|&row| is_name(&self.heroes.0[row])).collect();
-        rows.sort_by_key(|&row| self.names[row]);
+        rows.sort_by_key(|&row| self.used.names[row]);
         rows
     }
 
     /// Count the hero (`331560`).
     fn take(&mut self, row: usize, name: usize) -> Option<ChosenHero> {
+        let hero = self.chosen(row, name)?;
+        self.used.portraits[row] += 1;
+        self.used.names[name] += 1;
+        Some(hero)
+    }
+
+    fn chosen(&self, row: usize, name: usize) -> Option<ChosenHero> {
         let hero = &self.heroes.0[row];
         let class = hero.class?;
-        self.portraits[row] += 1;
-        self.names[name] += 1;
         Some(ChosenHero { class, male: hero.male, name: self.heroes.0[name].name.clone(), portrait: hero.portrait })
     }
 }
@@ -143,7 +177,7 @@ mod tests {
 
     /// Two knights, a knight of a campaign, and two spare names.
     fn heroes() -> StandardHeroes {
-        let hero = |name: &str, class, portrait, allowed| StandardHero { name: name.into(), male: true, class, portrait, allowed };
+        let hero = |name: &str, class, portrait, allowed| StandardHero { name: name.into(), male: true, class, portrait, biography: String::new(), allowed };
         StandardHeroes(vec![
             hero("Ann's brother", Some(0), Some(7), true),
             hero("Bob", Some(0), Some(3), true),

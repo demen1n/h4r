@@ -122,6 +122,7 @@ mod tests {
                 built: BuildingSet::default(),
                 forbidden: BuildingSet::default(),
                 built_today: false,
+                days_to_hero: 0,
                 population: [0; 8],
                 guild: Vec::new(),
             }),
