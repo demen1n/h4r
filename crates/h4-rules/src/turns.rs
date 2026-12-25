@@ -19,7 +19,7 @@ use crate::creatures::CreatureStats;
 use crate::random::GlobalRandom;
 use crate::standing::{self, StandingEvent};
 use crate::tables::Tables;
-use crate::{movement, objects, towns};
+use crate::{magic, movement, objects, towns};
 
 /// What a call to [`end_turn`] did, in order.
 #[derive(Debug, Clone, PartialEq)]
@@ -94,6 +94,7 @@ fn new_day(state: &mut GameState, tables: &Tables, rng: &mut GlobalRandom, event
             if let Slot::Hero(hero) = slot {
                 if !hero.dead {
                     hero.wounds = 0;
+                    magic::new_day(hero);
                 }
             }
         }

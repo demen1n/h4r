@@ -14,6 +14,7 @@ use h4_state::GameState;
 
 use crate::hero_stats::{keep_health_share, skill, SKILLS};
 use crate::heroes::CLASSES;
+use crate::magic;
 use crate::random::GlobalRandom;
 use crate::tables::Tables;
 
@@ -128,7 +129,7 @@ fn update_class(hero: &mut Hero) -> bool {
 /// The class a hero would get by learning this, if it is a new one.
 pub fn class_after(hero: &Hero, skill: Skill) -> Option<usize> {
     let mut hero = hero.clone();
-    learn(&mut hero, skill);
+    take_skill(&mut hero, skill);
     update_class(&mut hero).then_some(hero.current_class())
 }
 
@@ -362,18 +363,28 @@ fn choice_without_player(level: u32, offered: &[Skill], rng: &mut GlobalRandom) 
 }
 
 /// Learn a skill (`3309c0`). The hero may already know it better, or have no room for another
-/// primary skill: then nothing happens. The spells some skills bring are not done (#107).
+/// primary skill: then nothing happens. Some skills bring a spell with them.
 ///
 /// The game changes the level and the skill in one step and we in two, so the wounds may
 /// differ by a percent of the health.
-pub fn learn(hero: &mut Hero, s: Skill) {
+pub fn learn(hero: &mut Hero, s: Skill, rng: &mut GlobalRandom) {
+    let before = hero.skills.get(&s.skill).copied();
+    if take_skill(hero, s) {
+        magic::learn_with_skill(hero, before, s, rng);
+    }
+}
+
+/// The skill alone, without its spell. Tells whether it was new.
+fn take_skill(hero: &mut Hero, s: Skill) -> bool {
     let known = hero.skills.get(&s.skill).is_some_and(|&m| m >= s.mastery);
     let no_room = !hero.skills.contains_key(&primary_of(s.skill)) && primary_count(&hero.skills) >= MAX_PRIMARY;
-    if !known && !no_room {
-        keep_health_share(hero, |hero| {
-            hero.skills.insert(s.skill, s.mastery);
-        });
+    if known || no_room {
+        return false;
     }
+    keep_health_share(hero, |hero| {
+        hero.skills.insert(s.skill, s.mastery);
+    });
+    true
 }
 
 /// Let a hero without a player make all the choices it has left.
@@ -382,7 +393,7 @@ pub fn choose_alone(hero: &mut Hero, allowed: u64, table: &SkillTable, rng: &mut
         let level = hero.level.saturating_sub(hero.skill_choices);
         let offered = offer(hero, level, allowed, table, rng);
         if let Some(s) = choice_without_player(level, &offered, rng) {
-            learn(hero, s);
+            learn(hero, s, rng);
         }
         hero.skill_choices -= 1;
     }
@@ -441,11 +452,11 @@ pub struct Learned {
 }
 
 /// Take skill number `index` of a hero's offer.
-pub fn choose(state: &mut GameState, army: ArmyId, slot: usize, index: usize) -> Result<Learned, String> {
+pub fn choose(state: &mut GameState, army: ArmyId, slot: usize, index: usize, rng: &mut GlobalRandom) -> Result<Learned, String> {
     let member = state.army_mut(army).and_then(|a| a.army.slots.get_mut(slot));
     let Some(Some(Slot::Hero(hero))) = member else { return Err("there is no such hero".into()) };
     let skill = *hero.offered.get(index).ok_or("this skill is not offered")?;
-    learn(hero, skill);
+    learn(hero, skill, rng);
     hero.offered.clear();
     hero.skill_choices = hero.skill_choices.saturating_sub(1);
     let changed = update_class(hero);
@@ -454,8 +465,13 @@ pub fn choose(state: &mut GameState, army: ArmyId, slot: usize, index: usize) ->
 
 /// A hero as the map gives it, on its way into the game (`331560`): its level is at least what
 /// its skills need if the map gives none (0), and for a higher one it learns by itself what it
-/// is missing.
+/// is missing. Its skills of magic bring it spells, and it starts well rested.
 pub fn prepare_map_hero(hero: &mut Hero, allowed: u64, table: &SkillTable, rng: &mut GlobalRandom) {
+    // The game gives a hero its skills one by one, and a spell may come with each.
+    for (skill, mastery) in std::mem::take(&mut hero.skills) {
+        hero.skills.insert(skill, mastery);
+        magic::learn_with_skill(hero, None, Skill { skill, mastery }, rng);
+    }
     let lowest = lowest_level(hero.class, &hero.skills);
     if hero.level == 0 {
         hero.level = lowest.max(1);
@@ -463,4 +479,5 @@ pub fn prepare_map_hero(hero: &mut Hero, allowed: u64, table: &SkillTable, rng: 
     hero.skill_choices = hero.level.saturating_sub(lowest);
     choose_alone(hero, allowed, table, rng);
     update_class(hero);
+    hero.spell_points = magic::most_points(hero);
 }

@@ -36,8 +36,8 @@ The screenshots show original game data rendered by h4r. The data is read from a
 | Adventure map rendering | 🟡 Terrain, roads, elevation, objects, and armies; not yet compared pixel-for-pixel with the original |
 | Movement and turns | 🟡 Movement costs, paths, new days, neutral growth, and overnight healing of heroes; no ships or skills |
 | Combat | 🟡 Battles of the adventure map are played by hand against a simple AI; there is also a separate sandbox. No spells or sieges |
-| Heroes | 🟡 Fight in battles, gain experience and levels, learn skills and change class, wear artifacts; no spells |
-| Towns | 🟡 Building, population, hiring, garrisons, capture, income; no taverns, spells, caravans, or sieges |
+| Heroes | 🟡 Fight in battles, gain experience and levels, learn skills and change class, wear artifacts, learn spells; they can't cast them yet |
+| Towns | 🟡 Building, population, hiring, garrisons, capture, income; mage guilds teach heroes; no taverns, caravans, or sieges |
 | Adventure objects | 🟡 Mines, mills, dwellings, resources, chests, gems, wagons, artifacts; the rest cannot be visited |
 | Saves | 🟡 One quick save in our own format |
 | Victory and defeat | 🟡 The standard conditions; not those of map scripts |
@@ -150,7 +150,7 @@ The prototype can add a test army if the current player has none. All colors tha
 | `U` | Switch surface / underground (after movement finishes) |
 | `Space` | Center on the selected army |
 | `Enter` | End the turn |
-| `H` | The hero of the selected army: numbers, skills, artifacts; click a thing to put it on or take it off |
+| `H` | The hero of the selected army: numbers, skills, artifacts; click a thing to put it on or take it off. `S` or the book button: its spells; in a town, `S` or a click on the built mage guild: what it teaches |
 | `T` | The next town: buildings; `B` switches to its troops and hiring |
 | `F5` / `F9` | Save / load the quick save |
 
@@ -183,7 +183,7 @@ Optional environment variables:
 | `H4_FOOTPRINTS=1` | Outline object footprints |
 | `H4_OVERVIEW=1` | Start with an overview of the map |
 | `H4_SCREENSHOT=out.png` | Capture a rendered frame and exit; requires a graphics environment |
-| `H4_ORDERS="10,30;end;tab;level"` | Execute scripted movement and turn commands; useful with screenshots. Also `town`, `build N`, `hire DWELLING [COUNT]`, `give SLOT`, `take SLOT`, `out`, `page`, `gold`, `learn`, `hero SLOT`, `skill N`, `close`, `save`, `load`. In a battle: `x,y` (a cell), `w`, `d`, `auto` |
+| `H4_ORDERS="10,30;end;tab;level"` | Execute scripted movement and turn commands; useful with screenshots. Also `town`, `build N`, `hire DWELLING [COUNT]`, `give SLOT`, `take SLOT`, `out`, `page`, `gold`, `learn`, `hero SLOT`, `skill N`, `inspect`, `spells`, `bookmark N`, `turn PAGE`, `close`, `save`, `load`. In a battle: `x,y` (a cell), `w`, `d`, `auto` |
 | `H4_AUTO_BATTLE=1` | The computer plays all battles and only the result is shown |
 
 Applications and resource-check examples use `log` + `env_logger`. Diagnostics go to stderr with a level and module target; normal CLI reports remain on stdout. Set `RUST_LOG=debug` for all diagnostics or select modules (Rust targets use underscores, e.g. `h4_rules=warn`). `RUST_LOG=off` silences logs; CLI usage and returned errors are still displayed.

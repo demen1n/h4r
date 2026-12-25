@@ -1534,7 +1534,7 @@ impl BattleState {
                 || permanent_deaths < 0
                 || permanent_deaths > initial_count - count
             {
-                return Err("invalid count, wounds or shots of a battle unit".into());
+                return Err(format!("impossible count, wounds or shots of {:?}: {:?}, {hit_points} hit points, {full_shots} shots", unit.id, unit.body));
             }
             if !unit.alive() && (!unit.body.effects.is_empty() || unit.body.holds.is_some()) {
                 return Err("effects on a dead battle unit".into());

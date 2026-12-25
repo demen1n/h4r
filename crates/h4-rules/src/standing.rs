@@ -123,6 +123,7 @@ mod tests {
                 forbidden: BuildingSet::default(),
                 built_today: false,
                 population: [0; 8],
+                guild: Vec::new(),
             }),
         }
     }

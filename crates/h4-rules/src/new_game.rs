@@ -17,6 +17,7 @@ use h4_state::{Color, GameState, Player, Pos, Resources};
 use crate::battle::rewards::experience_for_level;
 use crate::creatures::{KEYWORDS, TOWN_TYPES};
 use crate::objects::STOCK_UNIT;
+use crate::magic::GuildDraw;
 use crate::placement::{ArmyPlacement, Placement, Placements};
 use crate::random::GlobalRandom;
 use crate::skills;
@@ -146,6 +147,7 @@ pub fn from_map(
     state.difficulty = setup.difficulty;
     state.allowed_skills = body.allowed_skills.unwrap_or(u64::MAX);
 
+    let mut guilds = GuildDraw::new(&tables.spells, body.allowed_spells.as_ref());
     for (i, o) in body.objects.iter().enumerate() {
         let at = Pos { level: o.level.clamp(0, u8::MAX as i32) as u8, row: o.x, col: o.y };
         let placement = placements.objects.get(i).and_then(Option::as_ref);
@@ -167,7 +169,10 @@ pub fn from_map(
             ObjectKind::Placed(p) => {
                 let model = placement.and_then(Placement::model).unwrap_or(&p.model);
                 let owner = p.owner.and_then(owner);
-                let (content, garrison) = content_of(p, placement, members, owner.is_some(), tables, rng);
+                let (mut content, garrison) = content_of(p, placement, members, owner.is_some(), tables, rng);
+                if let Content::Town(town) = &mut content {
+                    town.guild = guilds.draw(town.town_type, p.guild.as_ref(), rng);
+                }
                 let (mut blocks, mut doors) = (Vec::new(), Vec::new());
                 if let Some(f) = footprint(model) {
                     let bridge = p.type_name == "bridge";
@@ -381,6 +386,7 @@ fn army_of(stored: &map_army::Army, members: Option<&ArmyPlacement>) -> Army {
                         speed: i32::from(h.speed_bonus),
                         spell_points: i32::from(h.spell_points_bonus),
                     },
+                    spells: h.spells.iter().filter_map(|s| s.try_into().ok()).collect(),
                     equipped: std::array::from_fn(|place| h.equipped.get(place).copied().flatten().map(usize::from)),
                     backpack: h.backpack.iter().map(|&a| usize::from(a)).collect(),
                     ..Hero::new(class, male)
@@ -447,6 +453,7 @@ mod tests {
                 name: String::new(),
                 biography: String::new(),
                 skills: None,
+                spells: Default::default(),
                 equipped: Vec::new(),
                 backpack: Vec::new(),
                 events: Default::default(),

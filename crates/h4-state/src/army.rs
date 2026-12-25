@@ -7,7 +7,7 @@
 use crate::map::ObjectId;
 use crate::{Color, Pos};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// How many members an army has room for.
 pub const SLOTS: usize = 7;
@@ -69,6 +69,10 @@ pub struct Hero {
     /// Skills the hero has: number in the game's skill enum
     /// (`h4_rules::hero_stats::SKILLS`) → mastery, 0 basic .. 4 grandmaster.
     pub skills: BTreeMap<u8, u8>,
+    /// The spells the hero knows (`h4_rules::spells::KEYWORDS`).
+    pub spells: BTreeSet<u8>,
+    /// Spell points left; how many there can be is a rule (`HeroStats::spell_points`).
+    pub spell_points: i32,
     /// Permanent bonuses in table units (1 attack = one point of the creature table):
     /// what the map gave the hero, later also visited places.
     pub bonuses: HeroBonuses,
@@ -105,6 +109,8 @@ impl Hero {
             wounds: 0,
             dead: false,
             skills: BTreeMap::new(),
+            spells: BTreeSet::new(),
+            spell_points: 0,
             bonuses: HeroBonuses::default(),
             equipped: [None; EQUIPMENT],
             backpack: Vec::new(),

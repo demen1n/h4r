@@ -13,6 +13,7 @@ use h4_state::{Color, GameState, Resources};
 
 use crate::armies::add_member;
 use crate::artifact_effects::{self, Does};
+use crate::magic;
 use crate::movement::raw_movement;
 use crate::random::GlobalRandom;
 use crate::tables::Tables;
@@ -30,6 +31,8 @@ pub mod building {
     /// The first of the eight dwellings, two for each creature level.
     pub const DWELLING: usize = 12;
     pub const MAGE_GUILD_1: usize = 20;
+    /// They teach the spells of the two schools next to the town's own.
+    pub const LIBRARIES: [usize; 2] = [25, 26];
     pub const BREEDING_PIT: usize = 40;
 }
 use building::*;
@@ -282,6 +285,7 @@ pub fn new_town(
         forbidden: BuildingSet::default(),
         built_today: false,
         population: [0; DWELLINGS],
+        guild: Vec::new(),
     };
     let mut garrison = Army::default();
     match stored {
@@ -382,7 +386,8 @@ pub fn new_day(state: &mut GameState, id: ObjectId, tables: &Tables) {
 }
 
 /// Every new day a town heals the heroes of its garrison and of the friendly armies that stand
-/// next to its entrance, and brings the dead ones back, for nothing (`499f10`, `49a380`).
+/// next to its entrance, and brings the dead ones back, for nothing (`499f10`, `49a380`). With a
+/// mage guild they get their spell points back too.
 /// Tells who came back: the army and the slot.
 pub fn heal_heroes(state: &mut GameState, id: ObjectId) -> Vec<(ArmyId, usize)> {
     let Some(object) = state.object(id) else { return Vec::new() };
@@ -406,12 +411,15 @@ pub fn heal_heroes(state: &mut GameState, id: ObjectId) -> Vec<(ArmyId, usize)> 
         })
         .map(|a| a.id)
         .collect();
+    let Content::Town(town) = object.content.clone() else { return Vec::new() };
+    let order_grail = magic::has_order_grail(state, id);
     let mut back = Vec::new();
     for army in healed {
         let slots = state.army_mut(army).map(|a| a.army.slots.iter_mut().enumerate());
         for (slot, member) in slots.into_iter().flatten() {
             let Some(Slot::Hero(hero)) = member else { continue };
             hero.wounds = 0;
+            magic::night_in_town(&town, order_grail, hero);
             if hero.dead {
                 hero.dead = false;
                 back.push((army, slot));
@@ -528,6 +536,9 @@ pub fn build(state: &mut GameState, id: ObjectId, number: usize, tables: &Tables
             town.population[index] = (weekly_growth(town_type, index, tables) + 1) * POPULATION_UNIT / 2;
         }
     }
+    // a new level of the guild is read at once by the heroes of the garrison
+    let garrison: Vec<ArmyId> = state.garrison(id).map(|a| a.id).into_iter().collect();
+    magic::teach(state, id, &garrison, &tables.spells);
     Ok(())
 }
 

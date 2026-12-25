@@ -12,6 +12,7 @@ use h4_state::army::{Army, ArmyId, Slot};
 use h4_state::map::{Content, Gem, ObjectId};
 use h4_state::{Color, GameState, Resources};
 
+use crate::magic;
 use crate::artifact_effects::{worn_effects, Does};
 use crate::battle::outcome::{give_experience, HeroGain};
 use crate::equipment;
@@ -43,6 +44,8 @@ pub enum VisitEvent {
     GemChoice { object: ObjectId, gem: Gem },
     /// A gem made a hero better.
     Improved { gem: Gem, hero_slot: usize },
+    /// A hero learned these spells in a town.
+    LearnedSpells { army: ArmyId, slot: usize, spells: Vec<u8> },
     /// A town or a dwelling of the player: its window can be opened.
     Opened { object: ObjectId },
     /// Only a hero can take this.
@@ -65,6 +68,18 @@ fn give(state: &mut GameState, color: Color, material: usize, amount: i32) {
 
 /// Army `army` has come through a door of `object`, and nobody hostile guards it.
 pub fn visit(state: &mut GameState, army: ArmyId, object: ObjectId, tables: &Tables, rng: &mut GlobalRandom) -> Vec<VisitEvent> {
+    let mut events = enter(state, army, object, tables, rng);
+    // Only a town has something to teach. (In the game the rest of what a town does for its
+    // guests comes here too.)
+    if events.contains(&VisitEvent::Opened { object }) {
+        let pupils = magic::pupils(state, object, Some(army));
+        let learned = magic::teach(state, object, &pupils, &tables.spells);
+        events.extend(learned.into_iter().map(|(army, slot, spells)| VisitEvent::LearnedSpells { army, slot, spells }));
+    }
+    events
+}
+
+fn enter(state: &mut GameState, army: ArmyId, object: ObjectId, tables: &Tables, rng: &mut GlobalRandom) -> Vec<VisitEvent> {
     let Some(color) = state.army(army).and_then(|a| a.owner) else { return Vec::new() };
     let Some(o) = state.object(object) else { return Vec::new() };
     let owner = o.owner;
@@ -176,7 +191,7 @@ pub fn use_gem(state: &mut GameState, army: ArmyId, object: ObjectId, hero_slot:
         return Vec::new();
     }
     match gem {
-        Gem::Opal => hero.bonuses.spell_points += 6,
+        Gem::Opal => magic::raise_most_points(hero, 6),
         Gem::Sapphire => hero.bonuses.defense += 6,
         Gem::Ruby => hero.bonuses.attack += 6,
         Gem::Emerald => hero.bonuses.speed += 2,

@@ -1,6 +1,6 @@
 //! Every installed map becomes a game state that makes sense. Skipped without the game.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 use h4_formats::adv_object::ObjectModel;
@@ -67,6 +67,7 @@ fn states_of_all_maps() {
     let mut failures = Vec::new();
     let (mut armies, mut blocked_tiles, mut towns, mut odd_towns) = (0, 0, 0, 0);
     let mut on_objects = Vec::new();
+    let (mut heroes, mut with_spells) = (0, 0);
     let (mut paths, mut unreachable_monsters) = (0, 0);
     let (mut grown, mut neutrals) = (0_i64, 0_i64);
     for path in &files {
@@ -117,7 +118,18 @@ fn states_of_all_maps() {
                 // a town made by the map maker may break the rules of building; count, don't fail
                 let odd = town.built.iter().any(|b| building(town.town_type, b).is_none() && b != GRAIL && b != PRISON);
                 odd_towns += usize::from(odd);
+                // 11 spells of its own school and 8 of each of the two next to it; a
+                // stronghold has no guild
+                let different: BTreeSet<u8> = town.guild.iter().copied().collect();
+                let expected = if town.town_type == 5 { 0 } else { 27 };
+                if (town.guild.len(), different.len()) != (expected, expected) {
+                    failures.push(format!("{name}: town {} has the spells {:?}", town.name, town.guild));
+                }
             }
+        }
+        for hero in state.armies.iter().flat_map(|a| a.army.heroes()) {
+            heroes += 1;
+            with_spells += usize::from(!hero.spells.is_empty());
         }
         assert_eq!(state.players.len(), map.header.players.len());
 
@@ -202,6 +214,7 @@ fn states_of_all_maps() {
             }
         }
     }
+    println!("{heroes} heroes, {with_spells} know spells");
     println!("{} maps, {armies} armies, {blocked_tiles} blocked tiles", files.len());
     println!("{towns} towns, {odd_towns} with a building of another town type");
     println!("{} armies stand on a blocking object: {on_objects:?}", on_objects.len());

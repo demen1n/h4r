@@ -77,6 +77,9 @@ fn raised_levels() {
         let level = level_for_experience(input[6].parse().unwrap()).max(hero.level);
         hero.skill_choices = level - hero.level;
         hero.level = level;
+        // The bench ran the exe without the spells that skills bring; a hero who knows all
+        // spells gets none and rolls nothing for them.
+        hero.spells = (0..=u8::MAX).collect();
         choose_alone(&mut hero, allowed, &table, &mut rng);
         assert_eq!(hero.skill_choices, 0);
         assert_eq!(hero.level.to_string(), expected[0], "{input:?}");
@@ -138,8 +141,8 @@ fn choices_of_people_and_others() {
     assert_eq!(next_choice(&mut state, &tables, &mut rng), Some((own, 2)));
     assert_eq!((hero_of(&state, own).offered, rng.state), (offered.clone(), before));
 
-    assert!(choose(&mut state, own, 2, 3).is_err());
-    let learned = choose(&mut state, own, 2, 0).unwrap();
+    assert!(choose(&mut state, own, 2, 3, &mut rng).is_err());
+    let learned = choose(&mut state, own, 2, 0, &mut rng).unwrap();
     let hero = hero_of(&state, own);
     assert_eq!(hero.skills.get(&offered[0].skill), Some(&offered[0].mastery));
     assert_eq!((learned.new_class, hero.advanced_class, hero.class), (Some(11), Some(11), 0));
