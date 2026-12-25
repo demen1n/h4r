@@ -28,7 +28,7 @@ use h4_rules::skills;
 use h4_rules::spells::SpellTable;
 use h4_rules::standing;
 use h4_rules::tables::Tables;
-use h4_rules::{artifacts, towns, turns};
+use h4_rules::{towns, turns};
 use h4_state::army::{Army, ArmyId, Slot};
 use h4_state::map::{Content, ObjectId};
 use h4_state::{Color, GameState, Pos, Standing};
@@ -57,10 +57,9 @@ struct Game<'a> {
 
 impl Files {
     fn new_game(&self, map: &MapFile, seed: u32) -> Game<'_> {
-        let arts = artifacts::from_table(&table(&self.res, "Artifacts")).unwrap();
         let mut rng = GlobalRandom::new(seed);
         let random = Setup::from_header(&map.header, 1);
-        let placements = place_random_objects(map, &self.tables.creatures, &arts, &random, &mut rng);
+        let placements = place_random_objects(map, &self.tables, &random, &mut rng);
         let mut models: HashMap<String, Option<Footprint>> = HashMap::new();
         let footprint = |model: &str| {
             let read = || ObjectModel::read(&self.res.read(&format!("adv_object.{model}.h4d")).ok()?).ok().map(|m| Footprint::of(&m));

@@ -14,7 +14,7 @@ use h4_rules::heroes::CLASSES;
 use h4_rules::objects::dwelling_stock;
 use h4_rules::tables::Tables;
 use h4_rules::towns::{self, building, TownError};
-use h4_state::army::{Army, ArmyId, Slot, SLOTS};
+use h4_state::army::{Army, ArmyId, Hero, Slot, SLOTS};
 use h4_state::map::{Content, Gem, ObjectId};
 use h4_state::town::{Town, DWELLINGS};
 use h4_state::{Color, GameState, Resources as Funds, Standing};
@@ -170,9 +170,7 @@ impl WindowArt {
             let at = vec2(left + i as f32 * WIDTH, area.y + 62.);
             self.portraits.draw_hero(scene.res, &ui.screen, hero, PortraitSize::Small, at + vec2(WIDTH / 2., 34.));
             let button = Rect::new(at.x + 2., at.y + 74., WIDTH - 4., 26.);
-            // the class tells heroes apart that have no portrait yet (#254)
-            let class = CLASSES.get(hero.current_class()).map_or("hero", |c| c.keyword);
-            if text_button(ui, scene, ("gem_hero", slot), button, &format!("{class}, {}", hero.level)) {
+            if text_button(ui, scene, ("gem_hero", slot), button, &format!("{}, {}", hero_name(hero), hero.level)) {
                 order = Some(WindowOrder::Choose(slot));
             }
         }
@@ -515,13 +513,18 @@ pub fn standing_line(state: &GameState) -> String {
     }
 }
 
-/// Members in words, for messages: "knight (level 1), 20 crossbowman".
+/// The name of a hero. Only our own test hero has none.
+fn hero_name(hero: &Hero) -> &str {
+    if hero.name.is_empty() { "a hero" } else { &hero.name }
+}
+
+/// Members in words, for messages: "Tamara (knight 1, exp 0), 20 crossbowman".
 pub fn describe(army: &Army) -> String {
     let member = |s: &Slot| match s {
         Slot::Hero(h) => {
-            let class = CLASSES.get(h.current_class()).map_or("hero", |c| c.keyword);
+            let class = CLASSES.get(h.current_class()).map_or("hero", |c| c.keyword).replace('_', " ");
             let dead = if h.dead { ", dead" } else { "" };
-            format!("{class} (level {}, exp {}{dead})", h.level, h.experience)
+            format!("{} ({class} {}, exp {}{dead})", hero_name(h), h.level, h.experience)
         }
         Slot::Creatures(c) => format!("{} {}", c.count, KEYWORDS.get(c.creature).unwrap_or(&"?")),
     };

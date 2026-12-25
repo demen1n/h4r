@@ -456,7 +456,7 @@ async fn main() {
                 None => {
                     // what the random objects become, as the game decides at the start
                     let setup = Setup::from_header(&map.header, DIFFICULTY);
-                    let placements = place_random_objects(map, &tables.creatures, &tables.artifacts, &setup, &mut rng);
+                    let placements = place_random_objects(map, &tables, &setup, &mut rng);
                     let setup = GameSetup { difficulty: DIFFICULTY, humans: None };
                     new_game::from_map(map, &placements, &setup, &tables, &mut rng, footprints(&res))
                         .unwrap_or_else(|e| give_up("map")(e.to_string()))

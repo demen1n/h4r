@@ -139,7 +139,7 @@ impl HeroWindow {
             }
         };
         let class = self.texts.get(CLASSES.get(hero.current_class()).map_or("hero", |c| c.keyword));
-        // heroes without a name of their own get one later (#254)
+        // only our own test hero has no name
         write("name_text", &scene.fonts.text, if hero.name.is_empty() { class } else { &hero.name });
         write("class_text", &scene.fonts.text, &format!("{class} {}", hero.level));
 

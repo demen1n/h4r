@@ -7,9 +7,9 @@ use h4_formats::map::MapFile;
 use h4_formats::map_army::Stack;
 use h4_formats::map_body::ObjectKind;
 use h4_formats::table::Table;
-use h4_rules::creatures;
 use h4_rules::placement::{place_random_objects, Placement, Setup};
 use h4_rules::random::GlobalRandom;
+use h4_rules::tables::Tables;
 
 fn collect(dir: &Path, out: &mut Vec<PathBuf>) {
     for entry in std::fs::read_dir(dir).expect("read maps dir").flatten() {
@@ -37,11 +37,9 @@ fn random_objects_of_all_maps() {
         return;
     }
     let res = Resources::open(&dir).expect("open resources");
-    let table = Table::read(&res.read("table.creatures.h4d").expect("read"), "table.creatures").expect("parse");
-    let all = creatures::from_table(&table).expect("stats");
-    let by_id = creatures::in_enum_order(&all).expect("enum order");
-    let art_table = Table::read(&res.read("table.artifacts.h4d").expect("read"), "table.Artifacts").expect("parse");
-    let arts = h4_rules::artifacts::from_table(&art_table).expect("artifacts");
+    let table = |name: &str| Table::read(&res.read(&format!("table.{name}.h4d")).map_err(|e| e.to_string())?, name).map_err(|e| e.to_string());
+    let tables = Tables::load(table).expect("tables");
+    let by_id = &tables.creatures;
 
     let mut files = Vec::new();
     collect(&dir.parent().expect("parent").join("maps"), &mut files);
@@ -54,24 +52,28 @@ fn random_objects_of_all_maps() {
         let map = MapFile::read(&std::fs::read(path).unwrap(), &name).expect("map");
         let body = map.body.as_ref().expect("objects");
         let setup = Setup::from_header(&map.header, 1);
-        let placed = place_random_objects(&map, &by_id, &arts, &setup, &mut GlobalRandom::new(12345));
-        assert_eq!(placed.len(), body.objects.len());
+        let placed = place_random_objects(&map, &tables, &setup, &mut GlobalRandom::new(12345));
+        assert_eq!(placed.objects.len(), body.objects.len());
 
-        for (o, result) in body.objects.iter().zip(&placed) {
-            if let ObjectKind::Army { army, .. } = &o.kind {
-                let random = army.stacks.iter().filter(|s| matches!(s, Stack::Hero(h) if h.portrait < 0)).count();
-                match result {
-                    Some(Placement::Army { heroes: list, .. }) if random > 0 => {
-                        heroes += list.iter().flatten().count();
-                        for &(class, male) in list.iter().flatten() {
-                            let model = h4_rules::heroes::adv_model_name(class as i8, male as i8).expect("base class");
-                            if res.entry(&format!("adv_actor.{model}.h4d")).is_none() {
-                                failures.push(format!("{name}: no hero model {model}"));
-                            }
-                        }
-                    }
-                    _ if random > 0 => failures.push(format!("{name}: army at ({}, {}): random hero not chosen", o.x, o.y)),
-                    _ => {}
+        for (i, (o, result)) in body.objects.iter().zip(&placed.objects).enumerate() {
+            let army = match &o.kind {
+                ObjectKind::Army { army, .. } => Some(army),
+                ObjectKind::Placed(p) => p.garrison.as_ref(),
+            };
+            // every hero of an army or a garrison is somebody
+            let of_map = army.map_or(0, |a| a.stacks.iter().filter(|s| matches!(s, Stack::Hero(_))).count());
+            let chosen = placed.armies.get(&i).map_or(&[][..], |a| &a.heroes);
+            if chosen.iter().flatten().count() != of_map {
+                failures.push(format!("{name}: at ({}, {}): {of_map} heroes, but {chosen:?}", o.x, o.y));
+            }
+            for hero in chosen.iter().flatten() {
+                heroes += 1;
+                let model = h4_rules::heroes::adv_model_name(hero.class as i8, hero.male as i8).expect("base class");
+                if res.entry(&format!("adv_actor.{model}.h4d")).is_none() {
+                    failures.push(format!("{name}: no hero model {model}"));
+                }
+                if hero.name.is_empty() || hero.portrait.is_none() {
+                    failures.push(format!("{name}: a hero without a name or portrait: {hero:?}"));
                 }
             }
             let ObjectKind::Placed(p) = &o.kind else { continue };

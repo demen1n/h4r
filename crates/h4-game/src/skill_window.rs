@@ -114,7 +114,7 @@ impl SkillWindow {
         };
         let class = |class: usize| self.texts.get(CLASSES.get(class).map_or("hero", |c| c.keyword)).to_string();
         let now = class(hero.current_class());
-        // heroes without a name of their own get one later (#254)
+        // only our own test hero has no name
         let name = if hero.name.is_empty() { &now } else { &hero.name };
         write("hero_name", &scene.fonts.title, name);
         write("dialog_text", &scene.fonts.title, self.texts.get("skill_choice_choose_skill.misc"));

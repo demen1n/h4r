@@ -54,6 +54,7 @@ pub mod random;
 pub mod save;
 pub mod skills;
 pub mod spells;
+pub mod standard_heroes;
 pub mod standing;
 pub mod tables;
 pub mod towns;

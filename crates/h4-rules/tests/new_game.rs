@@ -11,10 +11,10 @@ use h4_formats::map_body::ObjectKind;
 use h4_formats::table::Table;
 use h4_rules::movement;
 use h4_rules::new_game::{self, Footprint, GameSetup, NewGameError};
-use h4_rules::placement::{place_random_objects, Setup};
+use h4_rules::placement::{place_random_objects, Placements, Setup};
 use h4_rules::random::GlobalRandom;
 use h4_rules::tables::Tables;
-use h4_rules::{artifacts, turns};
+use h4_rules::turns;
 use h4_rules::towns::{building, building::GRAIL};
 use h4_state::map::Content;
 
@@ -43,7 +43,7 @@ fn a_map_without_its_objects_is_not_a_game() {
     collect(&dir.parent().unwrap().join("maps"), &mut files);
     let mut map = MapFile::read(&std::fs::read(&files[0]).unwrap(), "map").unwrap();
     map.body = Err("a new object type".into());
-    let error = new_game::from_map(&map, &[], &GameSetup::default(), &Tables::default(), &mut GlobalRandom::new(1), |_| None).unwrap_err();
+    let error = new_game::from_map(&map, &Placements::default(), &GameSetup::default(), &Tables::default(), &mut GlobalRandom::new(1), |_| None).unwrap_err();
     assert_eq!(error, NewGameError::UnreadObjects("a new object type".into()));
 }
 
@@ -58,7 +58,6 @@ fn states_of_all_maps() {
     let table = |name: &str| Table::read(&res.read(&format!("table.{name}.h4d")).unwrap(), name).unwrap();
     let tables = Tables::load(|name| Ok(table(name))).unwrap();
     let stats = &tables.creatures;
-    let arts = artifacts::from_table(&table("Artifacts")).unwrap();
 
     // models are shared by many maps: read each once
     let mut models: HashMap<String, Option<ObjectModel>> = HashMap::new();
@@ -74,7 +73,7 @@ fn states_of_all_maps() {
         let name = path.file_name().unwrap().to_string_lossy().to_string();
         let map = MapFile::read(&std::fs::read(path).unwrap(), &name).unwrap();
         let mut rng = GlobalRandom::new(1);
-        let placements = place_random_objects(&map, stats, &arts, &Setup::from_header(&map.header, 1), &mut rng);
+        let placements = place_random_objects(&map, &tables, &Setup::from_header(&map.header, 1), &mut rng);
         let setup = GameSetup { difficulty: 1, humans: None };
         let state = new_game::from_map(&map, &placements, &setup, &tables, &mut rng, |model| {
             let entry = models.entry(model.to_string()).or_insert_with(|| {
@@ -94,7 +93,7 @@ fn states_of_all_maps() {
             .iter()
             .filter(|o| matches!(&o.kind, ObjectKind::Army { army, .. } if army.stacks.iter().any(|s| !matches!(s, Stack::Empty))))
             .count();
-        let monsters = placements.iter().flatten().filter(|p| matches!(p, h4_rules::placement::Placement::Monster { .. })).count();
+        let monsters = placements.objects.iter().flatten().filter(|p| matches!(p, h4_rules::placement::Placement::Monster { .. })).count();
         let on_map = state.armies.iter().filter(|a| a.garrison_of.is_none()).count();
         if on_map != stored + monsters {
             failures.push(format!("{name}: {on_map} armies, the file has {stored} + {monsters} random"));

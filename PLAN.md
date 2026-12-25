@@ -375,7 +375,7 @@ Real maps, the state model, the vertical slice and the minimal testbench already
 - [x] Random teachers (`t_random_altar`)
 - [ ] Shrine spell; town level from buildings (the level function hasn't been found in the exe yet; real towns almost always have the fort model in the file, so this can't be checked from data)
 - [x] Heroes on the map with their own model by class and gender (`h4_rules::heroes`)
-- [x] Random heroes: class and gender as in `t_hero::derandomize`
+- [x] Random heroes: class, gender, name and portrait (`h4_rules::standard_heroes`)
 - [x] "Random" creature count (0 in the file): `t_creature::read` → `7f4500`
 - [ ] Heroes in prisons, army facing
 - [x] Can you attack when out of movement points: no, just as you can't step; `move_army` checks the points first, like the exe (`decomp/movement.md`)
