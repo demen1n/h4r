@@ -9,9 +9,10 @@
 //! whole list is through; vampires drink in between.
 
 use super::luck::TargetLuck;
-use super::state::{BattleState, Losses, UnitId};
+use super::state::{BattleState, Losses, UnitId, UnitKind};
 use super::unit_effects::damage_through_resistance;
 use crate::abilities;
+use crate::artifact_effects::{element, worn_effects, Does};
 use crate::effects::effect;
 
 /// Purposes of the battle dice (`203280`) rolled here.
@@ -172,6 +173,31 @@ fn resolve_hit(
     if attacker_can(state, abilities::WEAKNESS) && is_body {
         cast(state, effect::WEAKNESS)?;
     }
+    // Artifacts of a hero.
+    let wears = match state.unit(striker).map(|u| &u.kind) {
+        Some(UnitKind::Hero { hero, .. }) => {
+            (worn_effects(hero), i32::try_from(hero.level).unwrap_or(i32::MAX))
+        }
+        _ => Default::default(),
+    };
+    for &(_, does) in &wears.0 {
+        match does {
+            Does::CastOnHit(id, attacks) if attacks.include(ranged) => cast(state, id)?,
+            _ => {}
+        }
+    }
+    for &(_, does) in &wears.0 {
+        let Does::ExtraDamage { base, a_level, element, attacks } = does else { continue };
+        if !attacks.include(ranged) {
+            continue;
+        }
+        let power = base.saturating_add(a_level.saturating_mul(wears.1));
+        match element {
+            element::LIGHTNING => lightning(state, striker, victim, power, delayed),
+            element::FIRE => fire(state, victim, power, delayed),
+            _ => {} // the exe has nothing for the rest
+        }
+    }
     let stuns = if ranged { abilities::RANGED_STUN } else { abilities::STUNNING };
     if attacker_can(state, stuns) && is_body {
         let left = state.unit(victim).and_then(|u| u.total_hits()).unwrap_or(0);
@@ -233,30 +259,42 @@ fn resolve_hit(
         state.hold(striker, victim)?;
         after.push(AfterHit::Effect { unit: victim, effect: effect::BINDING });
     }
-    if attacker_can(state, abilities::LIGHTNING) && state.can_be_affected(None, effect::LIGHTNING, victim) {
-        // A spell like any other (`21ae60`, `2146f0`): resisted, and a mirror sends it back.
-        let power = strikers.saturating_mul(LIGHTNING_DAMAGE);
-        let mut strike = |unit| {
-            let damage = resisted(state, unit, effect::LIGHTNING, power);
-            delayed.push(Delayed::Damage { unit, effect: effect::LIGHTNING, damage });
-        };
-        strike(victim);
-        let are_enemies = |a: UnitId, b: UnitId| state.unit(a).map(|u| u.controller()) != state.unit(b).map(|u| u.controller());
-        if state.unit(victim).is_some_and(|u| u.has_magic_mirror())
-            && are_enemies(striker, victim)
-            && is_alive(state, striker)
-            && state.can_be_affected(None, effect::LIGHTNING, striker)
-        {
-            strike(striker);
-        }
+    if attacker_can(state, abilities::LIGHTNING) {
+        lightning(state, striker, victim, strikers.saturating_mul(LIGHTNING_DAMAGE), delayed);
     }
-    if let Some(fire) = strength(state, striker, effect::FIREBREATHING) {
-        if state.can_be_affected(None, effect::FIRE_AURA, victim) {
-            let damage = resisted(state, victim, effect::FIRE_AURA, fire);
-            delayed.push(Delayed::Damage { unit: victim, effect: effect::FIREBREATHING, damage });
-        }
+    if let Some(power) = strength(state, striker, effect::FIREBREATHING) {
+        fire(state, victim, power, delayed);
     }
     Ok(losses)
+}
+
+/// Lightning with a hit: a spell like any other (`21ae60`, `2146f0`), resisted, and a mirror
+/// sends it back.
+fn lightning(state: &BattleState, striker: UnitId, victim: UnitId, power: i32, delayed: &mut Vec<Delayed>) {
+    if !state.can_be_affected(None, effect::LIGHTNING, victim) {
+        return;
+    }
+    let mut strike = |unit| {
+        let damage = resisted(state, unit, effect::LIGHTNING, power);
+        delayed.push(Delayed::Damage { unit, effect: effect::LIGHTNING, damage });
+    };
+    strike(victim);
+    let are_enemies = |a: UnitId, b: UnitId| state.unit(a).map(|u| u.controller()) != state.unit(b).map(|u| u.controller());
+    if state.unit(victim).is_some_and(|u| u.has_magic_mirror())
+        && are_enemies(striker, victim)
+        && is_alive(state, striker)
+        && state.can_be_affected(None, effect::LIGHTNING, striker)
+    {
+        strike(striker);
+    }
+}
+
+/// Fire that comes with a hit.
+fn fire(state: &BattleState, victim: UnitId, power: i32, delayed: &mut Vec<Delayed>) {
+    if state.can_be_affected(None, effect::FIRE_AURA, victim) {
+        let damage = resisted(state, victim, effect::FIRE_AURA, power);
+        delayed.push(Delayed::Damage { unit: victim, effect: effect::FIREBREATHING, damage });
+    }
 }
 
 /// Fire shield and holy retribution: who strikes with a hand gets it burnt. Both work even

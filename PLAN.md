@@ -191,7 +191,7 @@ The result: a single map can be played through in hot-seat (several people at on
 8. Heroes: classes, experience and levels, skills and their weights (`table.skills`, `table.skill_weights`), artifacts, the spellbook on the map.
 9. Victory and defeat conditions.
 
-Started: 1 (player order, new day, weekly growth; no creature of the month), 4 (resources, income, mines, mills, dwellings, capture), 5 (piles, chests, campfires, artifacts; not the other types), 7 (buildings and requirements, hiring, garrisons; no tavern, mage guild, sieges; `decomp/economy.md`), 9 (standard conditions only). The map "Beyond the lake" is played by a test from the first day to victory (#280), 3 (step cost, movement points, Dijkstra; no skills, artifacts or the game's pathfinding order), 6 (daily growth of neutral stacks; attacking starts a battle, #75). Hero skills (#105): the offer at a new level, requirements, advanced classes and the levels of map heroes match the exe on 1200 cases (`decomp/hero_skills.md`); the choice is made in the game's own window. What advanced classes give is not done (#294). Players without a human skip their turn: there is no AI.
+Started: 1 (player order, new day, weekly growth; no creature of the month), 4 (resources, income, mines, mills, dwellings, capture), 5 (piles, chests, campfires, artifacts; not the other types), 7 (buildings and requirements, hiring, garrisons, tavern (#103, `decomp/tavern.md`); no sieges; `decomp/economy.md`), 9 (standard conditions only). The map "Beyond the lake" is played by a test from the first day to victory (#280), 3 (step cost, movement points, Dijkstra; with Pathfinding and artifacts; not the game's pathfinding order), 6 (daily growth of neutral stacks; attacking starts a battle, #75). Hero skills (#105): the offer at a new level, requirements, advanced classes and the levels of map heroes match the exe on 1200 cases (`decomp/hero_skills.md`); the choice is made in the game's own window. Artifacts (#106): what each does is read from the exe (424 effects); they work in battle and on the map, except those about magic and the sea (`decomp/artifacts.md`); they are put on and taken off in the hero window (#117, `H`). Magic (#102, #231, #295): towns draw the spells of their guilds, heroes learn them there and with their skills, spell points come back every day (`decomp/magic.md`); the game's spell book and guild book show them; nothing can be cast yet (#76, #107). What advanced classes give is not done (#294). Players without a human skip their turn: there is no AI.
 
 ## Stage 6 — interface
 
@@ -375,7 +375,7 @@ Real maps, the state model, the vertical slice and the minimal testbench already
 - [x] Random teachers (`t_random_altar`)
 - [ ] Shrine spell; town level from buildings (the level function hasn't been found in the exe yet; real towns almost always have the fort model in the file, so this can't be checked from data)
 - [x] Heroes on the map with their own model by class and gender (`h4_rules::heroes`)
-- [x] Random heroes: class and gender as in `t_hero::derandomize`
+- [x] Random heroes: class, gender, name and portrait (`h4_rules::standard_heroes`)
 - [x] "Random" creature count (0 in the file): `t_creature::read` → `7f4500`
 - [ ] Heroes in prisons, army facing
 - [x] Can you attack when out of movement points: no, just as you can't step; `move_army` checks the points first, like the exe (`decomp/movement.md`)

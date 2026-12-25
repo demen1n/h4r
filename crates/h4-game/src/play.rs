@@ -21,7 +21,9 @@ use h4_rules::battle::{Aftermath, Side};
 use h4_rules::armies::{self, Place};
 use h4_rules::artifacts;
 use h4_rules::creatures::KEYWORDS;
+use h4_rules::equipment;
 use h4_rules::heroes::CLASSES;
+use h4_rules::magic;
 use h4_rules::map_battle::MapBattle;
 use h4_rules::movement::{self, MoveEvent, Obstacle};
 use h4_rules::objects::{self, VisitEvent};
@@ -30,8 +32,9 @@ use h4_rules::skills;
 use h4_rules::standing::{self, StandingEvent};
 use h4_rules::tables::Tables;
 use h4_rules::turns::{self, TurnEvent};
-use h4_rules::towns;
-use h4_state::army::{ArmyId, Slot, Stack};
+use h4_rules::tavern;
+use h4_rules::towns::{self, TownError};
+use h4_state::army::{ArmyId, Hero, Slot, Stack};
 use h4_state::map::{Content, ObjectId};
 use h4_state::{GameState, Standing};
 use h4_ui::Ui;
@@ -42,6 +45,8 @@ use crate::armies::ArmyLooks;
 use crate::battle_screen::{BattleOrder, BattleScreen};
 use crate::fonts::Fonts;
 use crate::mover::Mover;
+use crate::magic_window::BOOKMARKS;
+use crate::tavern_window::Guest;
 use crate::windows::{color_name, describe, gem_effect, standing_line, Window, WindowOrder};
 use crate::world::Pos;
 
@@ -357,7 +362,7 @@ impl Play {
 
     /// Enter an object that nobody guards (any more).
     fn visit(&mut self, visitor: ArmyId, object: ObjectId) {
-        let events = objects::visit(&mut self.state, visitor, object, &mut self.rng);
+        let events = objects::visit(&mut self.state, visitor, object, &self.tables, &mut self.rng);
         self.tell_visit(visitor, events);
         self.check_standing();
     }
@@ -379,6 +384,7 @@ impl Play {
                         said.push(format!("+{} experience{level}", h.experience));
                     }
                 }
+                VisitEvent::LearnedSpells { army, slot, spells } => said.push(self.learned(army, slot, &spells)),
                 VisitEvent::Captured { object, .. } => {
                     let name = self.state.object(object).map_or(String::new(), object_name);
                     said.push(format!("{} owns {name} now", color_name(self.color())));
@@ -417,6 +423,19 @@ impl Play {
             }
         };
         self.message = if self.message.is_empty() { said } else { format!("{}; {said}", self.message) };
+    }
+
+    /// Open the window of the first hero of the selected army.
+    pub fn open_hero(&mut self) {
+        if self.busy() || self.is_over() {
+            return;
+        }
+        let army = self.selected.and_then(|id| self.state.army(id));
+        let hero = army.and_then(|a| Some((a.id, a.army.slots.iter().position(|s| matches!(s, Some(Slot::Hero(_))))?)));
+        match hero {
+            Some((army, slot)) => self.window = Some(Window::Hero { army, slot }),
+            None => self.message = "no hero in this army".into(),
+        }
     }
 
     /// Open the window of the player's next town.
@@ -462,7 +481,7 @@ impl Play {
             // the level is gained: something has to be learnt
             (Window::Skill { .. }, WindowOrder::Close) => Ok(()),
             (Window::Skill { army, slot }, WindowOrder::Choose(index)) => {
-                skills::choose(&mut self.state, army, slot, index).map(|learned| {
+                skills::choose(&mut self.state, army, slot, index, &mut self.rng).map(|learned| {
                     self.window = None;
                     let class = learned.new_class.and_then(|c| CLASSES.get(c));
                     let class = class.map_or(String::new(), |c| format!(", now a {}", c.keyword.replace('_', " ")));
@@ -509,6 +528,87 @@ impl Play {
                     self.window = None;
                 })
             }
+            (Window::Hero { army, .. }, WindowOrder::Choose(slot)) => {
+                let is_hero = hero_in(&mut self.state, army, slot).is_some();
+                if is_hero {
+                    self.window = Some(Window::Hero { army, slot });
+                }
+                is_hero.then_some(()).ok_or_else(|| format!("no hero in slot {slot}"))
+            }
+            (Window::Hero { army, slot }, WindowOrder::Spells) => {
+                self.window = Some(Window::Book { army, slot, bookmark: 0, page: 0 });
+                Ok(())
+            }
+            (Window::Book { army, slot, .. }, WindowOrder::Choose(bookmark)) if bookmark < BOOKMARKS.len() => {
+                self.window = Some(Window::Book { army, slot, bookmark, page: 0 });
+                Ok(())
+            }
+            (Window::Book { army, slot, bookmark, .. }, WindowOrder::TurnTo(page)) => {
+                self.window = Some(Window::Book { army, slot, bookmark, page });
+                Ok(())
+            }
+            (Window::Book { army, slot, .. }, WindowOrder::OtherPage) => {
+                self.window = Some(Window::Hero { army, slot });
+                Ok(())
+            }
+            (Window::Buildings { town }, WindowOrder::Spells) => {
+                let guild = match self.state.object(town).map(|o| &o.content) {
+                    Some(Content::Town(town)) => magic::guild_level(town),
+                    _ => 0,
+                };
+                if guild > 0 {
+                    self.window = Some(Window::Guild { town, page: 0 });
+                }
+                (guild > 0).then_some(()).ok_or_else(|| "no mage guild here".into())
+            }
+            (Window::Guild { town, .. }, WindowOrder::TurnTo(page)) if page < 2 => {
+                self.window = Some(Window::Guild { town, page });
+                Ok(())
+            }
+            (Window::Buildings { town }, WindowOrder::Tavern) => match self.state.object(town).map(|o| &o.content) {
+                Some(Content::Town(t)) if t.built.contains(towns::building::TAVERN) => {
+                    let guest = Guest::of_town(&self.state, t, &self.tables);
+                    self.window = Some(Window::Tavern { town, guest });
+                    Ok(())
+                }
+                _ => Err(TownError::NoTavern.to_string()),
+            },
+            (Window::Tavern { town, guest }, WindowOrder::HireHero) => {
+                let Guest { class, male, index } = guest;
+                let hired = tavern::hire(&mut self.state, town, (class, male, index), &self.tables, &mut self.rng);
+                hired.map_err(|e| e.to_string()).map(|_| {
+                    // where the hero is now
+                    self.window = Some(self.troops_of(town));
+                    self.message = "a hero joined the garrison".into();
+                })
+            }
+            (Window::Tavern { town, guest }, WindowOrder::Choose(_) | WindowOrder::OtherGender | WindowOrder::TurnTo(_)) => {
+                let guest = match order {
+                    WindowOrder::Choose(class) => Guest::first(&self.state, class, &self.tables),
+                    WindowOrder::TurnTo(index) => Guest { index, ..guest },
+                    _ => Guest { male: !guest.male, index: 0, ..guest },
+                };
+                let there = tavern::candidates(&self.state, guest.class, guest.male, &self.tables).len() > guest.index;
+                if there {
+                    self.window = Some(Window::Tavern { town, guest });
+                }
+                there.then_some(()).ok_or_else(|| TownError::NoSuchHero.to_string())
+            }
+            (Window::Guild { town, .. } | Window::Tavern { town, .. }, WindowOrder::OtherPage) => {
+                self.window = Some(Window::Buildings { town });
+                Ok(())
+            }
+            (Window::Hero { army, slot }, WindowOrder::PutOn(index)) => {
+                let put_on = match hero_in(&mut self.state, army, slot) {
+                    Some(hero) => equipment::put_on(hero, index, &self.tables.artifacts),
+                    None => false,
+                };
+                put_on.then_some(()).ok_or_else(|| "this can't be worn".into())
+            }
+            (Window::Hero { army, slot }, WindowOrder::TakeOff(place)) => {
+                let taken = hero_in(&mut self.state, army, slot).is_some_and(|hero| equipment::take_off(hero, place));
+                taken.then_some(()).ok_or_else(|| "nothing is worn there".into())
+            }
             (Window::Gem { army, object, .. }, WindowOrder::Choose(slot)) => {
                 self.window = None;
                 let events = objects::use_gem(&mut self.state, army, object, slot);
@@ -536,7 +636,7 @@ impl Play {
             None => (None, 0),
         };
         let creature = creature.ok_or("nobody lives there")?;
-        let cost = self.tables.creature_cost(creature);
+        let cost = towns::hire_price(&self.state, object, creature, &self.tables);
         let funds = self.state.player(self.color()).map_or([0; 7], |p| p.resources);
         let count = count.unwrap_or(towns::affordable(&funds, &cost, available));
         let hired = match (content, army) {
@@ -549,6 +649,23 @@ impl Play {
         Ok(())
     }
 
+    /// The garrison somebody was just put into.
+    fn town_garrison(&self, to: Place) -> Option<ArmyId> {
+        let Place::Garrison(object) = to else { return None };
+        self.state.garrison(object).map(|g| g.id)
+    }
+
+    /// Who learned which spells, for the message line.
+    fn learned(&self, army: ArmyId, slot: usize, spells: &[u8]) -> String {
+        let hero = match self.state.army(army).and_then(|a| a.army.slots[slot].as_ref()) {
+            Some(Slot::Hero(hero)) => hero.name.as_str(),
+            _ => "a hero",
+        };
+        let names: Vec<&str> =
+            spells.iter().filter_map(|&s| self.tables.spells.get(usize::from(s))).map(|s| s.name.as_str()).collect();
+        format!("{hero} learns {}", names.join(", "))
+    }
+
     fn transfer(&mut self, from: ArmyId, slot: usize, half: bool, to: Place) -> Result<(), String> {
         let member = self.state.army(from).and_then(|a| a.army.slots.get(slot)).and_then(Option::as_ref);
         let count = match member {
@@ -557,6 +674,14 @@ impl Play {
         };
         armies::transfer(&mut self.state, from, slot, count, to).map_err(|e| e.to_string())?;
         self.figures_stale = true;
+        // whoever comes into a town reads its books
+        if let (Place::Garrison(town), Some(garrison)) = (to, self.town_garrison(to)) {
+            let learned = magic::teach(&mut self.state, town, &[garrison], &self.tables.spells);
+            let said: Vec<String> = learned.iter().map(|(army, slot, spells)| self.learned(*army, *slot, spells)).collect();
+            if !said.is_empty() {
+                self.message = said.join("; ");
+            }
+        }
         // an army that gave away its last member is gone
         if let Some(Window::Troops { other, army, .. }) = &mut self.window {
             for id in [other, army] {
@@ -682,7 +807,7 @@ impl Play {
         };
         let aftermath = match done {
             Ok(false) => return,
-            Ok(true) => fight.battle.finish(&mut self.state, &self.tables.creatures),
+            Ok(true) => fight.battle.finish(&mut self.state, &self.tables),
             Err(e) => Err(e),
         };
         let rounds = fight.battle.battle.turns().round;
@@ -837,6 +962,14 @@ fn object_name(o: &h4_state::map::MapObject) -> String {
     }
 }
 
+/// The hero in a slot of an army, if one is there.
+fn hero_in(state: &mut GameState, army: ArmyId, slot: usize) -> Option<&mut Hero> {
+    match state.army_mut(army)?.army.slots.get_mut(slot)? {
+        Some(Slot::Hero(hero)) => Some(hero),
+        _ => None,
+    }
+}
+
 /// What the winner got, in words.
 fn rewards(after: &Aftermath) -> String {
     let stack = |s: &Stack| format!("{} {}", s.count, KEYWORDS.get(s.creature).unwrap_or(&"?"));
@@ -852,6 +985,9 @@ fn rewards(after: &Aftermath) -> String {
     }
     if let Some(raised) = &after.raised {
         text += &format!(", raised {}", stack(raised));
+    }
+    for artifact in &after.loot {
+        text += &format!(", took {}", artifacts::KEYWORDS.get(*artifact).unwrap_or(&"?"));
     }
     text
 }

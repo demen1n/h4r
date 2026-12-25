@@ -14,7 +14,7 @@ pub const SKILL_NECROMANCY: u8 = 29;
 const LAST_LEVEL: u32 = 70;
 
 /// Percent of the own losses that come back, by mastery (VA `0x989234`).
-const RESURRECTION_PERCENT: [i64; 5] = [20, 30, 40, 45, 50];
+const RESURRECTION_PERCENT: [i32; 5] = [20, 30, 40, 45, 50];
 /// Percent of the killed experience that rises, by mastery (VA `0x989204`).
 const NECROMANCY_PERCENT: [i64; 5] = [10, 15, 20, 25, 30];
 /// The most experience worth of undead a hero of level 1 raises (VA `0x99039c`).
@@ -88,6 +88,8 @@ pub struct Necromancer {
     /// 0 basic .. 4 grandmaster.
     pub mastery: u8,
     pub level: u32,
+    /// What artifacts add to the skill, percent (`3320d0`).
+    pub artifacts_percent: i32,
     /// 10 for each town of the player with the building that helps necromancy.
     pub towns_percent: i32,
     /// The player holds the death grail.
@@ -100,7 +102,7 @@ pub fn necromancy(hero: &Necromancer, killed: &[Killed], experience: [i32; 3]) -
     let mastery = usize::from(hero.mastery.min(4));
     let mut limit = NECROMANCY_LIMIT[mastery];
     limit += (i64::from(hero.level) - 1) * limit / 10;
-    let mut percent = NECROMANCY_PERCENT[mastery] + i64::from(hero.towns_percent);
+    let mut percent = NECROMANCY_PERCENT[mastery] + i64::from(hero.artifacts_percent) + i64::from(hero.towns_percent);
     if hero.death_grail {
         limit += limit / 2;
         percent += 10;
@@ -125,8 +127,18 @@ pub fn necromancy(hero: &Necromancer, killed: &[Killed], experience: [i32; 3]) -
 }
 
 /// How many of `lost` creatures the skill brings back after a won battle (`3fb9f6`). Not
-/// for undead, mechanical and elemental ones; the caller leaves those out.
-pub fn resurrected(mastery: u8, lost: i32) -> i32 {
-    let percent = RESURRECTION_PERCENT[usize::from(mastery.min(4))];
-    i32::try_from(i64::from(lost) * percent / 100).unwrap_or(i32::MAX)
+/// for undead, mechanical and elemental ones; the caller leaves those out. `percent` is
+/// [`resurrection_percent`].
+pub fn resurrected(percent: i32, lost: i32) -> i32 {
+    i32::try_from(i64::from(lost) * i64::from(percent) / 100).unwrap_or(i32::MAX)
+}
+
+/// The power of the skill resurrection (`3320d0`), percent of the fallen; artifacts add to it.
+pub fn resurrection_percent(mastery: u8, artifacts_percent: i32) -> i32 {
+    RESURRECTION_PERCENT[usize::from(mastery.min(4))] + artifacts_percent
+}
+
+/// The power of the skill necromancy without what towns add.
+pub fn necromancy_percent(mastery: u8, artifacts_percent: i32) -> i32 {
+    NECROMANCY_PERCENT[usize::from(mastery.min(4))] as i32 + artifacts_percent
 }

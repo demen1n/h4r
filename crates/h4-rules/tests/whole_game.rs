@@ -28,7 +28,7 @@ use h4_rules::skills;
 use h4_rules::spells::SpellTable;
 use h4_rules::standing;
 use h4_rules::tables::Tables;
-use h4_rules::{artifacts, towns, turns};
+use h4_rules::{towns, turns};
 use h4_state::army::{Army, ArmyId, Slot};
 use h4_state::map::{Content, ObjectId};
 use h4_state::{Color, GameState, Pos, Standing};
@@ -57,10 +57,9 @@ struct Game<'a> {
 
 impl Files {
     fn new_game(&self, map: &MapFile, seed: u32) -> Game<'_> {
-        let arts = artifacts::from_table(&table(&self.res, "Artifacts")).unwrap();
         let mut rng = GlobalRandom::new(seed);
         let random = Setup::from_header(&map.header, 1);
-        let placements = place_random_objects(map, &self.tables.creatures, &arts, &random, &mut rng);
+        let placements = place_random_objects(map, &self.tables, &random, &mut rng);
         let mut models: HashMap<String, Option<Footprint>> = HashMap::new();
         let footprint = |model: &str| {
             let read = || ObjectModel::read(&self.res.read(&format!("adv_object.{model}.h4d")).ok()?).ok().map(|m| Footprint::of(&m));
@@ -106,7 +105,7 @@ impl Game<'_> {
             battle.play_turn().unwrap();
         }
         self.done[0] += 1;
-        battle.finish(&mut self.state, &tables.creatures).unwrap().winner == Some(attacker)
+        battle.finish(&mut self.state, tables).unwrap().winner == Some(attacker)
     }
 
     /// Walk to a tile as far as it goes today, fight and visit on the way. Whether anything
@@ -128,7 +127,7 @@ impl Game<'_> {
         }
         // the first skill offered is as good as any
         while let Some((army, slot)) = skills::next_choice(&mut self.state, &self.files.tables, &mut self.rng) {
-            skills::choose(&mut self.state, army, slot, 0).unwrap();
+            skills::choose(&mut self.state, army, slot, 0, &mut self.rng).unwrap();
             self.done[4] += 1;
         }
         standing::update(&mut self.state);
@@ -136,7 +135,7 @@ impl Game<'_> {
     }
 
     fn visit(&mut self, army: ArmyId, object: ObjectId) {
-        for event in objects::visit(&mut self.state, army, object, &mut self.rng) {
+        for event in objects::visit(&mut self.state, army, object, &self.files.tables, &mut self.rng) {
             if let VisitEvent::ChestChoice { object, .. } = event {
                 objects::open_chest(&mut self.state, army, object, false);
             }
@@ -159,7 +158,7 @@ impl Game<'_> {
             for dwelling in (0..8).rev() {
                 let Some(creature) = towns::resident(town.town_type, dwelling) else { continue };
                 let funds = self.state.players[self.state.current_player].resources;
-                let count = towns::affordable(&funds, &self.files.tables.creature_cost(creature), towns::available(&town, dwelling));
+                let count = towns::affordable(&funds, &towns::hire_price(&self.state, id, creature, &self.files.tables), towns::available(&town, dwelling));
                 if count > 0 && towns::hire(&mut self.state, id, dwelling, count, &self.files.tables).is_ok() {
                     self.done[2] += count as u32;
                 }

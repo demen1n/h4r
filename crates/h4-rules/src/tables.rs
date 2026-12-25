@@ -3,8 +3,11 @@
 use h4_formats::table::Table;
 use h4_state::Resources;
 
+use crate::artifacts::{self, ArtifactInfo};
 use crate::creatures::{self, CreatureStats, KEYWORDS};
+use crate::magic::{self, SpellInfo};
 use crate::skills::SkillTable;
+use crate::standard_heroes::StandardHeroes;
 use crate::towns::BuildingTable;
 
 #[derive(Debug, Clone, Default)]
@@ -15,6 +18,11 @@ pub struct Tables {
     pub creature_costs: Vec<Resources>,
     pub buildings: BuildingTable,
     pub skills: SkillTable,
+    /// By artifact id.
+    pub artifacts: Vec<ArtifactInfo>,
+    pub heroes: StandardHeroes,
+    /// By spell number.
+    pub spells: Vec<SpellInfo>,
 }
 
 impl Tables {
@@ -35,6 +43,9 @@ impl Tables {
             creature_costs,
             buildings: BuildingTable::from_table(&read("buildings")?)?,
             skills: SkillTable::read(&read("skills")?, &read("skill_weights")?)?,
+            artifacts: artifacts::from_table(&read("Artifacts")?)?,
+            heroes: StandardHeroes::from_table(&read("heroes")?)?,
+            spells: magic::from_table(&read("Spells")?)?,
         })
     }
 

@@ -17,7 +17,8 @@ use h4_state::{Color, GameState, Player, Pos, Resources};
 use crate::battle::rewards::experience_for_level;
 use crate::creatures::{KEYWORDS, TOWN_TYPES};
 use crate::objects::STOCK_UNIT;
-use crate::placement::Placement;
+use crate::magic::GuildDraw;
+use crate::placement::{ArmyPlacement, Placement, Placements};
 use crate::random::GlobalRandom;
 use crate::skills;
 use crate::tables::Tables;
@@ -111,7 +112,7 @@ impl std::error::Error for NewGameError {}
 
 /// The state at the start of `map`.
 ///
-/// - `placements`: what [`crate::placement::place_random_objects`] chose, one entry per
+/// - `placements`: what [`crate::placement::place_random_objects`] chose; its lists have one entry per
 ///   map object (an empty list leaves random objects as they are and drops random
 ///   monsters).
 /// - `setup`: what is chosen before a game.
@@ -123,7 +124,7 @@ impl std::error::Error for NewGameError {}
 /// Objects whose model has no footprint are kept but block nothing.
 pub fn from_map(
     map: &MapFile,
-    placements: &[Option<Placement>],
+    placements: &Placements,
     setup: &GameSetup,
     tables: &Tables,
     rng: &mut GlobalRandom,
@@ -145,13 +146,16 @@ pub fn from_map(
     let mut state = GameState::new(ground(map), players);
     state.difficulty = setup.difficulty;
     state.allowed_skills = body.allowed_skills.unwrap_or(u64::MAX);
+    state.heroes_used = placements.heroes_used.clone();
 
+    let mut guilds = GuildDraw::new(&tables.spells, body.allowed_spells.as_ref());
     for (i, o) in body.objects.iter().enumerate() {
         let at = Pos { level: o.level.clamp(0, u8::MAX as i32) as u8, row: o.x, col: o.y };
-        let placement = placements.get(i).and_then(Option::as_ref);
+        let placement = placements.objects.get(i).and_then(Option::as_ref);
+        let members = placements.armies.get(&i);
         match &o.kind {
             ObjectKind::Army { owner: color, army, .. } => {
-                let army = army_of(army, placement);
+                let army = army_of(army, members);
                 if !army.is_empty() {
                     state.add_army(owner(*color), at, army);
                 }
@@ -166,7 +170,10 @@ pub fn from_map(
             ObjectKind::Placed(p) => {
                 let model = placement.and_then(Placement::model).unwrap_or(&p.model);
                 let owner = p.owner.and_then(owner);
-                let (content, garrison) = content_of(p, placement, owner.is_some(), tables, rng);
+                let (mut content, garrison) = content_of(p, placement, members, owner.is_some(), tables, rng);
+                if let Content::Town(town) = &mut content {
+                    town.guild = guilds.draw(town.town_type, p.guild.as_ref(), rng);
+                }
                 let (mut blocks, mut doors) = (Vec::new(), Vec::new());
                 if let Some(f) = footprint(model) {
                     let bridge = p.type_name == "bridge";
@@ -239,8 +246,15 @@ fn starting_resources(human: bool, difficulty: usize) -> Resources {
 }
 
 /// What an object is to the rules, and who guards it.
-fn content_of(p: &Placed, placement: Option<&Placement>, owned: bool, tables: &Tables, rng: &mut GlobalRandom) -> (Content, Army) {
-    let guards = p.garrison.as_ref().map(|g| army_of(g, None)).unwrap_or_default();
+fn content_of(
+    p: &Placed,
+    placement: Option<&Placement>,
+    members: Option<&ArmyPlacement>,
+    owned: bool,
+    tables: &Tables,
+    rng: &mut GlobalRandom,
+) -> (Content, Army) {
+    let guards = p.garrison.as_ref().map(|g| army_of(g, members)).unwrap_or_default();
     let town = |town_type, rng: &mut GlobalRandom| {
         let name = p.name.clone().unwrap_or_default();
         let (town, usual) = towns::new_town(name, town_type, p.buildings, owned, tables, rng);
@@ -328,14 +342,11 @@ fn ground(map: &MapFile) -> AdventureMap {
     ground
 }
 
-/// An army as the map stores it, with what [`Placement::Army`] decided for it: classes
+/// An army as the map stores it, with what [`ArmyPlacement`] decided for it: classes
 /// of random heroes and sizes of stacks left at 0.
-fn army_of(stored: &map_army::Army, placement: Option<&Placement>) -> Army {
+fn army_of(stored: &map_army::Army, members: Option<&ArmyPlacement>) -> Army {
     // Without a placement there is nothing chosen: two empty lists (`Default` of a slice).
-    let (chosen_heroes, counts) = match placement {
-        Some(Placement::Army { heroes, counts }) => (heroes.as_slice(), counts.as_slice()),
-        _ => Default::default(),
-    };
+    let (chosen_heroes, counts) = members.map(|m| (m.heroes.as_slice(), m.counts.as_slice())).unwrap_or_default();
     let mut heroes = chosen_heroes.iter();
     let mut army = Army::default();
     for (slot, s) in stored.stacks.iter().enumerate().take(SLOTS) {
@@ -354,20 +365,18 @@ fn army_of(stored: &map_army::Army, placement: Option<&Placement>) -> Army {
             }
             MapStack::Hero(h) => {
                 // the placement has one entry per hero, in this same order
-                let chosen = heroes.next().copied().flatten();
-                let stored = usize::try_from(h.class).ok().zip(match h.gender {
-                    0 => Some(false),
-                    1 => Some(true),
-                    _ => None,
-                });
-                // A hero whose class we can't tell yet (a portrait without a class) still
-                // goes in, as a knight, so the army isn't lost.
-                let (class, male) = chosen.or(stored).unwrap_or((0, true));
+                let chosen = heroes.next().cloned().flatten();
+                // Without one there is only what the map says. A hero with nothing at all
+                // still goes in, as a knight, so the army isn't lost.
+                let class = chosen.as_ref().map(|c| c.class).or(usize::try_from(h.class).ok()).unwrap_or(0);
+                let male = chosen.as_ref().map_or(h.gender != 0, |c| c.male);
+                let portrait = chosen.as_ref().and_then(|c| c.portrait?.try_into().ok()).unwrap_or(h.portrait);
+                let name = if h.name.is_empty() { chosen.map(|c| c.name).unwrap_or_default() } else { h.name.clone() };
                 // 0 if the map leaves it to the skills: `prepare_heroes` works it out.
                 let level = u32::try_from(h.level).unwrap_or(0);
                 Some(Slot::Hero(Hero {
-                    portrait: h.portrait,
-                    name: h.name.clone(),
+                    portrait,
+                    name,
                     class,
                     male,
                     level,
@@ -378,6 +387,9 @@ fn army_of(stored: &map_army::Army, placement: Option<&Placement>) -> Army {
                         speed: i32::from(h.speed_bonus),
                         spell_points: i32::from(h.spell_points_bonus),
                     },
+                    spells: h.spells.iter().filter_map(|s| s.try_into().ok()).collect(),
+                    equipped: std::array::from_fn(|place| h.equipped.get(place).copied().flatten().map(usize::from)),
+                    backpack: h.backpack.iter().map(|&a| usize::from(a)).collect(),
                     ..Hero::new(class, male)
                 }))
             }
@@ -403,6 +415,7 @@ fn hero_skills(stored: Option<&[i8; map_army::SKILL_COUNT]>, class: usize) -> BT
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::standard_heroes::ChosenHero;
 
     #[test]
     fn footprint_axes() {
@@ -441,6 +454,7 @@ mod tests {
                 name: String::new(),
                 biography: String::new(),
                 skills: None,
+                spells: Default::default(),
                 equipped: Vec::new(),
                 backpack: Vec::new(),
                 events: Default::default(),
@@ -457,12 +471,14 @@ mod tests {
                 MapStack::Empty,
             ],
         };
-        let placement = Placement::Army { heroes: vec![Some((3, false)), Some((9, true))], counts: vec![(1, 40)] };
-        let army = army_of(&stored, Some(&placement));
+        let chosen = |class, male, name: &str| Some(ChosenHero { class, male, name: name.into(), portrait: Some(5) });
+        let members = ArmyPlacement { heroes: vec![chosen(3, false, "Astral"), chosen(9, true, "Coronius")], counts: vec![(1, 40)] };
+        let army = army_of(&stored, Some(&members));
         let heroes: Vec<(usize, bool)> = army.heroes().map(|h| (h.class, h.male)).collect();
         assert_eq!(heroes, [(3, false), (9, true)]);
         let mage = army.heroes().next().unwrap();
         assert_eq!((mage.level, mage.bonuses.attack), (3, 2));
+        assert_eq!((mage.name.as_str(), mage.portrait), ("Astral", 5));
         // no skills in the map: a mage starts with order magic and enchantment
         assert_eq!(mage.skills, BTreeMap::from([(5, 0), (24, 0)]));
         let stacks: Vec<(usize, i32)> = army.stacks().map(|s| (s.creature, s.count)).collect();

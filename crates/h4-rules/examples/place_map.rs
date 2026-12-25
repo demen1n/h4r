@@ -6,9 +6,10 @@ use h4_formats::archive::{data_dir, Resources};
 use h4_formats::map::MapFile;
 use h4_formats::map_body::ObjectKind;
 use h4_formats::table::Table;
-use h4_rules::creatures::{self, TOWN_TYPES};
+use h4_rules::creatures::TOWN_TYPES;
 use h4_rules::placement::{place_random_objects, Placement, Setup, MATERIALS};
 use h4_rules::random::GlobalRandom;
+use h4_rules::tables::Tables;
 
 fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
@@ -18,16 +19,15 @@ fn main() {
     let difficulty = args.next().map_or(1, |s| s.parse().expect("difficulty"));
 
     let res = Resources::open(data_dir(None)).expect("game data");
-    let table = Table::read(&res.read("table.creatures.h4d").expect("read"), "table.creatures").expect("parse");
-    let by_id = creatures::in_enum_order(&creatures::from_table(&table).expect("stats")).expect("order");
+    let table = |name: &str| Table::read(&res.read(&format!("table.{name}.h4d")).map_err(|e| e.to_string())?, name).map_err(|e| e.to_string());
+    let tables = Tables::load(table).expect("tables");
+    let by_id = &tables.creatures;
     let map = MapFile::read(&std::fs::read(&path).expect("read map"), &path).expect("map");
     let setup = Setup::from_header(&map.header, difficulty);
-    let art_table = Table::read(&res.read("table.artifacts.h4d").expect("read"), "table.Artifacts").expect("parse");
-    let arts = h4_rules::artifacts::from_table(&art_table).expect("artifacts");
-    let placed = place_random_objects(&map, &by_id, &arts, &setup, &mut GlobalRandom::new(seed));
+    let placed = place_random_objects(&map, &tables, &setup, &mut GlobalRandom::new(seed));
 
     let body = map.body.as_ref().expect("objects");
-    for (o, result) in body.objects.iter().zip(&placed) {
+    for (o, result) in body.objects.iter().zip(&placed.objects) {
         let Some(result) = result else { continue };
         let label = match &o.kind {
             ObjectKind::Placed(p) => format!("{} {}", p.type_name, p.major),
@@ -49,13 +49,14 @@ fn main() {
             Placement::Temple { model, .. } => model.clone(),
             Placement::Teacher { model, .. } => model.clone(),
             Placement::Artifact { artifact, model } => format!("{} ({model})", h4_rules::artifacts::KEYWORDS[*artifact]),
-            Placement::Army { heroes, counts } => {
-                let mut s: Vec<String> =
-                    heroes.iter().flatten().map(|&(c, m)| h4_rules::heroes::adv_model_name(c as i8, m as i8).unwrap_or_default()).collect();
-                s.extend(counts.iter().map(|(slot, n)| format!("stack {slot}: {n}")));
-                s.join(", ")
-            }
         };
         println!("({:3},{:3}) L{} {:28} {}", o.x, o.y, o.level, label, what);
+    }
+    for (&i, army) in &placed.armies {
+        let o = &body.objects[i];
+        let mut members: Vec<String> =
+            army.heroes.iter().flatten().map(|h| format!("{} ({})", h.name, h4_rules::heroes::CLASSES[h.class].keyword)).collect();
+        members.extend(army.counts.iter().map(|(slot, n)| format!("stack {slot}: {n}")));
+        println!("({:3},{:3}) L{} {:28} {}", o.x, o.y, o.level, "army", members.join(", "));
     }
 }

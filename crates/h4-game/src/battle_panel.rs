@@ -357,7 +357,7 @@ mod tests {
 
     #[test]
     fn shows_the_four_newest_effects_from_the_last() {
-        let effects = [1, 2, 3, 4, 5].map(|id| UnitEffect { id, turns: 0, strength: 0 });
+        let effects = [1, 2, 3, 4, 5].map(|id| UnitEffect { id, turns: 0, strength: 0, lasting: false });
         assert_eq!(shown_effects(&effects).collect::<Vec<_>>(), [5, 4, 3, 2]);
         assert_eq!(shown_effects(&effects[..1]).collect::<Vec<_>>(), [1]);
     }

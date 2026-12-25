@@ -13,6 +13,7 @@ use h4_state::army::Hero;
 use serde::{Deserialize, Serialize};
 
 use crate::abilities;
+use crate::artifact_effects::{worn_effects, Does, Whom};
 use crate::heroes::{BASE_CLASSES, CLASSES};
 
 /// Skill names in the order of the game's skill enum (keyword table at VA `0x994504`).
@@ -39,10 +40,15 @@ pub mod skill {
     pub const PATHFINDING: u8 = 15;
     pub const SEAMANSHIP: u8 = 16;
     pub const STEALTH: u8 = 17;
+    pub const DIPLOMACY: u8 = 20;
+    pub const RESURRECTION: u8 = 23;
+    pub const CHARM: u8 = 26;
+    pub const NECROMANCY: u8 = 29;
+    pub const SUMMONING: u8 = 35;
 }
 
 /// The secondary skills that add spell points (VA `0x989000`).
-const SPELL_POINT_SKILLS: [u8; 5] = [21, 24, 27, 30, 33];
+pub(crate) const SPELL_POINT_SKILLS: [u8; 5] = [21, 24, 27, 30, 33];
 
 // Each table starts with the value without the skill, then basic .. grandmaster.
 /// Defense by `TOUGHNESS` (VA `0x989170`).
@@ -73,7 +79,7 @@ impl<T: Copy> ByAttack<T> {
 }
 
 /// What the hero's artifacts add. The game walks the equipment for each of these
-/// (`731bb0`); that walk isn't ported (#106), so the caller gives the sums.
+/// (`331bb0`).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ArtifactBonuses {
     pub hit_points_percent: i32,
@@ -85,6 +91,35 @@ pub struct ArtifactBonuses {
     pub speed: i32,
     pub spell_points: i32,
     pub abilities: Vec<u8>,
+}
+
+impl ArtifactBonuses {
+    /// Of everything the hero wears.
+    pub fn of(hero: &Hero) -> ArtifactBonuses {
+        let mut sums = ArtifactBonuses::default();
+        for (whom, does) in worn_effects(hero) {
+            if !matches!(whom, Whom::Wearer | Whom::Everybody) {
+                continue;
+            }
+            let add = |number: &mut i32, counts: bool, more: i32| *number += if counts { more } else { 0 };
+            match does {
+                Does::HitPoints(n) => sums.hit_points_percent += n,
+                Does::Attack(n, attacks) => {
+                    add(&mut sums.attack_melee, attacks.melee, n);
+                    add(&mut sums.attack_ranged, attacks.ranged, n);
+                }
+                Does::Defense(n, attacks) => {
+                    add(&mut sums.defense_melee, attacks.melee, n);
+                    add(&mut sums.defense_ranged, attacks.ranged, n);
+                }
+                Does::Speed(n) => sums.speed += n,
+                Does::SpellPoints(n) => sums.spell_points += n,
+                Does::Ability(ability) => sums.abilities.push(ability),
+                _ => {}
+            }
+        }
+        sums
+    }
 }
 
 /// A hero's numbers for one battle.
@@ -113,7 +148,12 @@ pub fn starting_skills(class: usize) -> BTreeMap<u8, u8> {
     skills.iter().map(|&s| (s, 0)).collect()
 }
 
-/// A hero's battle numbers, before any spell on it.
+/// A hero's battle numbers with everything it wears, before any spell on it.
+pub fn stats_of_hero(hero: &Hero) -> Result<HeroStats, String> {
+    hero_stats(hero, &ArtifactBonuses::of(hero))
+}
+
+/// The same with the artifacts given apart, as the reference vectors have them.
 pub fn hero_stats(hero: &Hero, artifacts: &ArtifactBonuses) -> Result<HeroStats, String> {
     let class = BASE_CLASSES.get(hero.class).ok_or_else(|| format!("unknown hero class {}", hero.class))?;
     if let Some((skill, mastery)) = hero.skills.iter().find(|(&s, &m)| usize::from(s) >= SKILLS.len() || m > 4) {
@@ -203,18 +243,33 @@ fn hero_abilities(combat: usize, archery: usize, from_artifacts: &[u8]) -> Vec<u
 
 /// Change a hero so that it keeps the same share of its health, in whole percent. A hero with
 /// impossible numbers (they are refused when a battle starts) keeps its wounds.
+///
+/// A hero with less than one percent of its health would be left with nothing: the exe
+/// computes just that (`32bc30`), and what it makes of a living hero with no health isn't
+/// known. Ours keeps one hit point.
 pub fn keep_health_share(hero: &mut Hero, change: impl FnOnce(&mut Hero)) {
-    let health = |hero: &Hero| hero_stats(hero, &ArtifactBonuses::default()).map(|s| s.hit_points);
+    let health = |hero: &Hero| stats_of_hero(hero).map(|s| s.hit_points);
     let old = health(hero);
     change(hero);
     if let (Ok(old @ 1..), Ok(new)) = (old, health(hero)) {
-        hero.wounds = new - new * ((old - hero.wounds) * 100 / old) / 100;
+        let left = new * ((old - hero.wounds) * 100 / old) / 100;
+        let least = i32::from(hero.wounds < old).min(new);
+        hero.wounds = new - left.max(least);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_hero_at_deaths_door_survives_a_new_level() {
+        let mut hero = Hero::new(10, true);
+        hero.level = 14;
+        hero.wounds = 229; // of 230: less than one percent is left
+        keep_health_share(&mut hero, |hero| hero.level += 1);
+        assert_eq!(hero.wounds, 239);
+    }
 
     #[test]
     fn a_fresh_barbarian() {

@@ -12,6 +12,8 @@ use h4_state::town::{BuildingSet, Town, DWELLINGS};
 use h4_state::{Color, GameState, Resources};
 
 use crate::armies::add_member;
+use crate::artifact_effects::{self, Does};
+use crate::magic;
 use crate::movement::raw_movement;
 use crate::random::GlobalRandom;
 use crate::tables::Tables;
@@ -29,6 +31,8 @@ pub mod building {
     /// The first of the eight dwellings, two for each creature level.
     pub const DWELLING: usize = 12;
     pub const MAGE_GUILD_1: usize = 20;
+    /// They teach the spells of the two schools next to the town's own.
+    pub const LIBRARIES: [usize; 2] = [25, 26];
     pub const BREEDING_PIT: usize = 40;
 }
 use building::*;
@@ -280,7 +284,9 @@ pub fn new_town(
         built: BuildingSet::of(&[VILLAGE_HALL]),
         forbidden: BuildingSet::default(),
         built_today: false,
+        days_to_hero: 0,
         population: [0; DWELLINGS],
+        guild: Vec::new(),
     };
     let mut garrison = Army::default();
     match stored {
@@ -352,6 +358,7 @@ pub fn new_day(state: &mut GameState, id: ObjectId, tables: &Tables) {
     let owned = object.owner.is_some();
     let Content::Town(town) = &mut object.content else { return };
     town.built_today = false;
+    town.days_to_hero = town.days_to_hero.saturating_sub(1);
     // the bonuses of the grail and of a hero with Nobility aren't there yet
     let bonus = if town.built.contains(BREEDING_PIT) { 50 } else { 0 };
     for index in 0..DWELLINGS {
@@ -381,7 +388,8 @@ pub fn new_day(state: &mut GameState, id: ObjectId, tables: &Tables) {
 }
 
 /// Every new day a town heals the heroes of its garrison and of the friendly armies that stand
-/// next to its entrance, and brings the dead ones back, for nothing (`499f10`, `49a380`).
+/// next to its entrance, and brings the dead ones back, for nothing (`499f10`, `49a380`). With a
+/// mage guild they get their spell points back too.
 /// Tells who came back: the army and the slot.
 pub fn heal_heroes(state: &mut GameState, id: ObjectId) -> Vec<(ArmyId, usize)> {
     let Some(object) = state.object(id) else { return Vec::new() };
@@ -405,12 +413,15 @@ pub fn heal_heroes(state: &mut GameState, id: ObjectId) -> Vec<(ArmyId, usize)> 
         })
         .map(|a| a.id)
         .collect();
+    let Content::Town(town) = object.content.clone() else { return Vec::new() };
+    let order_grail = magic::has_order_grail(state, id);
     let mut back = Vec::new();
     for army in healed {
         let slots = state.army_mut(army).map(|a| a.army.slots.iter_mut().enumerate());
         for (slot, member) in slots.into_iter().flatten() {
             let Some(Slot::Hero(hero)) = member else { continue };
             hero.wounds = 0;
+            magic::night_in_town(&town, order_grail, hero);
             if hero.dead {
                 hero.dead = false;
                 back.push((army, slot));
@@ -460,6 +471,11 @@ pub enum TownError {
     NotEnoughCreatures,
     /// The garrison has no slot left.
     NoRoom,
+    NoTavern,
+    /// A hero was hired here less than a week ago.
+    HeroNotYet,
+    /// Heroes of this class don't come to this town, or there is no such one.
+    NoSuchHero,
 }
 
 impl std::fmt::Display for TownError {
@@ -473,12 +489,15 @@ impl std::fmt::Display for TownError {
             TownError::TooExpensive => "not enough resources",
             TownError::NotEnoughCreatures => "not so many creatures to hire",
             TownError::NoRoom => "no room in the garrison",
+            TownError::NoTavern => "there is no tavern",
+            TownError::HeroNotYet => "no new hero has come to the tavern yet",
+            TownError::NoSuchHero => "no such hero in this tavern",
         })
     }
 }
 
 /// The town of the player whose turn it is, and their color.
-fn own_town(state: &GameState, id: ObjectId) -> Result<(&Town, Color), TownError> {
+pub(crate) fn own_town(state: &GameState, id: ObjectId) -> Result<(&Town, Color), TownError> {
     let color = state.players.get(state.current_player).map(|p| p.color);
     match state.object(id) {
         Some(MapObject { owner: Some(owner), content: Content::Town(town), .. }) if Some(*owner) == color => {
@@ -527,6 +546,9 @@ pub fn build(state: &mut GameState, id: ObjectId, number: usize, tables: &Tables
             town.population[index] = (weekly_growth(town_type, index, tables) + 1) * POPULATION_UNIT / 2;
         }
     }
+    // a new level of the guild is read at once by the heroes of the garrison
+    let garrison: Vec<ArmyId> = state.garrison(id).map(|a| a.id).into_iter().collect();
+    magic::teach(state, id, &garrison, &tables.spells);
     Ok(())
 }
 
@@ -537,6 +559,26 @@ pub fn available(town: &Town, index: usize) -> i32 {
     } else {
         0
     }
+}
+
+/// What a creature costs in a town or dwelling. An artifact of a hero in the garrison or at
+/// the door makes it cheaper: only the gold, and only the best one counts (`2417f0`, `865f0`).
+pub fn hire_price(state: &GameState, id: ObjectId, creature: usize, tables: &Tables) -> Resources {
+    let mut price = tables.creature_cost(creature);
+    let Some(object) = state.object(id) else { return price };
+    let here = |army: &&MapArmy| match army.garrison_of {
+        Some(of) => of == id,
+        None => army.owner == object.owner && object.doors.iter().any(|d| d.outside == army.at),
+    };
+    let discounts = state.armies.iter().filter(here).flat_map(|a| a.army.heroes()).map(|hero| {
+        artifact_effects::sum(hero, |does| match does {
+            Does::Discount(percent) => Some(percent),
+            _ => None,
+        })
+    });
+    let percent = discounts.max().unwrap_or(0).clamp(0, 100);
+    price[0] = ((100 - percent) * price[0] + 50) / 100;
+    price
 }
 
 /// Hire `count` creatures from a dwelling into the garrison (`494630`).
@@ -551,7 +593,7 @@ pub fn hire(state: &mut GameState, id: ObjectId, index: usize, count: i32, table
     if !add_hired(&mut army, &mut movement, creature, count, tables) {
         return Err(TownError::NoRoom);
     }
-    let cost = tables.creature_cost(creature).map(|c| c * count);
+    let cost = hire_price(state, id, creature, tables).map(|c| c * count);
     pay(state, color, &cost)?;
     set_garrison(state, id, army);
     if let Some(garrison) = state.garrison(id).map(|a| a.id).and_then(|id| state.army_mut(id)) {

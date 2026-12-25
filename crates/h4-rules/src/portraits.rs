@@ -13,7 +13,7 @@ const MIGHT: usize = 5;
 /// [`crate::creatures::TOWN_TYPES`]). The exe has one record for each at VA `0x989ad8`:
 /// alignment and keyword. The keyword is also the hero's row in `table.heroes`; the ids fit
 /// the class and gender of the heroes on the installed maps.
-const PORTRAITS: [(usize, &[&str]); 30] = [
+const PORTRAITS: [(usize, &[&str]); 31] = [
     (
         CHAOS,
         &[
@@ -102,6 +102,7 @@ const PORTRAITS: [(usize, &[&str]); 30] = [
     (DEATH, &["baron_tarkin"]),
     (MIGHT, &["mongo"]),
     (NATURE, &["erutan_revol"]),
+    (ORDER, &["mysterio_the_magnificent"]),
 ];
 
 /// The picture of a portrait id: the group of layers without the size at its end (such as
@@ -118,6 +119,12 @@ pub fn portrait_picture(portrait: i16) -> Option<(String, &'static str)> {
     None
 }
 
+/// The portrait of a row of `table.heroes`, by its keyword.
+pub fn portrait_by_keyword(keyword: &str) -> Option<usize> {
+    let mut names = PORTRAITS.iter().flat_map(|(_, names)| names.iter());
+    names.position(|name| name.eq_ignore_ascii_case(keyword))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -129,7 +136,10 @@ mod tests {
         assert_eq!(picture(47).as_deref(), Some("portraits.chaos/yoru"));
         assert_eq!(picture(172).as_deref(), Some("portraits.nature/anium"));
         assert_eq!(picture(310).as_deref(), Some("portraits.nature/erutan_revol"));
-        assert_eq!(picture(311), None);
+        assert_eq!(picture(311).as_deref(), Some("portraits.order/mysterio_the_magnificent"));
+        assert_eq!(picture(312), None);
+        assert_eq!(portrait_by_keyword("Anium"), Some(172));
+        assert_eq!(portrait_by_keyword("generic"), None);
         assert_eq!(picture(-1), None);
     }
 }

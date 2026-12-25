@@ -1,6 +1,6 @@
 //! Every installed map becomes a game state that makes sense. Skipped without the game.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 use h4_formats::adv_object::ObjectModel;
@@ -11,10 +11,10 @@ use h4_formats::map_body::ObjectKind;
 use h4_formats::table::Table;
 use h4_rules::movement;
 use h4_rules::new_game::{self, Footprint, GameSetup, NewGameError};
-use h4_rules::placement::{place_random_objects, Setup};
+use h4_rules::placement::{place_random_objects, Placements, Setup};
 use h4_rules::random::GlobalRandom;
 use h4_rules::tables::Tables;
-use h4_rules::{artifacts, turns};
+use h4_rules::turns;
 use h4_rules::towns::{building, building::GRAIL};
 use h4_state::map::Content;
 
@@ -43,7 +43,7 @@ fn a_map_without_its_objects_is_not_a_game() {
     collect(&dir.parent().unwrap().join("maps"), &mut files);
     let mut map = MapFile::read(&std::fs::read(&files[0]).unwrap(), "map").unwrap();
     map.body = Err("a new object type".into());
-    let error = new_game::from_map(&map, &[], &GameSetup::default(), &Tables::default(), &mut GlobalRandom::new(1), |_| None).unwrap_err();
+    let error = new_game::from_map(&map, &Placements::default(), &GameSetup::default(), &Tables::default(), &mut GlobalRandom::new(1), |_| None).unwrap_err();
     assert_eq!(error, NewGameError::UnreadObjects("a new object type".into()));
 }
 
@@ -58,7 +58,6 @@ fn states_of_all_maps() {
     let table = |name: &str| Table::read(&res.read(&format!("table.{name}.h4d")).unwrap(), name).unwrap();
     let tables = Tables::load(|name| Ok(table(name))).unwrap();
     let stats = &tables.creatures;
-    let arts = artifacts::from_table(&table("Artifacts")).unwrap();
 
     // models are shared by many maps: read each once
     let mut models: HashMap<String, Option<ObjectModel>> = HashMap::new();
@@ -68,13 +67,14 @@ fn states_of_all_maps() {
     let mut failures = Vec::new();
     let (mut armies, mut blocked_tiles, mut towns, mut odd_towns) = (0, 0, 0, 0);
     let mut on_objects = Vec::new();
+    let (mut heroes, mut with_spells) = (0, 0);
     let (mut paths, mut unreachable_monsters) = (0, 0);
     let (mut grown, mut neutrals) = (0_i64, 0_i64);
     for path in &files {
         let name = path.file_name().unwrap().to_string_lossy().to_string();
         let map = MapFile::read(&std::fs::read(path).unwrap(), &name).unwrap();
         let mut rng = GlobalRandom::new(1);
-        let placements = place_random_objects(&map, stats, &arts, &Setup::from_header(&map.header, 1), &mut rng);
+        let placements = place_random_objects(&map, &tables, &Setup::from_header(&map.header, 1), &mut rng);
         let setup = GameSetup { difficulty: 1, humans: None };
         let state = new_game::from_map(&map, &placements, &setup, &tables, &mut rng, |model| {
             let entry = models.entry(model.to_string()).or_insert_with(|| {
@@ -94,7 +94,7 @@ fn states_of_all_maps() {
             .iter()
             .filter(|o| matches!(&o.kind, ObjectKind::Army { army, .. } if army.stacks.iter().any(|s| !matches!(s, Stack::Empty))))
             .count();
-        let monsters = placements.iter().flatten().filter(|p| matches!(p, h4_rules::placement::Placement::Monster { .. })).count();
+        let monsters = placements.objects.iter().flatten().filter(|p| matches!(p, h4_rules::placement::Placement::Monster { .. })).count();
         let on_map = state.armies.iter().filter(|a| a.garrison_of.is_none()).count();
         if on_map != stored + monsters {
             failures.push(format!("{name}: {on_map} armies, the file has {stored} + {monsters} random"));
@@ -118,7 +118,18 @@ fn states_of_all_maps() {
                 // a town made by the map maker may break the rules of building; count, don't fail
                 let odd = town.built.iter().any(|b| building(town.town_type, b).is_none() && b != GRAIL && b != PRISON);
                 odd_towns += usize::from(odd);
+                // 11 spells of its own school and 8 of each of the two next to it; a
+                // stronghold has no guild
+                let different: BTreeSet<u8> = town.guild.iter().copied().collect();
+                let expected = if town.town_type == 5 { 0 } else { 27 };
+                if (town.guild.len(), different.len()) != (expected, expected) {
+                    failures.push(format!("{name}: town {} has the spells {:?}", town.name, town.guild));
+                }
             }
+        }
+        for hero in state.armies.iter().flat_map(|a| a.army.heroes()) {
+            heroes += 1;
+            with_spells += usize::from(!hero.spells.is_empty());
         }
         assert_eq!(state.players.len(), map.header.players.len());
 
@@ -146,7 +157,8 @@ fn states_of_all_maps() {
         turns::begin_game(&mut state, stats);
         for a in state.armies.iter().filter(|a| a.owner.is_some() && a.garrison_of.is_none()) {
             let full = movement::max_movement(&a.army, stats);
-            if !(1200..=3000).contains(&full) || movement::movement_left(a, stats) != full {
+            // twice as much with the best Pathfinding and boots
+            if !(1200..=6000).contains(&full) || movement::movement_left(a, stats) != full {
                 failures.push(format!("{name}: army {:?} has {full} movement", a.id));
             }
             let nearest = state
@@ -202,6 +214,7 @@ fn states_of_all_maps() {
             }
         }
     }
+    println!("{heroes} heroes, {with_spells} know spells");
     println!("{} maps, {armies} armies, {blocked_tiles} blocked tiles", files.len());
     println!("{towns} towns, {odd_towns} with a building of another town type");
     println!("{} armies stand on a blocking object: {on_objects:?}", on_objects.len());

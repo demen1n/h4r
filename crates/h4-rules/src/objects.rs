@@ -12,7 +12,10 @@ use h4_state::army::{Army, ArmyId, Slot};
 use h4_state::map::{Content, Gem, ObjectId};
 use h4_state::{Color, GameState, Resources};
 
+use crate::magic;
+use crate::artifact_effects::{worn_effects, Does};
 use crate::battle::outcome::{give_experience, HeroGain};
+use crate::equipment;
 use crate::placement::{weekly_gift, windmill_gift};
 use crate::random::GlobalRandom;
 use crate::tables::Tables;
@@ -29,7 +32,7 @@ pub const STOCK_UNIT: i32 = 14;
 pub enum VisitEvent {
     /// The player got this much of a material.
     Received { material: usize, amount: i32 },
-    /// A hero put an artifact away.
+    /// A hero has an artifact now, worn if its place was free.
     Found { artifact: usize, hero_slot: usize },
     /// The heroes learned.
     Learned { heroes: Vec<HeroGain> },
@@ -41,6 +44,8 @@ pub enum VisitEvent {
     GemChoice { object: ObjectId, gem: Gem },
     /// A gem made a hero better.
     Improved { gem: Gem, hero_slot: usize },
+    /// A hero learned these spells in a town.
+    LearnedSpells { army: ArmyId, slot: usize, spells: Vec<u8> },
     /// A town or a dwelling of the player: its window can be opened.
     Opened { object: ObjectId },
     /// Only a hero can take this.
@@ -54,10 +59,6 @@ pub fn chest_experience(gold: i32) -> i32 {
     gold - 500
 }
 
-fn living_hero(state: &GameState, army: ArmyId) -> Option<usize> {
-    state.army(army)?.army.slots.iter().position(|s| matches!(s, Some(Slot::Hero(h)) if !h.dead))
-}
-
 /// Give a player some of a material (`3e40c0`: a debt never goes below nothing).
 fn give(state: &mut GameState, color: Color, material: usize, amount: i32) {
     if let Some(have) = state.player_mut(color).and_then(|p| p.resources.get_mut(material)) {
@@ -66,12 +67,24 @@ fn give(state: &mut GameState, color: Color, material: usize, amount: i32) {
 }
 
 /// Army `army` has come through a door of `object`, and nobody hostile guards it.
-pub fn visit(state: &mut GameState, army: ArmyId, object: ObjectId, rng: &mut GlobalRandom) -> Vec<VisitEvent> {
+pub fn visit(state: &mut GameState, army: ArmyId, object: ObjectId, tables: &Tables, rng: &mut GlobalRandom) -> Vec<VisitEvent> {
+    let mut events = enter(state, army, object, tables, rng);
+    // Only a town has something to teach. (In the game the rest of what a town does for its
+    // guests comes here too.)
+    if events.contains(&VisitEvent::Opened { object }) {
+        let pupils = magic::pupils(state, object, Some(army));
+        let learned = magic::teach(state, object, &pupils, &tables.spells);
+        events.extend(learned.into_iter().map(|(army, slot, spells)| VisitEvent::LearnedSpells { army, slot, spells }));
+    }
+    events
+}
+
+fn enter(state: &mut GameState, army: ArmyId, object: ObjectId, tables: &Tables, rng: &mut GlobalRandom) -> Vec<VisitEvent> {
     let Some(color) = state.army(army).and_then(|a| a.owner) else { return Vec::new() };
     let Some(o) = state.object(object) else { return Vec::new() };
     let owner = o.owner;
     let content = o.content.clone();
-    let hero = living_hero(state, army);
+    let hero = state.army(army).and_then(|a| equipment::finder(&a.army));
     let received = |material, amount| VisitEvent::Received { material, amount };
     match content {
         Content::Plain => vec![VisitEvent::Nothing],
@@ -93,7 +106,7 @@ pub fn visit(state: &mut GameState, army: ArmyId, object: ObjectId, rng: &mut Gl
             let Some(hero_slot) = hero else { return vec![VisitEvent::NeedsHero] };
             state.remove_object(object);
             if let Some(Some(Slot::Hero(h))) = state.army_mut(army).map(|a| &mut a.army.slots[hero_slot]) {
-                h.backpack.push(artifact);
+                equipment::give(h, artifact, &tables.artifacts);
             }
             vec![VisitEvent::Found { artifact, hero_slot }]
         }
@@ -152,7 +165,7 @@ pub fn visit(state: &mut GameState, army: ArmyId, object: ObjectId, rng: &mut Gl
 pub fn open_chest(state: &mut GameState, army: ArmyId, object: ObjectId, learn: bool) -> Vec<VisitEvent> {
     let Some(Content::Chest { gold }) = state.object(object).map(|o| o.content.clone()) else { return Vec::new() };
     let Some(color) = state.army(army).and_then(|a| a.owner) else { return Vec::new() };
-    if learn && living_hero(state, army).is_some() {
+    if learn && state.army(army).is_some_and(|a| equipment::finder(&a.army).is_some()) {
         let gains = state.army_mut(army).map(|a| give_experience(a, chest_experience(gold)));
         match gains {
             Some(Ok(heroes)) => {
@@ -178,7 +191,7 @@ pub fn use_gem(state: &mut GameState, army: ArmyId, object: ObjectId, hero_slot:
         return Vec::new();
     }
     match gem {
-        Gem::Opal => hero.bonuses.spell_points += 6,
+        Gem::Opal => magic::raise_most_points(hero, 6),
         Gem::Sapphire => hero.bonuses.defense += 6,
         Gem::Ruby => hero.bonuses.attack += 6,
         Gem::Emerald => hero.bonuses.speed += 2,
@@ -234,8 +247,8 @@ pub fn new_day(state: &mut GameState, tables: &Tables, rng: &mut GlobalRandom) {
     }
 }
 
-/// What the player's towns and mines bring every day (`3e13e0`; the skills and artifacts that
-/// add to it aren't there yet).
+/// What the player's towns, mines and the artifacts of living heroes bring every day
+/// (`3e13e0`, `32d680`; the skills that add to it aren't there yet).
 pub fn income(state: &GameState, color: Color) -> Resources {
     let mut sum = Resources::default();
     for o in state.objects.iter().filter(|o| o.owner == Some(color)) {
@@ -243,6 +256,15 @@ pub fn income(state: &GameState, color: Color) -> Resources {
             Content::Town(town) => sum[0] += towns::income(town),
             Content::Mine { material } => sum[*material] += MINE_PRODUCTION[*material],
             _ => {}
+        }
+    }
+    for army in state.armies.iter().filter(|a| a.owner == Some(color)) {
+        for hero in army.army.heroes().filter(|h| !h.dead) {
+            for (_, does) in worn_effects(hero) {
+                if let Does::Income(more) = does {
+                    sum.iter_mut().zip(more).for_each(|(sum, more)| *sum += more);
+                }
+            }
         }
     }
     sum
@@ -288,10 +310,11 @@ pub fn hire_from_dwelling(
     if count <= 0 || count > stock {
         return Err(TownError::NotEnoughCreatures);
     }
+    let cost = towns::hire_price(state, object, creature, tables).map(|c| c * count);
     if !towns::add_hired(&mut members, &mut movement, creature, count, tables) {
         return Err(TownError::NoRoom);
     }
-    towns::pay(state, color, &tables.creature_cost(creature).map(|c| c * count))?;
+    towns::pay(state, color, &cost)?;
     if let Some(a) = state.army_mut(army) {
         (a.army, a.movement_left) = (members, movement);
     }

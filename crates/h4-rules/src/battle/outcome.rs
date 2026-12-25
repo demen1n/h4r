@@ -9,15 +9,18 @@ use h4_state::army::{ArmyId, Hero, MapArmy, Slot, Stack, SLOTS};
 use h4_state::GameState;
 
 use super::rewards::{
-    hero_experience_value, level_for_experience, necromancy, resurrected, share_experience,
+    hero_experience_value, level_for_experience, necromancy, necromancy_percent, resurrected, resurrection_percent, share_experience,
     Killed, Necromancer, RAISED, SKILL_NECROMANCY, SKILL_RESURRECTION,
 };
 use super::Side;
 use crate::abilities::{self, ELEMENTAL, MECHANICAL, UNDEAD};
+use crate::artifact_effects::skill_power;
 use crate::creatures::CreatureStats;
-use crate::hero_stats::{keep_health_share, hero_stats, ArtifactBonuses};
+use crate::equipment;
+use crate::hero_stats::{keep_health_share, stats_of_hero};
 use crate::movement;
 use crate::placement::DIFFICULTY_STRENGTH;
+use crate::tables::Tables;
 
 /// What is left of one army member when the battle ends.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -65,6 +68,8 @@ pub struct Aftermath {
     /// Heroes of the army that lost. The game makes them prisoners in the winner's
     /// nearest town; our state has no prisons yet, so they only stand here.
     pub fallen_heroes: Vec<Hero>,
+    /// Artifacts taken from them.
+    pub loot: Vec<usize>,
 }
 
 fn index(side: Side) -> usize {
@@ -83,8 +88,9 @@ pub fn settle(
     attacker: ArmyId,
     defender: ArmyId,
     result: &BattleResult,
-    creatures: &[CreatureStats],
+    tables: &Tables,
 ) -> Result<Aftermath, String> {
+    let creatures = tables.creatures.as_slice();
     if attacker == defender {
         return Err("an army cannot battle itself".into());
     }
@@ -115,10 +121,10 @@ pub fn settle(
 
     // First the skills, then the experience: a level gained now doesn't help them.
     if let Some(hero) = best_hero(&won, SKILL_RESURRECTION)? {
-        let mastery = hero.skills[&SKILL_RESURRECTION];
+        let percent = skill_percent(&hero, SKILL_RESURRECTION).unwrap_or(0);
         for slot in own_losses {
             let Slot::Creatures(s) = slot else { continue };
-            let back = Stack { count: if has_soul(s.creature) { resurrected(mastery, s.count) } else { 0 }, ..*s };
+            let back = Stack { count: if has_soul(s.creature) { resurrected(percent, s.count) } else { 0 }, ..*s };
             if back.count > 0 && add_creatures(&mut won, back, creatures) {
                 out.resurrected.push(back);
             }
@@ -128,6 +134,7 @@ pub fn settle(
         let hero = Necromancer {
             mastery: hero.skills[&SKILL_NECROMANCY],
             level: hero.level,
+            artifacts_percent: skill_power(&hero, SKILL_NECROMANCY),
             // Our state doesn't know what is built in towns yet.
             towns_percent: 0,
             death_grail: false,
@@ -158,6 +165,20 @@ pub fn settle(
     out.heroes = give_experience(&mut won, out.experience)?;
 
     out.fallen_heroes = beaten.army.heroes().cloned().collect();
+    // Everything the beaten heroes had (`3fd4c0`, `3fb4f0`) goes to the first living hero,
+    // else to a dead one. In the game the player picks from a window; an army of creatures
+    // alone carries the things itself, ours loses them.
+    let heroes = || won.army.slots.iter().enumerate().filter_map(|(i, s)| match s {
+        Some(Slot::Hero(h)) => Some((i, h)),
+        _ => None,
+    });
+    let taker = heroes().find(|(_, h)| !h.dead).or(heroes().next()).map(|(i, _)| i);
+    if let Some(Some(Slot::Hero(taker))) = taker.map(|i| &mut won.army.slots[i]) {
+        for artifact in out.fallen_heroes.iter_mut().flat_map(equipment::strip) {
+            equipment::give(taker, artifact, &tables.artifacts);
+            out.loot.push(artifact);
+        }
+    }
     let winner = won.id;
     out.winner = Some(winner);
     out.removed.push(beaten.id);
@@ -212,9 +233,8 @@ fn stats_of(creatures: &[CreatureStats], creature: usize) -> Result<&CreatureSta
     creatures.get(creature).ok_or_else(|| format!("missing creature stats for {creature}"))
 }
 
-/// Heroes carry no artifacts in our state yet (#106).
 fn hit_points(hero: &Hero) -> Result<i32, String> {
-    Ok(hero_stats(hero, &ArtifactBonuses::default())?.hit_points)
+    Ok(stats_of_hero(hero)?.hit_points)
 }
 
 /// Creatures that necromancy and resurrection work on.
@@ -222,14 +242,23 @@ fn has_soul(creature: usize) -> bool {
     !abilities::of_creature(creature).iter().any(|a| [UNDEAD, MECHANICAL, ELEMENTAL].contains(a))
 }
 
-/// The living hero best at `skill`, the first of equals (`241700`). The game compares the
-/// skill's power, which grows with mastery; the artifacts that add to it are #106.
+/// The power of a skill that works after a battle, with artifacts; `None` without the skill.
+fn skill_percent(hero: &Hero, skill: u8) -> Option<i32> {
+    let mastery = *hero.skills.get(&skill)?;
+    let artifacts = skill_power(hero, skill);
+    Some(match skill {
+        SKILL_RESURRECTION => resurrection_percent(mastery, artifacts),
+        _ => necromancy_percent(mastery, artifacts),
+    })
+}
+
+/// The living hero best at `skill` by its power, the first of equals (`241700`).
 fn best_hero(army: &MapArmy, skill: u8) -> Result<Option<Hero>, String> {
-    let mut best: Option<(u8, &Hero)> = None;
+    let mut best: Option<(i32, &Hero)> = None;
     for hero in army.army.heroes().filter(|h| !h.dead) {
-        let Some(&mastery) = hero.skills.get(&skill) else { continue };
-        if hero.wounds < hit_points(hero)? && best.is_none_or(|(m, _)| mastery > m) {
-            best = Some((mastery, hero));
+        let Some(power) = skill_percent(hero, skill) else { continue };
+        if hero.wounds < hit_points(hero)? && best.is_none_or(|(p, _)| power > p) {
+            best = Some((power, hero));
         }
     }
     Ok(best.map(|(_, h)| h.clone()))

@@ -1,5 +1,5 @@
 //! The windows over the adventure map: a town's buildings, troops of a town, a dwelling or
-//! two armies, a treasure chest, a hero's new skill ([`crate::skill_window`]), and the end of
+//! two armies, a treasure chest, a hero's new skill ([`crate::skill_window`]), a hero ([`crate::hero_window`]), and the end of
 //! the game.
 //!
 //! They only show and ask: every click becomes a [`WindowOrder`], which [`crate::play::Play`]
@@ -11,10 +11,11 @@ use std::collections::HashMap;
 use h4_formats::archive::Resources;
 use h4_rules::creatures::{KEYWORDS, TOWN_TYPES};
 use h4_rules::heroes::CLASSES;
+use h4_rules::magic::LEVELS;
 use h4_rules::objects::dwelling_stock;
 use h4_rules::tables::Tables;
 use h4_rules::towns::{self, building, TownError};
-use h4_state::army::{Army, ArmyId, Slot, SLOTS};
+use h4_state::army::{Army, ArmyId, Hero, Slot, SLOTS};
 use h4_state::map::{Content, Gem, ObjectId};
 use h4_state::town::{Town, DWELLINGS};
 use h4_state::{Color, GameState, Resources as Funds, Standing};
@@ -22,8 +23,11 @@ use h4_ui::{Align, Button, Ink, Layers, Screen, Ui};
 use macroquad::prelude::{is_key_down, vec2, Color as Paint, KeyCode, Rect, Vec2, GRAY, GREEN, LIGHTGRAY, WHITE, YELLOW};
 
 use crate::fonts::Fonts;
+use crate::hero_window::HeroWindow;
+use crate::magic_window::MagicWindow;
 use crate::portraits::{PortraitSize, Portraits};
 use crate::skill_window::SkillWindow;
+use crate::tavern_window::{Guest, TavernWindow};
 
 /// Names of the player colors in the game's order; the flags are called so too.
 pub const COLORS: [&str; 6] = ["Red", "Blue", "Green", "Orange", "Purple", "Teal"];
@@ -47,6 +51,15 @@ pub enum Window {
     Chest { army: ArmyId, object: ObjectId, gold: i32, experience: i32 },
     /// The hero in this slot has gained a level and learns a skill.
     Skill { army: ArmyId, slot: usize },
+    /// The hero in this slot: what it is and wears.
+    Hero { army: ArmyId, slot: usize },
+    /// The spell book of the hero in this slot, open at a bookmark
+    /// ([`crate::magic_window::BOOKMARKS`]) and a pair of pages.
+    Book { army: ArmyId, slot: usize, bookmark: usize, page: usize },
+    /// What the mage guild of a town teaches.
+    Guild { town: ObjectId, page: usize },
+    /// Who can be hired in the tavern of a town.
+    Tavern { town: ObjectId, guest: Guest },
     /// Somebody has won.
     End { team: u8 },
 }
@@ -64,11 +77,23 @@ pub enum WindowOrder {
     Take { slot: usize, half: bool },
     /// The garrison leaves the town.
     MarchOut,
-    /// Between a town's buildings and its troops.
+    /// Between a town's buildings and its troops, or from a book back to what it was opened from.
     OtherPage,
     TakeGold,
-    /// The hero in this slot of the army is to take the gem, or a hero learns this one of the
-    /// offered skills.
+    /// Put on the thing at this place of the backpack, or take off the one worn at this place
+    /// ([`h4_rules::artifacts::SLOTS`]).
+    PutOn(usize),
+    TakeOff(usize),
+    /// The spells: the book of the hero shown, or the guild of the town shown.
+    Spells,
+    Tavern,
+    /// In the tavern: the hero shown is hired, or one of the other gender is shown.
+    HireHero,
+    OtherGender,
+    /// Another pair of pages of a book, or this hero of the tavern.
+    TurnTo(usize),
+    /// The hero in this slot of the army is to take the gem or to be shown, or a hero learns this one of the
+    /// offered skills, or this bookmark of a spell book, or a class in the tavern.
     Choose(usize),
     Learn,
     Close,
@@ -97,6 +122,9 @@ pub struct WindowArt {
     thumbnails: HashMap<usize, Option<Layers>>,
     portraits: Portraits,
     skills: SkillWindow,
+    hero: HeroWindow,
+    magic: MagicWindow,
+    tavern: TavernWindow,
 }
 
 /// What windows are drawn with and from.
@@ -116,6 +144,9 @@ impl WindowArt {
             thumbnails: HashMap::new(),
             portraits: Portraits::default(),
             skills: SkillWindow::load(res)?,
+            hero: HeroWindow::load(res)?,
+            magic: MagicWindow::load(res)?,
+            tavern: TavernWindow::load(res)?,
         })
     }
 
@@ -130,6 +161,12 @@ impl WindowArt {
             Window::Skill { army, slot } => {
                 self.skills.show(army, slot, scene, &mut self.portraits, ui).map(WindowOrder::Choose)
             }
+            Window::Hero { army, slot } => self.hero.show(army, slot, scene, &mut self.portraits, ui),
+            Window::Book { army, slot, bookmark, page } => {
+                self.magic.show_book((army, slot), (bookmark, page), scene, ui)
+            }
+            Window::Tavern { town, guest } => self.tavern.show(town, guest, scene, &mut self.portraits, ui),
+            Window::Guild { town, page } => self.magic.show_guild(town, page, scene, ui),
             Window::Gem { army, gem, .. } => self.show_gem(army, gem, scene, ui, corner),
             Window::End { team } => show_end(team, scene, ui, corner),
         };
@@ -160,9 +197,7 @@ impl WindowArt {
             let at = vec2(left + i as f32 * WIDTH, area.y + 62.);
             self.portraits.draw_hero(scene.res, &ui.screen, hero, PortraitSize::Small, at + vec2(WIDTH / 2., 34.));
             let button = Rect::new(at.x + 2., at.y + 74., WIDTH - 4., 26.);
-            // the class tells heroes apart that have no portrait yet (#254)
-            let class = CLASSES.get(hero.current_class()).map_or("hero", |c| c.keyword);
-            if text_button(ui, scene, ("gem_hero", slot), button, &format!("{class}, {}", hero.level)) {
+            if text_button(ui, scene, ("gem_hero", slot), button, &format!("{}, {}", hero_name(hero), hero.level)) {
                 order = Some(WindowOrder::Choose(slot));
             }
         }
@@ -195,6 +230,13 @@ impl WindowArt {
             }
             if response.clicked && state == Ok(()) {
                 order = Some(WindowOrder::Build(b));
+            }
+            // the guild is built: look what it teaches
+            if response.clicked && state == Err(TownError::AlreadyBuilt) && is_library(b) {
+                order = Some(WindowOrder::Spells);
+            }
+            if response.clicked && state == Err(TownError::AlreadyBuilt) && b == building::TAVERN {
+                order = Some(WindowOrder::Tavern);
             }
             let keyword = towns::building(town.town_type, b).map_or("", |b| b.keyword);
             if let (Some(pictures), Some(place)) = (pictures.as_ref(), self.buildings.place("thumbnail")) {
@@ -284,7 +326,7 @@ impl WindowArt {
         };
         for (i, &(dwelling, creature, available)) in for_hire.iter().enumerate() {
             let at = corner + vec2(20. + (i % 2) as f32 * 385., HIRE + (i / 2) as f32 * 78.);
-            let cost = scene.tables.creature_cost(creature);
+            let cost = object.map_or_else(Default::default, |o| towns::hire_price(scene.state, o.id, creature, scene.tables));
             ui.screen.fill(Rect::new(at.x, at.y, 375., 72.), CELL);
             self.portraits.draw_creature(scene.res, &ui.screen, creature, PortraitSize::Small, at + vec2(34., 36.));
             let name = scene.tables.creatures.get(creature).map_or("?", |c| c.name.as_str());
@@ -382,6 +424,11 @@ impl WindowArt {
 
 /// Parts of the names of the towns' pictures, in the order of `TOWN_TYPES`.
 const SECTIONS: [&str; 6] = ["life", "order", "death", "chaos", "nature", "might"];
+
+/// The mage guild of any level, or a library.
+fn is_library(b: usize) -> bool {
+    (building::MAGE_GUILD_1..building::MAGE_GUILD_1 + LEVELS).contains(&b) || building::LIBRARIES.contains(&b)
+}
 
 fn town_title(town: &Town) -> String {
     let kind = TOWN_TYPES.get(town.town_type).copied().unwrap_or("town");
@@ -505,13 +552,18 @@ pub fn standing_line(state: &GameState) -> String {
     }
 }
 
-/// Members in words, for messages: "knight (level 1), 20 crossbowman".
+/// The name of a hero. Only our own test hero has none.
+fn hero_name(hero: &Hero) -> &str {
+    if hero.name.is_empty() { "a hero" } else { &hero.name }
+}
+
+/// Members in words, for messages: "Tamara (knight 1, exp 0), 20 crossbowman".
 pub fn describe(army: &Army) -> String {
     let member = |s: &Slot| match s {
         Slot::Hero(h) => {
-            let class = CLASSES.get(h.current_class()).map_or("hero", |c| c.keyword);
+            let class = CLASSES.get(h.current_class()).map_or("hero", |c| c.keyword).replace('_', " ");
             let dead = if h.dead { ", dead" } else { "" };
-            format!("{class} (level {}, exp {}{dead})", h.level, h.experience)
+            format!("{} ({class} {}, exp {}{dead})", hero_name(h), h.level, h.experience)
         }
         Slot::Creatures(c) => format!("{} {}", c.count, KEYWORDS.get(c.creature).unwrap_or(&"?")),
     };

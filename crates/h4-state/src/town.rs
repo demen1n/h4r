@@ -43,6 +43,11 @@ pub struct Town {
     pub forbidden: BuildingSet,
     /// Only one building a day.
     pub built_today: bool,
+    /// Days until the tavern has another hero; 0: one is there.
+    pub days_to_hero: u32,
     /// Creatures for hire, by dwelling (building number minus 12), in 1/700 of a creature.
     pub population: [i32; DWELLINGS],
+    /// All spells the mage guild and the libraries can ever teach, chosen when the game
+    /// starts (`h4_rules::spells::KEYWORDS`). What is built decides which of them are open.
+    pub guild: Vec<u8>,
 }

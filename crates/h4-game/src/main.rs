@@ -21,13 +21,17 @@ mod battle_results;
 mod battle_screen;
 mod flags;
 mod fonts;
+mod hero_window;
+mod magic_window;
 mod mover;
 mod object_view;
 mod play;
 mod portraits;
 mod relief;
 mod saves;
+mod skill_icons;
 mod skill_window;
+mod tavern_window;
 mod terrain_view;
 mod texts;
 mod windows;
@@ -42,7 +46,6 @@ use h4_formats::archive::{data_dir, Resources};
 use h4_formats::adv_object::ObjectModel;
 use h4_formats::map::MapFile;
 use h4_formats::table::Table;
-use h4_rules::artifacts::{self, ArtifactInfo};
 use h4_rules::new_game::{self, Footprint, GameSetup};
 use h4_rules::placement::{place_random_objects, Setup};
 use h4_rules::random::GlobalRandom;
@@ -113,6 +116,7 @@ enum Order {
     NextArmy,
     NextLevel,
     NextTown,
+    ShowHero,
     Save,
     Load,
     /// Only during a battle.
@@ -122,10 +126,11 @@ enum Order {
 }
 
 impl Order {
-    /// `col,row`, `end`, `tab`, `town`, `save`, `load` or `level`; in a battle `x,y`,
+    /// `col,row`, `end`, `tab`, `town`, `inspect` (a hero), `save`, `load` or `level`; in a battle `x,y`,
     /// `x,y,melee`, `w`, `d`, `melee` or `auto`; in a window `build N`, `hire DWELLING [COUNT]`,
     /// `give SLOT`, `take SLOT`, `out`, `page`, `gold`, `learn`, `hero SLOT`,
-    /// `skill N` (of the offered ones, from 0) or `close`. Anything else is skipped.
+    /// `skill N` (of the offered ones, from 0), `wear N` (of the backpack), `strip PLACE` `spells` (the book of a hero or a town), `bookmark N`, `turn PAGE`,
+    /// `tavern`, `class N`, `gender`, `recruit` (the hero shown in the tavern) or `close`. Anything else is skipped.
     fn parse(s: &str) -> Option<Order> {
         let words: Vec<&str> = s.split_whitespace().collect();
         let number = |i: usize| words.get(i)?.parse::<usize>().ok();
@@ -139,6 +144,15 @@ impl Order {
             "gold" => Some(WindowOrder::TakeGold),
             "hero" | "skill" => Some(WindowOrder::Choose(number(1)?)),
             "learn" => Some(WindowOrder::Learn),
+            "wear" => Some(WindowOrder::PutOn(number(1)?)),
+            "strip" => Some(WindowOrder::TakeOff(number(1)?)),
+            "spells" => Some(WindowOrder::Spells),
+            "bookmark" => Some(WindowOrder::Choose(number(1)?)),
+            "tavern" => Some(WindowOrder::Tavern),
+            "class" => Some(WindowOrder::Choose(number(1)?)),
+            "gender" => Some(WindowOrder::OtherGender),
+            "recruit" => Some(WindowOrder::HireHero),
+            "turn" => Some(WindowOrder::TurnTo(number(1)?)),
             "close" => Some(WindowOrder::Close),
             _ => None,
         };
@@ -147,6 +161,7 @@ impl Order {
         }
         match s.trim() {
             "town" => Some(Order::NextTown),
+            "inspect" => Some(Order::ShowHero),
             "save" => Some(Order::Save),
             "load" => Some(Order::Load),
             "end" => Some(Order::EndTurn),
@@ -201,15 +216,13 @@ fn footprints(res: &Resources) -> impl FnMut(&str) -> Option<Footprint> + '_ {
     }
 }
 
-/// The tables for the rules, and artifact data in game enum order for random objects.
-fn game_tables(res: &Resources) -> Result<(Tables, Vec<ArtifactInfo>), String> {
+/// The tables for the rules.
+fn game_tables(res: &Resources) -> Result<Tables, String> {
     let table = |name: &str| -> Result<Table, String> {
         let data = res.read(&format!("table.{name}.h4d")).map_err(|e| e.to_string())?;
         Table::read(&data, name).map_err(|e| e.to_string())
     };
-    let tables = Tables::load(table)?;
-    let artifacts = artifacts::from_table(&table("Artifacts")?)?;
-    Ok((tables, artifacts))
+    Tables::load(table)
 }
 
 /// One level of the map as it is drawn.
@@ -427,7 +440,7 @@ async fn main() {
         }
     };
     // the rules need the creatures' numbers for everything: walking, fighting, growing
-    let (tables, arts) = game_tables(&res).unwrap_or_else(give_up("game tables"));
+    let tables = game_tables(&res).unwrap_or_else(give_up("game tables"));
     // The game's global generator. The game seeds it with the clock; a fixed seed (or
     // `H4_SEED`) gives the same game every time.
     let seed = std::env::var("H4_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or(1);
@@ -453,7 +466,7 @@ async fn main() {
                 None => {
                     // what the random objects become, as the game decides at the start
                     let setup = Setup::from_header(&map.header, DIFFICULTY);
-                    let placements = place_random_objects(map, &tables.creatures, &arts, &setup, &mut rng);
+                    let placements = place_random_objects(map, &tables, &setup, &mut rng);
                     let setup = GameSetup { difficulty: DIFFICULTY, humans: None };
                     new_game::from_map(map, &placements, &setup, &tables, &mut rng, footprints(&res))
                         .unwrap_or_else(|e| give_up("map")(e.to_string()))
@@ -627,6 +640,8 @@ async fn main() {
                 (KeyCode::O, WindowOrder::MarchOut),
                 (KeyCode::G, WindowOrder::TakeGold),
                 (KeyCode::E, WindowOrder::Learn),
+                (KeyCode::S, WindowOrder::Spells),
+                (KeyCode::V, WindowOrder::Tavern),
             ];
             for (_, order) in by_key.into_iter().filter(|&(code, _)| key(code)) {
                 play.window_order(order);
@@ -681,6 +696,7 @@ async fn main() {
             Some(Order::EndTurn) => play.end_turn(),
             Some(Order::NextArmy) => play.select_next(),
             Some(Order::NextTown) => play.open_town(),
+            Some(Order::ShowHero) => play.open_hero(),
             Some(Order::Window(order)) => play.window_order(order),
             Some(Order::Battle(_)) => log::warn!("order {order:?} skipped: there is no battle"),
             Some(Order::NextLevel | Order::Save | Order::Load) | None => {}
@@ -698,6 +714,9 @@ async fn main() {
             }
             if key(KeyCode::R) {
                 play.retry_battle_screen(&res);
+            }
+            if key(KeyCode::H) {
+                play.open_hero();
             }
             if key(KeyCode::Tab) {
                 play.select_next();
@@ -807,7 +826,7 @@ async fn main() {
         if let Some(player) = play.state.players.get(play.state.current_player) {
             window_art.draw_cost(&scene, screen, &player.resources, vec2(MARGIN, 72.));
         }
-        let keys = "click: walk / attack / enter   tab: next army   T: town   enter: end turn   F5: save   F9: load   \
+        let keys = "click: walk / attack / enter   tab: next army   T: town   H: hero   enter: end turn   F5: save   F9: load   \
                     U: level   space: centre   right drag / arrows: scroll   wheel / - =: zoom";
         let area = Rect::new(MARGIN, bottom.y + 4., bottom.w - 2. * MARGIN, bottom.h - 4.);
         fonts.text.draw_in(screen, keys, area, Align::Left, Ink::light(LIGHTGRAY));

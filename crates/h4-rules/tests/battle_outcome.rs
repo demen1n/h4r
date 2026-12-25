@@ -2,6 +2,7 @@
 //! game: the creatures have made-up numbers under real ids, as abilities go by id.
 use std::collections::BTreeMap;
 
+use h4_rules::artifacts::ArtifactInfo;
 use h4_rules::battle::outcome::{settle, Aftermath, BattleResult, Left};
 use h4_rules::battle::rewards::{SKILL_NECROMANCY, SKILL_RESURRECTION};
 use h4_rules::battle::{BattleState, Side};
@@ -79,7 +80,7 @@ fn left(members: &[(i32, i32)]) -> [Option<Left>; SLOTS] {
 
 fn win(state: &mut GameState, a: ArmyId, d: ArmyId, ours: &[(i32, i32)], theirs: usize) -> Aftermath {
     let result = BattleResult { winner: Some(Side::Attacker), left: [left(ours), left(&vec![(0, 0); theirs])] };
-    settle(state, a, d, &result, &creatures()).unwrap()
+    settle(state, a, d, &result, &tables()).unwrap()
 }
 
 fn hero_at(state: &GameState, id: ArmyId, slot: usize) -> &Hero {
@@ -113,10 +114,37 @@ fn losses_are_written_back_and_the_dead_hero_stays() {
     assert_eq!((living.dead, living.wounds, living.experience), (false, 30, 1300));
 
     // The next day the living hero is well, the dead one isn't.
-    let tables = Tables { creatures: creatures(), ..Tables::default() };
+    let tables = tables();
     turns::end_turn(&mut state, &tables, &mut GlobalRandom::new(1));
     assert_eq!(hero_at(&state, a, 3).wounds, 0);
     assert_eq!((hero_at(&state, a, 2).dead, hero_at(&state, a, 2).wounds), (true, 100));
+}
+
+fn tables() -> Tables {
+    // An artifact for every place, by number.
+    let artifacts = (0..20).map(|slot| ArtifactInfo { level: 0, slot, allowed_by_default: true }).collect();
+    Tables { creatures: creatures(), artifacts, ..Tables::default() }
+}
+
+#[test]
+fn the_first_living_hero_takes_the_things_of_the_beaten() {
+    let mut rich = Hero::new(0, true);
+    rich.equipped[1] = Some(1);
+    rich.backpack = vec![17, 2];
+    let theirs = vec![Slot::Hero(rich)];
+    let mut dead = Hero::new(0, true);
+    dead.dead = true;
+    let (mut state, a, d) = game(vec![Slot::Hero(dead), hero(1, &[])], theirs);
+    let left = Some(Left { count: 1, wounds: 0 });
+    let mut result = BattleResult { winner: Some(Side::Attacker), left: [[None; SLOTS]; 2] };
+    result.left[0][1] = left;
+    result.left[1][0] = Some(Left { count: 0, wounds: 0 });
+    let after = settle(&mut state, a, d, &result, &tables()).unwrap();
+    assert_eq!(after.loot, [17, 2, 1]);
+    let winner = hero_at(&state, a, 1);
+    assert_eq!((winner.equipped[1], winner.equipped[2], winner.backpack.clone()), (Some(1), Some(2), vec![17]));
+    let beaten = &after.fallen_heroes[0];
+    assert!(beaten.backpack.is_empty() && beaten.equipped.iter().all(Option::is_none));
 }
 
 #[test]
@@ -187,7 +215,7 @@ fn necromancy_raises_the_killed() {
 fn a_draw_removes_both_armies() {
     let (mut state, a, d) = game(vec![hero(1, &[])], vec![stack("orc", 20)]);
     let result = BattleResult { winner: None, left: [left(&[(0, 0)]), left(&[(0, 0)])] };
-    let after = settle(&mut state, a, d, &result, &creatures()).unwrap();
+    let after = settle(&mut state, a, d, &result, &tables()).unwrap();
     assert_eq!((after.winner, after.experience, after.removed), (None, 0, vec![a, d]));
     assert!(state.armies.is_empty());
 }
@@ -198,10 +226,10 @@ fn a_result_that_does_not_fit_changes_nothing() {
     let before = state.clone();
     for ours in [&[(4, 0)][..], &[(3, 0), (1, 0)]] {
         let result = BattleResult { winner: Some(Side::Attacker), left: [left(ours), left(&[(0, 0)])] };
-        assert!(settle(&mut state, a, d, &result, &creatures()).is_err());
+        assert!(settle(&mut state, a, d, &result, &tables()).is_err());
     }
     let result = BattleResult { winner: None, left: Default::default() };
-    assert!(settle(&mut state, a, a, &result, &creatures()).is_err());
+    assert!(settle(&mut state, a, a, &result, &tables()).is_err());
     assert_eq!(state, before);
 }
 
@@ -225,7 +253,7 @@ fn a_battle_state_ends_with_a_result() {
     let result = battle.result().unwrap();
     assert_eq!(result.winner, Some(Side::Attacker));
     assert_eq!(result.left, [left(&[(1, 25)]), left(&[(0, 0)])]);
-    let after = settle(&mut state, a, d, &result, &creatures()).unwrap();
+    let after = settle(&mut state, a, d, &result, &tables()).unwrap();
     assert_eq!(after.experience, 40);
     assert_eq!((hero_at(&state, a, 0).experience, hero_at(&state, a, 1).experience), (40, 0));
 }

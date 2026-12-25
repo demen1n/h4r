@@ -13,9 +13,11 @@
 
 use serde::{Deserialize, Serialize};
 
+use super::influence::Influence;
 use super::initiative::defending_defense;
 use super::state::{BattleState, BattleUnit, CombatEvent, UnitId, UnitKind};
 use super::wounds::rescale;
+use crate::artifact_effects::{worn_effects, Does, Whom};
 use crate::damage::ability;
 use crate::effects::{effect, flag, Effectiveness, ImmunityFilters, ResistanceGate};
 use crate::hero_stats::skill;
@@ -30,7 +32,31 @@ pub struct UnitEffect {
     pub turns: u8,
     /// What it means depends on the effect: damage a turn for poison, for many nothing.
     pub strength: i32,
+    /// It comes from an artifact ([`super::influence::Influence`]): nothing takes it off
+    /// while the hero who wears it stands. The same spell may be on the unit besides.
+    pub lasting: bool,
 }
+
+/// Effects that give an ability while they are on (`1ed870`).
+const ABILITIES_BY_EFFECT: [(u8, u8); 16] = [
+    (effect::PROTECTION_FROM_CHAOS, abilities::CHAOS_PROTECTION),
+    (effect::COLD_RESISTANCE, abilities::COLD_RESISTANCE),
+    (effect::PROTECTION_FROM_DEATH, abilities::DEATH_PROTECTION),
+    (effect::FIRE_RESISTANCE, abilities::FIRE_RESISTANCE),
+    (effect::FIRST_STRIKE, abilities::FIRST_STRIKE),
+    (effect::SNAKE_STRIKE, abilities::FIRST_STRIKE),
+    (effect::FREEZE, abilities::FREEZE),
+    (effect::PROTECTION_FROM_LIFE, abilities::LIFE_PROTECTION),
+    // the game's precision: no penalty for distance and obstacles
+    (effect::PRECISION, abilities::LONG_RANGE),
+    (effect::PRECISION, abilities::SIEGE_MACHINE),
+    (effect::ANTI_MAGIC, abilities::MAGIC_IMMUNITY),
+    (effect::MAGIC_MIRROR, abilities::MAGIC_MIRROR),
+    (effect::ILLUSIONARY_ALLY, abilities::MECHANICAL),
+    (effect::CLONE, abilities::MECHANICAL),
+    (effect::ANIMATE_DEAD, abilities::UNDEAD),
+    (effect::DEATH_CALL, abilities::UNDEAD),
+];
 
 /// With one of these a unit loses its turn (`1eed50`).
 const CANNOT_ACT: [u8; 6] =
@@ -82,18 +108,23 @@ fn cancels(id: u8) -> &'static [u8] {
 const MIRTH: u8 = 0x67;
 
 /// Resistance to magic that a unit has by itself, percent (`+0xac`; creatures `23e230`,
-/// heroes `3337e0`). A hero's artifacts would add to it (#106).
+/// heroes `3337e0`: each artifact stops its share of what the skill lets through).
 fn own_resistance(unit: &BattleUnit) -> i32 {
     match &unit.kind {
         UnitKind::Creature { creature, .. } => match creatures::KEYWORDS.get(*creature) {
-            _ if unit.abilities().contains(&ability::MAGIC_IMMUNITY) => 100,
+            _ if unit.own_abilities().contains(&ability::MAGIC_IMMUNITY) => 100,
             Some(&("dwarf" | "earth elemental" | "goblin knight" | "mega dragon")) => 50,
             Some(&"gold golem") => 75,
             _ => 0,
         },
         UnitKind::Hero { hero, .. } => {
             let row = hero.skills.get(&skill::RESISTANCE).map_or(0, |&mastery| usize::from(mastery) + 1);
-            RESISTANCE_BY_SKILL.get(row).copied().unwrap_or(0)
+            let skill = RESISTANCE_BY_SKILL.get(row).copied().unwrap_or(0);
+            let artifacts = worn_effects(hero).into_iter().fold(0, |stopped, (whom, does)| match (whom, does) {
+                (Whom::Wearer | Whom::Everybody, Does::MagicResistance(n)) => stopped + (100 - stopped) * n / 100,
+                _ => stopped,
+            });
+            skill + artifacts * (100 - skill) / 100
         }
     }
 }
@@ -120,6 +151,20 @@ impl BattleUnit {
         self.abilities().contains(&id)
     }
 
+    /// Put the list of its abilities together again: its own, those from artifacts of
+    /// heroes, those its effects give.
+    pub(super) fn update_abilities(&mut self) {
+        let mut all = self.own_abilities().to_vec();
+        all.extend(&self.body.influence.abilities);
+        if all.contains(&abilities::NO_RANGED_PENALTIES) {
+            all.extend([abilities::LONG_RANGE, abilities::SIEGE_MACHINE]);
+        }
+        all.extend(ABILITIES_BY_EFFECT.iter().filter(|(effect, _)| self.has_effect(*effect)).map(|(_, ability)| ability));
+        all.sort_unstable();
+        all.dedup();
+        self.body.abilities = all;
+    }
+
     /// Alive, and nothing takes its turn away.
     pub fn can_act(&self) -> bool {
         self.alive() && self.held_by().is_none()
@@ -139,7 +184,12 @@ impl BattleUnit {
     /// Resistance to an effect of this school, percent. `None` asks for the resistance to
     /// magic in general, without the wards against a school.
     pub fn resistance(&self, school: Option<u8>) -> i32 {
-        resistance(own_resistance(self), school, self.abilities(), &self.effect_ids())
+        if self.has_ability(abilities::SPELL_VULNERABILITY) {
+            return 0;
+        }
+        let own = resistance(own_resistance(self), school, self.abilities(), &self.effect_ids());
+        // `1f1ee0`: the artifacts of others stop their share of the rest
+        100 - (100 - own) * (100 - self.body.influence.aura.resistance.clamp(0, 100)) / 100
     }
 
     /// How much of a stone gaze gets through, percent: weak creatures suffer the most
@@ -333,12 +383,11 @@ impl BattleState {
     /// on, resistance, and whether it is there already. `caster` is `None` for effects
     /// that come from an ability by themselves.
     ///
-    /// Not here: artifacts (#106), and the conditions of spells that nothing in these
-    /// rules casts yet.
+    /// Not here: the conditions of spells that nothing in these rules casts yet.
     pub fn can_be_affected(&self, caster: Option<UnitId>, id: u8, target: UnitId) -> bool {
         let (Some(record), Some(unit)) = (self.spells().get(id).copied(), self.unit(target)) else { return false };
         let caster = caster.and_then(|c| self.unit(c));
-        if !unit.alive() {
+        if !unit.alive() || unit.body.influence.immunities.contains(&id) {
             return false;
         }
         let effects = unit.effect_ids();
@@ -488,25 +537,50 @@ impl BattleState {
             turns += 1;
         }
         let before = self.speed_now(unit);
-        let effects = &mut self.unit_mut(unit)?.body.effects;
-        let new = UnitEffect { id, turns, strength };
-        match effects.iter_mut().find(|e| e.id == id) {
+        let target = self.unit_mut(unit)?;
+        let effects = &mut target.body.effects;
+        let new = UnitEffect { id, turns, strength, lasting: false };
+        match effects.iter_mut().find(|e| e.id == id && !e.lasting) {
             Some(old) => *old = new,
             None => effects.push(new),
         }
+        target.update_abilities();
         self.log(CombatEvent::EffectAdded { unit, effect: id, strength, turns });
         self.control_changed(unit, obeyed)?;
         self.speed_changed(unit, before)
     }
 
-    /// Take an effect off (`1f1f80`). Nothing happens if it isn't there.
+    /// Take an effect off (`1f1f80`). Nothing happens if it isn't there or comes from an
+    /// artifact.
     pub fn remove_effect(&mut self, unit: UnitId, id: u8) -> Result<(), String> {
+        self.take_effect_off(unit, id, false)
+    }
+
+    /// The effects from artifacts have changed: `old` were there, now it is what the unit's
+    /// influence says.
+    pub(super) fn change_lasting_effects(&mut self, unit: UnitId, old: &[u8]) -> Result<(), String> {
+        let new = self.unit(unit).ok_or("unknown battle unit")?.body.influence.effects.clone();
+        for &id in old.iter().filter(|id| !new.contains(id)) {
+            self.take_effect_off(unit, id, true)?;
+        }
+        for &id in new.iter().filter(|id| !old.contains(id)) {
+            let target = self.unit_mut(unit)?;
+            let hit_points = target.hit_points();
+            target.body.effects.push(UnitEffect { id, turns: 0, strength: 0, lasting: true });
+            target.body.wounds = rescale(target.body.wounds, hit_points, target.hit_points());
+            self.log(CombatEvent::EffectAdded { unit, effect: id, strength: 0, turns: 0 });
+        }
+        Ok(())
+    }
+
+    fn take_effect_off(&mut self, unit: UnitId, id: u8, lasting: bool) -> Result<(), String> {
         let before = self.speed_now(unit);
         let obeyed = self.unit(unit).ok_or("unknown battle unit")?.controller();
         let target = self.unit_mut(unit)?;
         let hit_points = target.hit_points();
-        let Some(index) = target.body.effects.iter().position(|e| e.id == id) else { return Ok(()) };
+        let Some(index) = target.body.effects.iter().position(|e| e.id == id && e.lasting == lasting) else { return Ok(()) };
         target.body.effects.remove(index);
+        target.update_abilities();
         target.body.wounds = rescale(target.body.wounds, hit_points, target.hit_points());
         let left = target.total_hits().ok_or("stack hit points overflow")?;
         target.body.pending_damage = target.body.pending_damage.min(left);
@@ -547,7 +621,7 @@ impl BattleState {
     }
 
     /// The order of turns looks at the speed as it is now, also in the middle of a round.
-    fn speed_changed(&mut self, unit: UnitId, before: i32) -> Result<(), String> {
+    pub(super) fn speed_changed(&mut self, unit: UnitId, before: i32) -> Result<(), String> {
         let speed = self.speed_now(unit);
         let in_round = self.turns().initiative.as_ref().is_some_and(|r| r.entries.iter().any(|e| e.unit == unit));
         if speed != before && in_round {
@@ -574,9 +648,11 @@ impl BattleState {
     pub(super) fn clear_effects(&mut self, unit: UnitId) -> Result<(), String> {
         self.release_held(unit)?;
         let obeyed = self.unit(unit).ok_or("unknown battle unit")?.controller();
-        let body = &mut self.unit_mut(unit)?.body;
-        body.effects.clear();
-        body.pending_poison = 0;
+        let dead = self.unit_mut(unit)?;
+        dead.body.effects.clear();
+        dead.body.influence = Influence::default();
+        dead.body.pending_poison = 0;
+        dead.update_abilities();
         self.control_changed(unit, obeyed)?;
         let holders: Vec<UnitId> = self.units().iter().filter(|u| u.body.holds == Some(unit)).map(|u| u.id).collect();
         for holder in holders {

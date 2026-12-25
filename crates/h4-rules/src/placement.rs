@@ -22,14 +22,20 @@
 //! some objects roll numbers we don't model yet (listed in [`place_random_objects`]), so the
 //! sequence is not bit-exact with the exe.
 
+use std::collections::BTreeMap;
+
 use h4_formats::map::{MapFile, MapHeader};
 use h4_formats::map_army::{Army, Stack};
 use h4_formats::map_body::{ObjectKind, Placed, RandomLink};
 
-use crate::artifacts::{self, ArtifactInfo, ArtifactPool};
+use crate::artifacts::{self, ArtifactPool};
 use crate::creatures::{self, CreatureStats, TOWN_TYPES};
 use crate::heroes::BASE_CLASSES;
 use crate::random::GlobalRandom;
+use h4_state::HeroesUsed;
+
+use crate::standard_heroes::{ChosenHero, Roster};
+use crate::tables::Tables;
 
 /// What a random object turned into.
 #[derive(Debug, Clone, PartialEq)]
@@ -60,11 +66,27 @@ pub enum Placement {
     Artifact { artifact: usize, model: String },
     /// An abandoned wagon with potions (artifact ids).
     Wagon { potions: Vec<usize>, model: String },
-    /// What an army got: one entry per hero in stack order, (base class, male) once random
-    /// classes and genders are chosen (`None` if still unknown: a hero with a portrait
-    /// but no class takes the portrait's, which we don't have yet), and the size of each
-    /// stack the map left at 0, as (stack index, count).
-    Army { heroes: Vec<Option<(usize, bool)>>, counts: Vec<(usize, i32)> },
+}
+
+/// What an army or a garrison got.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ArmyPlacement {
+    /// Who each of its heroes is, in stack order. `None` if the game's table doesn't know the
+    /// portrait.
+    pub heroes: Vec<Option<ChosenHero>>,
+    /// The size of each stack the map left at 0, as (stack index, count).
+    pub counts: Vec<(usize, i32)>,
+}
+
+/// Everything chosen for a map.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Placements {
+    /// One entry per object of the map.
+    pub objects: Vec<Option<Placement>>,
+    /// Armies and garrisons by the number of their object, where there was something to choose.
+    pub armies: BTreeMap<usize, ArmyPlacement>,
+    /// The heroes that are on the map now.
+    pub heroes_used: HeroesUsed,
 }
 
 impl Placement {
@@ -82,7 +104,7 @@ impl Placement {
             | Placement::Campfire { model, .. }
             | Placement::Wagon { model, .. }
             | Placement::Teacher { model, .. } => Some(model),
-            Placement::Monster { .. } | Placement::Army { .. } => None,
+            Placement::Monster { .. } => None,
         }
     }
 }
@@ -196,18 +218,19 @@ enum Link {
 /// placement (towns, for example).
 pub fn place_random_objects(
     map: &MapFile,
-    creatures: &[CreatureStats],
-    artifacts: &[ArtifactInfo],
+    tables: &Tables,
     setup: &Setup,
     rng: &mut GlobalRandom,
-) -> Vec<Option<Placement>> {
-    let Ok(body) = &map.body else { return Vec::new() };
+) -> Placements {
+    let Ok(body) = &map.body else { return Placements::default() };
     let mut state = State {
         map,
-        creatures,
-        artifacts: ArtifactPool::new(artifacts, body.allowed_artifacts.as_deref(), map.header.expansion),
+        creatures: &tables.creatures,
+        roster: Roster::new(&tables.heroes, body.allowed_heroes.as_deref()),
+        artifacts: ArtifactPool::new(&tables.artifacts, body.allowed_artifacts.as_deref(), map.header.expansion),
         setup,
         result: vec![None; body.objects.len()],
+        armies: BTreeMap::new(),
         town_types: Vec::new(),
     };
     // Real towns are named; random objects can be tied to them by name. A real town's type
@@ -232,20 +255,25 @@ pub fn place_random_objects(
         };
         let Some(army) = army else { continue };
         let counts = state.random_stack_sizes(army, rng);
-        // garrisons (towns, mines) roll too, but we keep only the armies' sizes for now
-        if matches!(o.kind, ObjectKind::Army { .. }) && !counts.is_empty() {
-            state.result[i] = Some(Placement::Army { heroes: Vec::new(), counts });
+        if !counts.is_empty() {
+            state.armies.entry(i).or_default().counts = counts;
         }
     }
 
     let mut later = Vec::new();
+    let mut garrisons = Vec::new();
     for (i, o) in body.objects.iter().enumerate() {
         let wait = match &o.kind {
             ObjectKind::Placed(p) => state.preplace(i, p, 0, rng),
-            ObjectKind::Army { army, .. } => army.stacks.iter().any(|s| matches!(s, Stack::Hero(_))),
+            ObjectKind::Army { army, .. } => state.heroes_with_portraits(i, army),
         };
         if wait {
             later.push(i);
+        }
+        if let ObjectKind::Placed(Placed { garrison: Some(garrison), owner, .. }) = &o.kind {
+            if state.heroes_with_portraits(i, garrison) {
+                garrisons.push((i, owner.unwrap_or(6), garrison));
+            }
         }
     }
     let mut pass = 1;
@@ -253,7 +281,7 @@ pub fn place_random_objects(
         later.retain(|&i| match &body.objects[i].kind {
             ObjectKind::Placed(p) => state.preplace(i, p, pass, rng),
             ObjectKind::Army { owner, army, .. } => {
-                state.derandomize_heroes(i, *owner, army, rng);
+                state.random_heroes(i, *owner, army, rng);
                 false
             }
         });
@@ -263,6 +291,12 @@ pub fn place_random_objects(
         if pass > 10 {
             break;
         }
+    }
+
+    // The heroes who guard a town or a mine. Whether the game gets to them among the armies of
+    // pass 1 or after them isn't traced.
+    for (i, owner, garrison) in garrisons {
+        state.random_heroes(i, owner, garrison, rng);
     }
 
     // 3. placement
@@ -280,15 +314,17 @@ pub fn place_random_objects(
             state.fill(i, p, rng);
         }
     }
-    state.result
+    Placements { objects: state.result, armies: state.armies, heroes_used: state.roster.into_used() }
 }
 
 struct State<'a> {
     map: &'a MapFile,
     creatures: &'a [CreatureStats],
     artifacts: ArtifactPool<'a>,
+    roster: Roster<'a>,
     setup: &'a Setup,
     result: Vec<Option<Placement>>,
+    armies: BTreeMap<usize, ArmyPlacement>,
     /// Town name → town type, for objects tied to a town. Random towns are added as they
     /// get their type.
     town_types: Vec<(String, usize)>,
@@ -384,48 +420,56 @@ impl State<'_> {
         }
     }
 
-    /// The heroes of an army get a class and gender if the map leaves them random
-    /// (a `t_hero` method, rva `3311f0`). Only heroes without a portrait (-1) are
-    /// touched: a random class is a random base class of the owner's alignment (any of the
-    /// eleven without an owner), a random gender a coin flip. Then the game picks one of
-    /// its standard heroes of that class and gender for name and portrait, one more roll.
-    fn derandomize_heroes(&mut self, i: usize, owner: u8, army: &Army, rng: &mut GlobalRandom) {
-        let mut out = Vec::new();
-        for s in &army.stacks {
-            let Stack::Hero(h) = s else { continue };
-            let mut class = usize::try_from(h.class).ok();
-            let mut male = match h.gender {
-                0 => Some(false),
-                1 => Some(true),
-                _ => None,
-            };
-            if h.portrait < 0 {
-                if class.is_none() {
-                    // The owner's alignment. If we don't know it (see `Setup`) we take the
-                    // no-owner way, which the game uses only for unowned heroes.
-                    let alignment = self.setup.player_town_types.get(owner as usize).copied().flatten();
-                    class = Some(match alignment {
-                        Some(a) => {
-                            let fitting: Vec<usize> =
-                                (0..BASE_CLASSES.len()).filter(|&c| BASE_CLASSES[c].alignment == a).collect();
-                            fitting[rng.next() as usize % fitting.len()]
-                        }
-                        None => rng.next() as usize % BASE_CLASSES.len(),
-                    });
-                }
-                if male.is_none() {
-                    male = Some(rng.next() % 2 == 1);
-                }
-                // the standard hero for name and portrait
-                rng.next();
-            }
-            out.push(class.zip(male));
+    /// The heroes of an army that have a portrait on the map: name, class and gender are the
+    /// portrait's, whatever class the map says (`330e90` in pass 0, `331560`). True if there
+    /// are others, whose turn comes in the next pass.
+    fn heroes_with_portraits(&mut self, i: usize, army: &Army) -> bool {
+        let heroes = army.stacks.iter().filter_map(|s| if let Stack::Hero(h) = s { Some(h) } else { None });
+        let portraits: Vec<Option<usize>> = heroes.map(|h| usize::try_from(h.portrait).ok()).collect();
+        if portraits.is_empty() {
+            return false;
         }
-        if out.iter().any(Option::is_some) {
-            match &mut self.result[i] {
-                Some(Placement::Army { heroes, .. }) => *heroes = out,
-                slot => *slot = Some(Placement::Army { heroes: out, counts: Vec::new() }),
+        let out = portraits.iter().map(|p| p.and_then(|p| self.roster.with_portrait(p))).collect();
+        self.armies.entry(i).or_default().heroes = out;
+        portraits.contains(&None)
+    }
+
+    /// The heroes without a portrait (a `t_hero` method, rva `3311f0`): a random class is a
+    /// random base class of the owner's alignment (any of the eleven without an owner), a
+    /// random gender a coin flip. Then the game picks one of its standard heroes of that
+    /// class and gender for name and portrait.
+    fn random_heroes(&mut self, i: usize, owner: u8, army: &Army, rng: &mut GlobalRandom) {
+        let mut chosen = Vec::new();
+        for (number, h) in army.stacks.iter().filter_map(|s| if let Stack::Hero(h) = s { Some(h) } else { None }).enumerate() {
+            if h.portrait >= 0 {
+                continue;
             }
+            let class = usize::try_from(h.class).ok().unwrap_or_else(|| {
+                // The owner's alignment. If we don't know it (see `Setup`) we take the
+                // no-owner way, which the game uses only for unowned heroes.
+                let alignment = self.setup.player_town_types.get(owner as usize).copied().flatten();
+                match alignment {
+                    Some(a) => {
+                        let fitting: Vec<usize> =
+                            (0..BASE_CLASSES.len()).filter(|&c| BASE_CLASSES[c].alignment == a).collect();
+                        fitting[rng.next() as usize % fitting.len()]
+                    }
+                    None => rng.next() as usize % BASE_CLASSES.len(),
+                }
+            });
+            let male = match h.gender {
+                0 => false,
+                1 => true,
+                _ => rng.next() % 2 == 1,
+            };
+            let hero = self.roster.random(class, male, rng);
+            // nobody fits only if the map forbids them all: a hero without a name then
+            chosen.push((number, hero.unwrap_or(ChosenHero { class, male, name: String::new(), portrait: None })));
+        }
+        // the first pass has made the list
+        let heroes = &mut self.armies.entry(i).or_default().heroes;
+        for (number, hero) in chosen {
+            heroes[number] = Some(hero);
         }
     }
 

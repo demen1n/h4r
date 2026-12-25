@@ -5,7 +5,7 @@
 //! 1. global events ([`GlobalEvents`]): timed, triggerable, continuous, placed;
 //! 2. twelve obelisk reward lists (rva `7c65f0`, one per obelisk color);
 //! 3. per-player data (rva `d0820`);
-//! 4. allowed artifacts, an unknown bool array, allowed skills, allowed spells
+//! 4. allowed artifacts, allowed heroes, allowed skills, allowed spells
 //!    (rva `d0a40`, `d0c10`, `858150`, `d0f00`), two more artifact sets (rva `551330`);
 //! 5. AI importance of artifacts and spells (rva `147f30`, `45ea60` twice);
 //! 6. the objects (rva `cf010`): u32 count, then position + kind + body for each.
@@ -19,7 +19,7 @@
 //! Only map versions 27 and 29 occur in the installation; branches for older versions are
 //! written where the readers made them obvious, but have not been seen on data.
 
-use crate::map_army::{read_army, read_artifact, read_hero, read_skill_set, read_spell_set, Army, Hero};
+use crate::map_army::{read_army, read_artifact, read_hero, read_skill_set, read_spell_set, Army, Hero, SpellSet};
 use crate::map_script::{
     read_built_in, read_global_events, read_owned_continuous, read_owned_events, read_owned_timed,
     read_owned_triggerable, read_script, read_versioned_boolean, text, zero_version, GlobalEvents,
@@ -35,8 +35,12 @@ pub struct MapBody {
     /// Artifacts the map allows, indexed by artifact id; `None` if the map keeps the
     /// game's defaults.
     pub allowed_artifacts: Option<Vec<bool>>,
+    /// Heroes that may come at random, by portrait; `None` as above.
+    pub allowed_heroes: Option<Vec<bool>>,
     /// Skills heroes may learn on this map, bit i = skill i; `None` as above.
     pub allowed_skills: Option<u64>,
+    /// Spells that may turn up in mage guilds; `None` as above.
+    pub allowed_spells: Option<SpellSet>,
     pub objects: Vec<MapObject>,
 }
 
@@ -79,6 +83,8 @@ pub struct Placed {
     pub garrison: Option<Army>,
     /// What is built in a town.
     pub buildings: Option<TownBuildings>,
+    /// What the map says of a town's mage guild; random towns say nothing.
+    pub guild: Option<GuildSpells>,
     /// The hero of a prison.
     pub hero: Option<Hero>,
     /// What a random object (`random_town`, `random_monster`, `random_shrine`...) is tied
@@ -102,6 +108,15 @@ pub enum TownBuildings {
     Listed { built: u64, allowed: u64 },
 }
 
+/// The spells of a town's mage guild (the sets `49b1d0` works with).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GuildSpells {
+    /// These are there in any case.
+    pub required: SpellSet,
+    /// The rest is drawn from these.
+    pub allowed: SpellSet,
+}
+
 /// The "random object kind" (rva `75c950`): how a random object chooses its alignment.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RandomLink {
@@ -121,10 +136,17 @@ pub(crate) fn read_body(r: &mut Reader, version: u16, players: &[u8]) -> Result<
         read_obelisk(r)?;
     }
     read_player_data(r, version, players)?;
-    let (allowed_artifacts, allowed_skills) = read_allowed(r, version)?;
+    let allowed = read_allowed(r, version)?;
     read_ai_importance(r, version)?;
     let objects = read_objects(r)?;
-    Ok(MapBody { events, allowed_artifacts, allowed_skills, objects })
+    Ok(MapBody {
+        events,
+        allowed_artifacts: allowed.artifacts,
+        allowed_heroes: allowed.heroes,
+        allowed_skills: allowed.skills,
+        allowed_spells: allowed.spells,
+        objects,
+    })
 }
 
 /// One obelisk color (rva `7c65f0`): version 0, a flag, u16, and (if the flag is set) a
@@ -186,26 +208,34 @@ fn read_artifact_set(r: &mut Reader) -> Result<Vec<bool>> {
     Ok((0..bits).map(|i| bytes[i / 8] >> (i % 8) & 1 != 0).collect())
 }
 
-/// Allowed artifacts, an unknown bool array, allowed skills and spells, two artifact sets.
-fn read_allowed(r: &mut Reader, version: u16) -> Result<(Option<Vec<bool>>, Option<u64>)> {
-    let mut allowed_artifacts = None;
-    let mut allowed_skills = None;
+/// What the map allows, see [`MapBody`].
+#[derive(Default)]
+struct Allowed {
+    artifacts: Option<Vec<bool>>,
+    heroes: Option<Vec<bool>>,
+    skills: Option<u64>,
+    spells: Option<SpellSet>,
+}
+
+/// Allowed artifacts, heroes, skills and spells, two artifact sets.
+fn read_allowed(r: &mut Reader, version: u16) -> Result<Allowed> {
+    let mut allowed = Allowed::default();
     if version > 17 {
         // allowed artifacts (rva d0a40)
         if r.u8()? != 0 {
-            allowed_artifacts = Some(read_artifact_set(r)?);
+            allowed.artifacts = Some(read_artifact_set(r)?);
         }
-        // rva d0c10: a t_bool_array (u16 count, one byte each); seen once, 312 entries
+        // allowed heroes (rva d0c10): u16 count, one byte each; one installed map has them
         if r.u8()? != 0 {
             let n = r.u16()? as usize;
-            r.take(n)?;
+            allowed.heroes = Some(r.take(n)?.iter().map(|&b| b != 0).collect());
         }
     }
     // allowed skills (rva 858150), since version 18
     if version >= 18 && r.u8()? != 0 {
         // 36 bits in 5 bytes, the lowest first
         let bytes = read_skill_set(r)?;
-        allowed_skills = Some(bytes.iter().rev().fold(0, |bits, &b| bits << 8 | u64::from(b)));
+        allowed.skills = Some(bytes.iter().rev().fold(0, |bits, &b| bits << 8 | u64::from(b)));
     }
     // allowed spells (rva d0f00): u16 bit count (at most 188), the bits
     if version > 17 && r.u8()? != 0 {
@@ -214,13 +244,13 @@ fn read_allowed(r: &mut Reader, version: u16) -> Result<(Option<Vec<bool>>, Opti
         if bits > 188 {
             return bad(format!("{bits} allowed spells at {at:#x}"));
         }
-        r.take(bits.div_ceil(8))?;
+        allowed.spells = Some(SpellSet(r.take(bits.div_ceil(8))?.to_vec()));
     }
     if version >= 22 {
         read_artifact_set(r)?;
         read_artifact_set(r)?;
     }
-    Ok((allowed_artifacts, allowed_skills))
+    Ok(allowed)
 }
 
 /// Since version 23: AI importance of artifacts, then twice of spells. Each is version 0,
@@ -330,6 +360,7 @@ fn read_placed(r: &mut Reader) -> Result<Placed> {
         name: None,
         garrison: None,
         buildings: None,
+        guild: None,
         hero: None,
         random_link: None,
         monster_range: None,
@@ -519,8 +550,7 @@ fn read_placed_body(r: &mut Reader, p: &mut Placed) -> Result<()> {
                 if v != 4 {
                     return bad(format!("town: version {v} (only 4 is known) at {at:#x}"));
                 }
-                read_spell_set(r)?;
-                read_spell_set(r)?;
+                p.guild = Some(GuildSpells { required: read_spell_set(r)?, allowed: read_spell_set(r)? });
                 read_town_data(r, p)?;
             }
             other => return bad(format!("object type {other:?} (model {:?}) has no reader yet", p.model)),

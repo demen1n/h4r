@@ -7,10 +7,13 @@
 use crate::map::ObjectId;
 use crate::{Color, Pos};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// How many members an army has room for.
 pub const SLOTS: usize = 7;
+
+/// How many places a hero has for things to wear.
+pub const EQUIPMENT: usize = 14;
 
 /// Identifies an army on the map for the whole game (see `GameState::next_army_id`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -66,12 +69,17 @@ pub struct Hero {
     /// Skills the hero has: number in the game's skill enum
     /// (`h4_rules::hero_stats::SKILLS`) → mastery, 0 basic .. 4 grandmaster.
     pub skills: BTreeMap<u8, u8>,
+    /// The spells the hero knows (`h4_rules::spells::KEYWORDS`).
+    pub spells: BTreeSet<u8>,
+    /// Spell points left; how many there can be is a rule (`HeroStats::spell_points`).
+    pub spell_points: i32,
     /// Permanent bonuses in table units (1 attack = one point of the creature table):
     /// what the map gave the hero, later also visited places.
     pub bonuses: HeroBonuses,
-    /// Artifacts found on the way (`h4_rules::artifacts::KEYWORDS`). Carried only: putting
-    /// them on and what they do isn't there yet.
-    #[serde(default)]
+    /// What the hero wears (`h4_rules::artifacts::KEYWORDS`), by place: the first
+    /// [`EQUIPMENT`] names of `h4_rules::artifacts::SLOTS`. Only this works.
+    pub equipped: [Option<usize>; EQUIPMENT],
+    /// Artifacts that are only carried.
     pub backpack: Vec<usize>,
 }
 
@@ -101,7 +109,10 @@ impl Hero {
             wounds: 0,
             dead: false,
             skills: BTreeMap::new(),
+            spells: BTreeSet::new(),
+            spell_points: 0,
             bonuses: HeroBonuses::default(),
+            equipped: [None; EQUIPMENT],
             backpack: Vec::new(),
         }
     }
@@ -113,6 +124,9 @@ impl Hero {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+// A hero takes much more room than a stack, but there are only seven slots in an army: a
+// `Box` would save nothing worth the trouble.
+#[allow(clippy::large_enum_variant)]
 pub enum Slot {
     Creatures(Stack),
     Hero(Hero),
