@@ -15,10 +15,10 @@ use super::fire_field::ShotRules;
 use super::initiative::InitiativeStats;
 use super::melee_command::{area_attack, effects_of, ranged_attack, MeleeContext, RangedContext, RangedReport, StackRules};
 use super::move_command::{
-    approach_and_attack_on, attack_positions_on, move_unit_on, search_for, AttackOrder, MoveReport, MoveRules,
+    approach_and_attack_on, attack_positions_on, move_unit_on, search_for, turns_to_reach, AttackOrder, MoveReport, MoveRules,
 };
 use super::move_points::MoveModifiers;
-use super::path::PathSearch;
+use super::path::{flags, PathSearch};
 use super::retaliation::can_shoot;
 use super::state::{BattleState, MoraleSources, UnitId};
 use super::terrain_costs::{as_entry_costs, terrain_costs, TerrainCostInput};
@@ -86,6 +86,23 @@ pub struct Options {
     /// The finished path search: which corners can be reached and at what cost.
     pub paths: PathSearch,
     mover: PreparedMover,
+}
+
+impl Options {
+    /// The cells the unit can cover in this turn, wherever within its movement it goes
+    /// (`17b9a0`). Without those only its present place covers.
+    pub fn reach(&self, battle: &BattleState) -> Vec<(i32, i32)> {
+        let Some(from) = battle.unit(self.unit).and_then(|u| u.position).map(|p| p.at) else { return Vec::new() };
+        let map = &self.paths.map;
+        let near = |at: (i32, i32)| {
+            let Some(cell) = map.cell(at).filter(|cell| cell.flags & flags::COVERED != 0) else { return false };
+            // a cell belongs to the cheapest place from which the unit covers it
+            map.cell(cell.origin).is_some_and(|c| c.cost > 0)
+                && turns_to_reach(&self.paths, from, cell.origin, self.movement) == 1
+        };
+        let rows = (0..map.row_count() as i32).filter_map(|x| map.row(x).map(|(start, end)| (x, start, end)));
+        rows.flat_map(|(x, start, end)| (start..end).map(move |y| (x, y))).filter(|&at| near(at)).collect()
+    }
 }
 
 /// What the move rules ask about the active unit, read out of the battle beforehand: the
