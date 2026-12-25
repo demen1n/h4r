@@ -11,6 +11,7 @@
 
 pub mod files;
 pub mod ground;
+mod labels;
 pub mod orders;
 pub mod playback;
 pub mod scenery;
