@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 
 use h4_formats::archive::Resources;
-use h4_rules::hero_stats::{hero_stats, ArtifactBonuses, SKILLS};
+use h4_rules::hero_stats::{stats_of_hero, SKILLS};
 use h4_rules::heroes::CLASSES;
 use h4_rules::skills::{class_after, primary_of, PRIMARY};
 use h4_state::army::{ArmyId, Hero, Skill, Slot};
@@ -127,7 +127,7 @@ impl SkillWindow {
         // after a big battle there may be several levels to go through
         let number = (hero.level + 1).saturating_sub(hero.skill_choices);
         write("New_Level_Text", &scene.fonts.text, &level.replace("%hero_name", name).replace("%level", &number.to_string()));
-        if let Ok(stats) = hero_stats(hero, &ArtifactBonuses::default()) {
+        if let Ok(stats) = stats_of_hero(hero) {
             write("Damage_Text", &scene.fonts.text, &format!("{}-{}", stats.damage_low, stats.damage_high));
             write("Hit_Point_Text", &scene.fonts.text, &stats.hit_points.to_string());
         }

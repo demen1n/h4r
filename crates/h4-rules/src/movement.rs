@@ -5,9 +5,8 @@
 //! an army keeps its own movement left, in its own units, and the army can go as far as
 //! its slowest member.
 //!
-//! Not modelled yet: boats and the sea (everything is on land), hero skills and
-//! artifacts (every hero has no Pathfinding and no Seamanship), temporary bonuses
-//! (stables, wells) and monster zones of control.
+//! Not modelled yet: boats and the sea (everything is on land, nobody needs Seamanship),
+//! temporary bonuses (stables, wells) and monster zones of control.
 //!
 //! Objects are entered through their doors (marked edges of the model, `decomp/adv_object.md`):
 //! an army that steps across one stays outside, and the walk ends with
@@ -16,11 +15,13 @@
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashSet};
 
-use h4_state::army::{Army, ArmyId, MapArmy, Slot, SLOTS};
+use h4_state::army::{Army, ArmyId, Hero, MapArmy, Slot, SLOTS};
 use h4_state::map::{terrain, Door, MapObject, ObjectId, Tile};
 use h4_state::{Color, GameState, Pos};
 
+use crate::artifact_effects::{self, worn_effects, Does};
 use crate::creatures::CreatureStats;
+use crate::hero_stats::skill;
 
 /// Number of terrain types (`h4_formats::map::TERRAIN_NAMES`).
 pub const TERRAIN_TYPES: usize = 19;
@@ -95,18 +96,25 @@ pub fn army_move_cost(army: &Army, creatures: &[CreatureStats], terrain: u8) -> 
 /// basic, advanced, expert, master, grand master.
 const PATHFINDING_REDUCTION: [i32; 6] = [0, 25, 50, 100, 100, 100];
 
-/// Pathfinding mastery of a hero as an index into [`PATHFINDING_REDUCTION`]. Heroes have
-/// no skills in the state yet, so it is always "none".
-fn pathfinding(_hero: &h4_state::army::Hero) -> usize {
-    0
+/// How much further an army goes on land for a hero's Pathfinding, percent (VA `0x989144`,
+/// without the skill in front).
+const PATHFINDING_MOVEMENT: [i32; 6] = [100, 100, 100, 100, 125, 150];
+
+/// Pathfinding mastery of a hero as an index into the tables above.
+fn pathfinding(hero: &Hero) -> usize {
+    hero.skills.get(&skill::PATHFINDING).map_or(0, |&mastery| usize::from(mastery.min(4)) + 1)
 }
 
 /// What one member makes the army pay (a virtual method of each member): the terrain cost for
-/// creatures; for a hero, less by their Pathfinding, but not below 100 (rva `331ac0`).
+/// creatures; for a living hero, less by their Pathfinding, but not below 100, and 100 on a
+/// terrain that an artifact makes easy (rva `331ac0`).
 fn slot_army_move_cost(slot: &Slot, terrain: u8) -> i32 {
     let cost = terrain_cost(terrain);
     match slot {
-        Slot::Hero(h) if cost > 100 => (cost - PATHFINDING_REDUCTION[pathfinding(h)]).max(100),
+        Slot::Hero(h) if cost > 100 && !h.dead => {
+            let easy = worn_effects(h).iter().any(|&(_, does)| does == Does::EasyTerrain(terrain));
+            if easy { 100 } else { (cost - PATHFINDING_REDUCTION[pathfinding(h)]).max(100) }
+        }
         _ => cost,
     }
 }
@@ -159,14 +167,21 @@ pub fn raw_movement(slot: &Slot, creatures: &[CreatureStats]) -> i32 {
 /// The army-wide factor `k` that turns a member's own movement into map points
 /// (rva `250df0`): `bonus / raw + multiplier`.
 /// On land the bonus is 0 for creatures and heroes alike, and the multiplier is the
-/// largest of 1.0 and the heroes' Pathfinding multiplier (1.0 without the skill), so
-/// for now `k` is always 1. It is kept as a function so the formula has one place.
-fn modifier(_army: &Army, slot: &Slot, creatures: &[CreatureStats]) -> f64 {
+/// largest of 1.0 and what the living heroes' Pathfinding and artifacts give (`331a60`).
+fn modifier(army: &Army, slot: &Slot, creatures: &[CreatureStats]) -> f64 {
     let bonus = 0.0_f32;
-    let multiplier = 1.0_f32;
+    let multiplier = army.heroes().filter(|h| !h.dead).map(land_factor).fold(1.0, f32::max);
     let raw = raw_movement(slot, creatures) as f32;
     // the game divides in x87 precision; f64 is close to it
     bonus as f64 / raw as f64 + multiplier as f64
+}
+
+fn land_factor(hero: &Hero) -> f32 {
+    let artifacts = artifact_effects::sum(hero, |does| match does {
+        Does::Travel { percent, at_sea: false } => Some(percent),
+        _ => None,
+    });
+    (PATHFINDING_MOVEMENT[pathfinding(hero)] + artifacts) as f32 * 0.01
 }
 
 /// The members that count: stacks with creatures and living heroes.

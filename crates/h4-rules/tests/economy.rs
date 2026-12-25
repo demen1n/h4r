@@ -3,7 +3,9 @@
 use h4_formats::archive::{data_dir, Resources};
 use h4_formats::map_body::TownBuildings;
 use h4_formats::table::Table;
+use h4_rules::artifact_effects::{effects_of, Does};
 use h4_rules::armies::{self, Place, TransferError};
+use h4_rules::artifacts;
 use h4_rules::creatures::CreatureStats;
 use h4_rules::movement::{self, MoveEvent};
 use h4_rules::objects::{self, VisitEvent};
@@ -323,8 +325,8 @@ fn a_mine_changes_hands() {
     g.remove_army(guard);
     assert_eq!(step(&mut g), [MoveEvent::Entered { object: mine }]);
     let captured = VisitEvent::Captured { object: mine, from: Some(1) };
-    assert_eq!(objects::visit(&mut g, id, mine, &mut rng), [captured]);
-    assert_eq!(objects::visit(&mut g, id, mine, &mut rng), [VisitEvent::Nothing]);
+    assert_eq!(objects::visit(&mut g, id, mine, &tables, &mut rng), [captured]);
+    assert_eq!(objects::visit(&mut g, id, mine, &tables, &mut rng), [VisitEvent::Nothing]);
     objects::new_day(&mut g, &tables, &mut rng);
     assert_eq!((g.players[0].resources[1], g.players[1].resources[1]), (2, 0));
 }
@@ -335,17 +337,17 @@ fn finds_disappear_and_pay() {
     let mut g = game();
     let id = come(&mut g, with_hero());
     let fire = put(&mut g, None, Content::Campfire { gold: 400, material: 1, amount: 8 });
-    let events = objects::visit(&mut g, id, fire, &mut rng);
+    let events = objects::visit(&mut g, id, fire, &tables(), &mut rng);
     assert_eq!(events, [VisitEvent::Received { material: 0, amount: 400 }, VisitEvent::Received { material: 1, amount: 8 }]);
     assert!(g.object(fire).is_none() && !g.map.tile(at(5, 5)).unwrap().blocked);
 
     let ring = put(&mut g, None, Content::Artifact { artifact: 7 });
-    objects::visit(&mut g, id, ring, &mut rng);
+    objects::visit(&mut g, id, ring, &tables(), &mut rng);
     assert_eq!(g.army(id).unwrap().army.heroes().next().unwrap().backpack, [7]);
 
     let chest = put(&mut g, None, Content::Chest { gold: 1500 });
     let choice = VisitEvent::ChestChoice { object: chest, gold: 1500, experience: 1000 };
-    assert_eq!(objects::visit(&mut g, id, chest, &mut rng), [choice]);
+    assert_eq!(objects::visit(&mut g, id, chest, &tables(), &mut rng), [choice]);
     let learned = objects::open_chest(&mut g, id, chest, true);
     assert!(matches!(&learned[..], [VisitEvent::Learned { heroes }] if heroes[0].experience == 1000));
     assert_eq!(gold(&g, 0), 1400);
@@ -353,10 +355,10 @@ fn finds_disappear_and_pay() {
     // creatures alone have no use for experience and can't carry artifacts
     g.army_mut(id).unwrap().army = soldiers(5);
     let chest = put(&mut g, None, Content::Chest { gold: 1500 });
-    objects::visit(&mut g, id, chest, &mut rng);
+    objects::visit(&mut g, id, chest, &tables(), &mut rng);
     assert_eq!(gold(&g, 0), 2900);
     let ring = put(&mut g, None, Content::Artifact { artifact: 7 });
-    assert_eq!(objects::visit(&mut g, id, ring, &mut rng), [VisitEvent::NeedsHero]);
+    assert_eq!(objects::visit(&mut g, id, ring, &tables(), &mut rng), [VisitEvent::NeedsHero]);
     assert!(g.object(ring).is_some());
 }
 
@@ -367,14 +369,14 @@ fn a_wagon_and_gems_are_for_heroes() {
     let id = come(&mut g, soldiers(5));
     let wagon = put(&mut g, None, Content::Wagon { potions: vec![132, 133] });
     let ruby = put(&mut g, None, Content::Gem(Gem::Ruby));
-    assert_eq!(objects::visit(&mut g, id, wagon, &mut rng), [VisitEvent::NeedsHero]);
-    assert_eq!(objects::visit(&mut g, id, ruby, &mut rng), [VisitEvent::NeedsHero]);
+    assert_eq!(objects::visit(&mut g, id, wagon, &tables(), &mut rng), [VisitEvent::NeedsHero]);
+    assert_eq!(objects::visit(&mut g, id, ruby, &tables(), &mut rng), [VisitEvent::NeedsHero]);
 
     // the only living hero doesn't have to be chosen
     g.army_mut(id).unwrap().army = with_hero();
     g.army_mut(id).unwrap().army.slots[5] = Some(Slot::Hero(Hero { dead: true, ..Hero::new(1, true) }));
-    assert_eq!(objects::visit(&mut g, id, wagon, &mut rng).len(), 2);
-    assert_eq!(objects::visit(&mut g, id, ruby, &mut rng), [VisitEvent::Improved { gem: Gem::Ruby, hero_slot: 6 }]);
+    assert_eq!(objects::visit(&mut g, id, wagon, &tables(), &mut rng).len(), 2);
+    assert_eq!(objects::visit(&mut g, id, ruby, &tables(), &mut rng), [VisitEvent::Improved { gem: Gem::Ruby, hero_slot: 6 }]);
     let hero = |g: &GameState, slot: usize| match &g.army(id).unwrap().army.slots[slot] {
         Some(Slot::Hero(h)) => h.clone(),
         other => panic!("no hero: {other:?}"),
@@ -387,7 +389,7 @@ fn a_wagon_and_gems_are_for_heroes() {
     other.dead = false;
     let emerald = put(&mut g, None, Content::Gem(Gem::Emerald));
     let choice = VisitEvent::GemChoice { object: emerald, gem: Gem::Emerald };
-    assert_eq!(objects::visit(&mut g, id, emerald, &mut rng), [choice]);
+    assert_eq!(objects::visit(&mut g, id, emerald, &tables(), &mut rng), [choice]);
     assert!(objects::use_gem(&mut g, id, emerald, 0).is_empty(), "creatures can't");
     objects::use_gem(&mut g, id, emerald, 5);
     assert_eq!((hero(&g, 5).bonuses.speed, hero(&g, 6).bonuses.speed), (2, 0));
@@ -455,7 +457,7 @@ fn a_mill_pays_at_once_and_every_week() {
     let mut g = game();
     let mill = put(&mut g, None, Content::Weekly { source: Some(0), material: 0, amount: 1000, days_left: 0 });
     let id = come(&mut g, with_hero());
-    let events = objects::visit(&mut g, id, mill, &mut rng);
+    let events = objects::visit(&mut g, id, mill, &tables, &mut rng);
     assert_eq!(events[1], VisitEvent::Received { material: 0, amount: 1000 });
     for day in 1..=7 {
         assert_eq!(gold(&g, 0), 2000, "{day}");
@@ -495,4 +497,49 @@ fn the_computer_has_its_own_income() {
     // One crystal a day, 7 a week, times the difficulty's factor and rounded. An easy game
     // takes nothing here: the exe cuts the quarter of a crystal off towards zero (`d8e65`).
     assert_eq!([0, 1, 2, 3, 4].map(week), [7, 7, 9, 11, 14]);
+}
+
+#[test]
+fn artifacts_bring_gold_and_cheaper_creatures() {
+    let number = |keyword: &str| artifacts::KEYWORDS.iter().position(|k| *k == keyword).unwrap();
+    let discount = (0..artifacts::KEYWORDS.len())
+        .find(|&a| effects_of(a).iter().any(|e| matches!(e.1, Does::Discount(_))))
+        .unwrap();
+    let mut rich = Hero::new(0, true);
+    rich.equipped[4] = Some(number("bag_of_gold"));
+    rich.equipped[5] = Some(discount);
+    rich.backpack = vec![number("cart_of_ore")]; // only carried
+    let mut army = Army::default();
+    army.slots[0] = Some(Slot::Hero(rich));
+    let mut g = GameState::new(AdventureMap::new(8, 1), Vec::new());
+    let at = Pos { level: 0, row: 4, col: 4 };
+    let id = g.add_army(Some(0), at, army);
+    assert_eq!(objects::income(&g, 0), [500, 0, 0, 0, 0, 0, 0]);
+    let inside = Pos { col: 5, ..at };
+    let content = Content::Dwelling { creature: 0, stock: 100 };
+    let dwelling = g.add_object(MapObject {
+        id: ObjectId(0),
+        model: String::new(),
+        type_name: String::new(),
+        at: inside,
+        owner: Some(0),
+        map_index: None,
+        blocks: vec![inside],
+        doors: vec![Door { outside: at, inside }],
+        content,
+    });
+    let mut tables = tables();
+    tables.creature_costs[0] = [99, 1, 0, 0, 0, 0, 0];
+    let &(_, Does::Discount(percent)) = effects_of(discount).iter().find(|e| matches!(e.1, Does::Discount(_))).unwrap() else {
+        panic!("found above")
+    };
+    let gold = ((100 - percent) * 99 + 50) / 100;
+    assert_eq!(towns::hire_price(&g, dwelling, 0, &tables), [gold, 1, 0, 0, 0, 0, 0]);
+    // away from the door nobody haggles, and the dead earn nothing
+    g.army_mut(id).unwrap().at = Pos { row: 1, ..at };
+    assert_eq!(towns::hire_price(&g, dwelling, 0, &tables)[0], 99);
+    if let Some(Slot::Hero(hero)) = &mut g.army_mut(id).unwrap().army.slots[0] {
+        hero.dead = true;
+    }
+    assert_eq!(objects::income(&g, 0), [0; 7]);
 }

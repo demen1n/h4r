@@ -22,6 +22,7 @@ use crate::battle::{settle, Aftermath, BattleState};
 use crate::combat_ai::decide_with;
 use crate::creatures::CreatureStats;
 use crate::random::GlobalRandom;
+use crate::tables::Tables;
 
 /// A guard against two sides that can't reach each other: far more rounds than a real
 /// battle takes.
@@ -97,8 +98,8 @@ impl MapBattle {
     }
 
     /// Write the result of the finished battle into the game ([`settle`]).
-    pub fn finish(&self, state: &mut GameState, creatures: &[CreatureStats]) -> Result<Aftermath, String> {
+    pub fn finish(&self, state: &mut GameState, tables: &Tables) -> Result<Aftermath, String> {
         let result = self.battle.result().ok_or("the battle isn't over")?;
-        settle(state, self.attacker, self.defender, &result, creatures)
+        settle(state, self.attacker, self.defender, &result, tables)
     }
 }

@@ -12,6 +12,7 @@ use h4_state::town::{BuildingSet, Town, DWELLINGS};
 use h4_state::{Color, GameState, Resources};
 
 use crate::armies::add_member;
+use crate::artifact_effects::{self, Does};
 use crate::movement::raw_movement;
 use crate::random::GlobalRandom;
 use crate::tables::Tables;
@@ -539,6 +540,26 @@ pub fn available(town: &Town, index: usize) -> i32 {
     }
 }
 
+/// What a creature costs in a town or dwelling. An artifact of a hero in the garrison or at
+/// the door makes it cheaper: only the gold, and only the best one counts (`2417f0`, `865f0`).
+pub fn hire_price(state: &GameState, id: ObjectId, creature: usize, tables: &Tables) -> Resources {
+    let mut price = tables.creature_cost(creature);
+    let Some(object) = state.object(id) else { return price };
+    let here = |army: &&MapArmy| match army.garrison_of {
+        Some(of) => of == id,
+        None => army.owner == object.owner && object.doors.iter().any(|d| d.outside == army.at),
+    };
+    let discounts = state.armies.iter().filter(here).flat_map(|a| a.army.heroes()).map(|hero| {
+        artifact_effects::sum(hero, |does| match does {
+            Does::Discount(percent) => Some(percent),
+            _ => None,
+        })
+    });
+    let percent = discounts.max().unwrap_or(0).clamp(0, 100);
+    price[0] = ((100 - percent) * price[0] + 50) / 100;
+    price
+}
+
 /// Hire `count` creatures from a dwelling into the garrison (`494630`).
 pub fn hire(state: &mut GameState, id: ObjectId, index: usize, count: i32, tables: &Tables) -> Result<(), TownError> {
     let (town, color) = own_town(state, id)?;
@@ -551,7 +572,7 @@ pub fn hire(state: &mut GameState, id: ObjectId, index: usize, count: i32, table
     if !add_hired(&mut army, &mut movement, creature, count, tables) {
         return Err(TownError::NoRoom);
     }
-    let cost = tables.creature_cost(creature).map(|c| c * count);
+    let cost = hire_price(state, id, creature, tables).map(|c| c * count);
     pay(state, color, &cost)?;
     set_garrison(state, id, army);
     if let Some(garrison) = state.garrison(id).map(|a| a.id).and_then(|id| state.army_mut(id)) {

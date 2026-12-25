@@ -36,9 +36,9 @@ The screenshots show original game data rendered by h4r. The data is read from a
 | Adventure map rendering | 🟡 Terrain, roads, elevation, objects, and armies; not yet compared pixel-for-pixel with the original |
 | Movement and turns | 🟡 Movement costs, paths, new days, neutral growth, and overnight healing of heroes; no ships or skills |
 | Combat | 🟡 Battles of the adventure map are played by hand against a simple AI; there is also a separate sandbox. No spells or sieges |
-| Heroes | 🟡 Fight in battles, gain experience and levels, learn skills and change class; no artifacts or spells |
+| Heroes | 🟡 Fight in battles, gain experience and levels, learn skills and change class, wear artifacts; no spells |
 | Towns | 🟡 Building, population, hiring, garrisons, capture, income; no taverns, spells, caravans, or sieges |
-| Adventure objects | 🟡 Mines, mills, dwellings, resources, chests, gems, wagons, artifacts (carried, without effect); the rest cannot be visited |
+| Adventure objects | 🟡 Mines, mills, dwellings, resources, chests, gems, wagons, artifacts; the rest cannot be visited |
 | Saves | 🟡 One quick save in our own format |
 | Victory and defeat | 🟡 The standard conditions; not those of map scripts |
 | Original AI, sound, campaigns | 🔴 Not yet |

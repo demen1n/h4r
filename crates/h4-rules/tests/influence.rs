@@ -71,7 +71,7 @@ fn the_best_hero_of_the_side_helps_every_creature() {
     let tactician = hero(&[(skill::TACTICS, 0), (skill::LEADERSHIP, 2)]);
     let warlord = hero(&[(skill::TACTICS, 4), (skill::OFFENSE, 1), (skill::DEFENSE, 0)]);
     let (state, ids) = battle(vec![tactician, warlord, stack()], BattlefieldGrid::standard(CellSurface::default()));
-    let expected = Aura { attack: 20, defense: 10, speed: 5, movement: 900, luck: 3, morale: 3 };
+    let expected = Aura { attack: 20, defense: 10, speed: 5, movement: 900, luck: 3, morale: 3, resistance: 0 };
     assert_eq!(state.aura(ids[2]), expected);
     assert_eq!((state.speed(ids[2]), state.luck(ids[2])), (11, 3));
     // Not the heroes themselves, and not the enemy.

@@ -356,7 +356,7 @@ impl Play {
 
     /// Enter an object that nobody guards (any more).
     fn visit(&mut self, visitor: ArmyId, object: ObjectId) {
-        let events = objects::visit(&mut self.state, visitor, object, &mut self.rng);
+        let events = objects::visit(&mut self.state, visitor, object, &self.tables, &mut self.rng);
         self.tell_visit(visitor, events);
         self.check_standing();
     }
@@ -535,7 +535,7 @@ impl Play {
             None => (None, 0),
         };
         let creature = creature.ok_or("nobody lives there")?;
-        let cost = self.tables.creature_cost(creature);
+        let cost = towns::hire_price(&self.state, object, creature, &self.tables);
         let funds = self.state.player(self.color()).map_or([0; 7], |p| p.resources);
         let count = count.unwrap_or(towns::affordable(&funds, &cost, available));
         let hired = match (content, army) {
@@ -677,7 +677,7 @@ impl Play {
         };
         let aftermath = match done {
             Ok(false) => return,
-            Ok(true) => fight.battle.finish(&mut self.state, &self.tables.creatures),
+            Ok(true) => fight.battle.finish(&mut self.state, &self.tables),
             Err(e) => Err(e),
         };
         let rounds = fight.battle.battle.turns().round;
@@ -847,6 +847,9 @@ fn rewards(after: &Aftermath) -> String {
     }
     if let Some(raised) = &after.raised {
         text += &format!(", raised {}", stack(raised));
+    }
+    for artifact in &after.loot {
+        text += &format!(", took {}", artifacts::KEYWORDS.get(*artifact).unwrap_or(&"?"));
     }
     text
 }

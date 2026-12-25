@@ -30,6 +30,7 @@
 
 pub mod abilities;
 pub mod armies;
+pub mod artifact_effects;
 pub mod artifacts;
 pub mod battle;
 pub mod battlefield;
@@ -37,6 +38,7 @@ pub mod combat_ai;
 pub mod creatures;
 pub mod damage;
 pub mod effects;
+pub mod equipment;
 pub mod hero_stats;
 pub mod heroes;
 pub mod map_battle;

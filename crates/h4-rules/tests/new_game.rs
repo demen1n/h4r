@@ -146,7 +146,8 @@ fn states_of_all_maps() {
         turns::begin_game(&mut state, stats);
         for a in state.armies.iter().filter(|a| a.owner.is_some() && a.garrison_of.is_none()) {
             let full = movement::max_movement(&a.army, stats);
-            if !(1200..=3000).contains(&full) || movement::movement_left(a, stats) != full {
+            // twice as much with the best Pathfinding and boots
+            if !(1200..=6000).contains(&full) || movement::movement_left(a, stats) != full {
                 failures.push(format!("{name}: army {:?} has {full} movement", a.id));
             }
             let nearest = state
