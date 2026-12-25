@@ -77,6 +77,9 @@ fn raised_levels() {
         let level = level_for_experience(input[6].parse().unwrap()).max(hero.level);
         hero.skill_choices = level - hero.level;
         hero.level = level;
+        // The bench ran the exe without the spells that skills bring; a hero who knows all
+        // spells gets none and rolls nothing for them.
+        hero.spells = (0..=u8::MAX).collect();
         choose_alone(&mut hero, allowed, &table, &mut rng);
         assert_eq!(hero.skill_choices, 0);
         assert_eq!(hero.level.to_string(), expected[0], "{input:?}");

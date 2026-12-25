@@ -243,18 +243,33 @@ fn hero_abilities(combat: usize, archery: usize, from_artifacts: &[u8]) -> Vec<u
 
 /// Change a hero so that it keeps the same share of its health, in whole percent. A hero with
 /// impossible numbers (they are refused when a battle starts) keeps its wounds.
+///
+/// A hero with less than one percent of its health would be left with nothing: the exe
+/// computes just that (`32bc30`), and what it makes of a living hero with no health isn't
+/// known. Ours keeps one hit point.
 pub fn keep_health_share(hero: &mut Hero, change: impl FnOnce(&mut Hero)) {
     let health = |hero: &Hero| stats_of_hero(hero).map(|s| s.hit_points);
     let old = health(hero);
     change(hero);
     if let (Ok(old @ 1..), Ok(new)) = (old, health(hero)) {
-        hero.wounds = new - new * ((old - hero.wounds) * 100 / old) / 100;
+        let left = new * ((old - hero.wounds) * 100 / old) / 100;
+        let least = i32::from(hero.wounds < old).min(new);
+        hero.wounds = new - left.max(least);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_hero_at_deaths_door_survives_a_new_level() {
+        let mut hero = Hero::new(10, true);
+        hero.level = 14;
+        hero.wounds = 229; // of 230: less than one percent is left
+        keep_health_share(&mut hero, |hero| hero.level += 1);
+        assert_eq!(hero.wounds, 239);
+    }
 
     #[test]
     fn a_fresh_barbarian() {
