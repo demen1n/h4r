@@ -15,7 +15,7 @@ use super::fire_field::ShotRules;
 use super::initiative::InitiativeStats;
 use super::melee_command::{area_attack, effects_of, ranged_attack, MeleeContext, RangedContext, RangedReport, StackRules};
 use super::move_command::{
-    approach_and_attack, attack_positions_on, move_unit, search_for, AttackOrder, MoveReport, MoveRules,
+    approach_and_attack_on, attack_positions_on, move_unit_on, search_for, AttackOrder, MoveReport, MoveRules,
 };
 use super::move_points::MoveModifiers;
 use super::path::PathSearch;
@@ -277,7 +277,8 @@ fn aim_at_unit(battle: &BattleState, shooter: UnitId, target: UnitId) -> Option<
 }
 
 /// Carry out an order of the active unit and end its turn. `options` must come from this
-/// same battle. An error leaves the battle as it was.
+/// same battle, unchanged since: the unit walks along the paths found there. An error
+/// leaves the battle as it was.
 pub fn perform(battle: &mut BattleState, options: &Options, action: Action) -> Result<ActionReport, String> {
     let before = battle.clone();
     let result = perform_unchecked(battle, options, action);
@@ -298,8 +299,7 @@ fn perform_unchecked(battle: &mut BattleState, options: &Options, action: Action
         Action::Wait => return battle.wait().map(|_| ActionReport::Waited),
         Action::Defend => return battle.defend().map(|_| ActionReport::Defended),
         Action::MoveTo { at } => {
-            let zone = zones(battle, unit)?;
-            ActionReport::Moved(move_unit(battle, unit, at, &rules, zone)?)
+            ActionReport::Moved(move_unit_on(battle, &options.paths, unit, at, &rules)?)
         }
         Action::Strike { target, stand_at } => {
             let context = MeleeContext {
@@ -307,8 +307,8 @@ fn perform_unchecked(battle: &mut BattleState, options: &Options, action: Action
                 target: StackRules::of_unit(battle, target),
                 ..Default::default()
             };
-            let zone = zones(battle, unit)?;
-            ActionReport::Struck(approach_and_attack(battle, unit, target, stand_at, &rules, zone, &context)?)
+            let paths = &options.paths;
+            ActionReport::Struck(approach_and_attack_on(battle, paths, unit, target, stand_at, &rules, &context)?)
         }
         Action::ShootArea { at } => {
             if !options.shoots_areas {

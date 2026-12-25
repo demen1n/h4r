@@ -143,6 +143,11 @@ impl CombatRandom {
         CombatRandom { seed, id_modulus, counters: HashMap::new(), checkpoints: Vec::new() }
     }
 
+    /// A generator for the same battlefield that has rolled nothing yet.
+    pub(crate) fn reseeded(&self, seed: u32) -> CombatRandom {
+        CombatRandom::new(seed, self.id_modulus)
+    }
+
     pub fn snapshot(&self) -> CombatRandomState {
         let mut counters: Vec<_> = self.counters.iter().map(|(&(second, purpose, first), &count)| {
             CombatRollCounter { first, second, purpose, count }

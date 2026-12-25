@@ -289,7 +289,8 @@ if losses.died { /* the stack is gone; its body stays on the field */ }
 - стрелки по площади (`options.shoots_areas`) целятся в клетку: `Action::ShootArea { at }`, можно ли —
   `battle.aim_area`, кого заденет — `battle.caught_in` (`decomp/area_shot.md`);
 - `perform(&mut battle, &options, action)` выполняет `Action` и завершает ход. При ошибке бой
-  не меняется.
+  не меняется. Участник идёт по путям, уже найденным в `options`, поэтому они годятся только для
+  этого же боя, в котором с тех пор ничего не изменилось.
 
 Правила об ИИ не знают. ИИ — функция «бой → `Decision`»: выбранное действие и всё, из чего
 выбирали, с оценками.
