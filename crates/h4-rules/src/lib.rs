@@ -50,6 +50,7 @@ pub mod placement;
 pub mod portraits;
 pub mod random;
 pub mod save;
+pub mod skills;
 pub mod spells;
 pub mod standing;
 pub mod tables;

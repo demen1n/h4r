@@ -50,6 +50,11 @@ impl GlobalRandom {
         self.state = step(self.state);
         output(self.state)
     }
+
+    /// One of `count` things, by the next number.
+    pub(crate) fn below(&mut self, count: usize) -> usize {
+        self.next() as usize % count
+    }
 }
 
 /// Anything a battle roll can come from.

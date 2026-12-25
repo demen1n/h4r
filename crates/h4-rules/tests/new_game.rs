@@ -56,7 +56,7 @@ fn states_of_all_maps() {
     }
     let res = Resources::open(&dir).expect("open resources");
     let table = |name: &str| Table::read(&res.read(&format!("table.{name}.h4d")).unwrap(), name).unwrap();
-    let tables = Tables::read(&table("creatures"), &table("buildings")).unwrap();
+    let tables = Tables::load(|name| Ok(table(name))).unwrap();
     let stats = &tables.creatures;
     let arts = artifacts::from_table(&table("Artifacts")).unwrap();
 

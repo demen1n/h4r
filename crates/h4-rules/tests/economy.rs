@@ -170,7 +170,7 @@ fn building_a_town() {
     }
     let res = Resources::open(&dir).unwrap();
     let table = |name: &str| Table::read(&res.read(&format!("table.{name}.h4d")).unwrap(), name).unwrap();
-    let tables = Tables::read(&table("creatures"), &table("buildings")).unwrap();
+    let tables = Tables::load(|name| Ok(table(name))).unwrap();
     assert_eq!(tables.buildings.info(HAVEN, building::TOWN_HALL).unwrap().cost, [2500, 10, 10, 0, 0, 0, 0]);
     assert!(tables.creature_costs.iter().all(|c| c[0] > 0), "every creature costs gold");
 

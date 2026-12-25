@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 
 /// Version of the state layout. Saved games will store it, so an old save can be told
 /// apart from a new one; raise it whenever a field changes meaning or is added.
-pub const VERSION: u32 = 3;
+pub const VERSION: u32 = 4;
 
 /// Player color as in the game and its maps: 0..=5. Objects with no owner have `None`
 /// in our state (the maps store 6 for "nobody").
@@ -88,6 +88,8 @@ pub struct GameState {
     /// The same for objects.
     pub next_object_id: u32,
     pub standing: Standing,
+    /// Skills heroes may learn in this game, bit i = skill i of the game's enum.
+    pub allowed_skills: u64,
 }
 
 impl GameState {
@@ -105,6 +107,7 @@ impl GameState {
             next_army_id: 1,
             next_object_id: 1,
             standing: Standing::Open,
+            allowed_skills: u64::MAX,
         }
     }
 

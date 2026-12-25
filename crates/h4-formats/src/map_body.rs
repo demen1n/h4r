@@ -35,6 +35,8 @@ pub struct MapBody {
     /// Artifacts the map allows, indexed by artifact id; `None` if the map keeps the
     /// game's defaults.
     pub allowed_artifacts: Option<Vec<bool>>,
+    /// Skills heroes may learn on this map, bit i = skill i; `None` as above.
+    pub allowed_skills: Option<u64>,
     pub objects: Vec<MapObject>,
 }
 
@@ -119,10 +121,10 @@ pub(crate) fn read_body(r: &mut Reader, version: u16, players: &[u8]) -> Result<
         read_obelisk(r)?;
     }
     read_player_data(r, version, players)?;
-    let allowed_artifacts = read_allowed(r, version)?;
+    let (allowed_artifacts, allowed_skills) = read_allowed(r, version)?;
     read_ai_importance(r, version)?;
     let objects = read_objects(r)?;
-    Ok(MapBody { events, allowed_artifacts, objects })
+    Ok(MapBody { events, allowed_artifacts, allowed_skills, objects })
 }
 
 /// One obelisk color (rva `7c65f0`): version 0, a flag, u16, and (if the flag is set) a
@@ -185,8 +187,9 @@ fn read_artifact_set(r: &mut Reader) -> Result<Vec<bool>> {
 }
 
 /// Allowed artifacts, an unknown bool array, allowed skills and spells, two artifact sets.
-fn read_allowed(r: &mut Reader, version: u16) -> Result<Option<Vec<bool>>> {
+fn read_allowed(r: &mut Reader, version: u16) -> Result<(Option<Vec<bool>>, Option<u64>)> {
     let mut allowed_artifacts = None;
+    let mut allowed_skills = None;
     if version > 17 {
         // allowed artifacts (rva d0a40)
         if r.u8()? != 0 {
@@ -200,7 +203,9 @@ fn read_allowed(r: &mut Reader, version: u16) -> Result<Option<Vec<bool>>> {
     }
     // allowed skills (rva 858150), since version 18
     if version >= 18 && r.u8()? != 0 {
-        read_skill_set(r)?;
+        // 36 bits in 5 bytes, the lowest first
+        let bytes = read_skill_set(r)?;
+        allowed_skills = Some(bytes.iter().rev().fold(0, |bits, &b| bits << 8 | u64::from(b)));
     }
     // allowed spells (rva d0f00): u16 bit count (at most 188), the bits
     if version > 17 && r.u8()? != 0 {
@@ -215,7 +220,7 @@ fn read_allowed(r: &mut Reader, version: u16) -> Result<Option<Vec<bool>>> {
         read_artifact_set(r)?;
         read_artifact_set(r)?;
     }
-    Ok(allowed_artifacts)
+    Ok((allowed_artifacts, allowed_skills))
 }
 
 /// Since version 23: AI importance of artifacts, then twice of spells. Each is version 0,

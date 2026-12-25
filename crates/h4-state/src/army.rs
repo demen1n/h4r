@@ -24,19 +24,40 @@ pub struct Stack {
     pub count: i32,
 }
 
+/// A skill at a certain mastery: something to learn, or to have.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Skill {
+    /// Number in the game's skill enum (`h4_rules::hero_stats::SKILLS`).
+    pub skill: u8,
+    /// 0 basic .. 4 grandmaster.
+    pub mastery: u8,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Hero {
     /// Portrait id, which also gives the default name and biography; -1 if none was set.
     pub portrait: i16,
     /// The map's own name for the hero; empty means the default for the portrait.
     pub name: String,
-    /// Base class, index into `h4_rules::heroes::BASE_CLASSES`.
+    /// Base class, index into `h4_rules::heroes::BASE_CLASSES`. The hero keeps its alignment
+    /// and looks for good.
     pub class: usize,
+    /// What the hero has become by its skills, index into `h4_rules::heroes::CLASSES`.
+    #[serde(default)]
+    pub advanced_class: Option<usize>,
     pub male: bool,
     pub level: u32,
     pub experience: u32,
     /// Levels gained whose skill has not been chosen yet.
     pub skill_choices: u32,
+    /// What there is to choose from now; empty until somebody looks at it
+    /// (`h4_rules::skills::next_choice`).
+    #[serde(default)]
+    pub offered: Vec<Skill>,
+    /// The level at which the primary skill "combat" was last offered: it comes back after
+    /// some levels (the game's `+0x69c`).
+    #[serde(default)]
+    pub combat_offered_at: u32,
     /// Damage taken and not healed yet; a living hero is well again the next day.
     pub wounds: i32,
     /// Killed in a battle its army won. A dead hero stays in the army but does nothing
@@ -70,16 +91,24 @@ impl Hero {
             portrait: -1,
             name: String::new(),
             class,
+            advanced_class: None,
             male,
             level: 1,
             experience: 0,
             skill_choices: 0,
+            offered: Vec::new(),
+            combat_offered_at: 0,
             wounds: 0,
             dead: false,
             skills: BTreeMap::new(),
             bonuses: HeroBonuses::default(),
             backpack: Vec::new(),
         }
+    }
+
+    /// The class the hero has now: the advanced one, if any.
+    pub fn current_class(&self) -> usize {
+        self.advanced_class.unwrap_or(self.class)
     }
 }
 

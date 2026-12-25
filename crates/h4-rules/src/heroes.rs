@@ -29,6 +29,73 @@ pub const BASE_CLASSES: [HeroClass; 11] = [
     HeroClass { keyword: "barbarian", alignment: 5, spellcaster: false },
 ];
 
+/// Any class, as the rules of learning see it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ClassSkills {
+    /// Its name in the game's tables and texts.
+    pub keyword: &'static str,
+    /// A base class starts with these skills. An advanced one is made of them: they are the
+    /// two primary skills a hero has to be good at, or five for the archmage.
+    pub skills: &'static [u8],
+}
+
+const fn class(keyword: &'static str, skills: &'static [u8]) -> ClassSkills {
+    ClassSkills { keyword, skills }
+}
+
+/// All classes by id: first the [`BASE_CLASSES`], then the advanced ones (records at VA
+/// `0x989440`, there in another order).
+pub const CLASSES: [ClassSkills; 48] = [
+    class("knight", &[0, 10]),
+    class("priest", &[4, 21]),
+    class("lord", &[3, 18]),
+    class("mage", &[5, 24]),
+    class("death_knight", &[0, 9]),
+    class("necromancer", &[6, 27]),
+    class("thief", &[2, 17]),
+    class("sorcerer", &[7, 30]),
+    class("archer", &[1, 13]),
+    class("druid", &[8, 33]),
+    class("barbarian", &[1, 12, 14]),
+    class("crusader", &[0, 4]),
+    class("paladin", &[1, 4]),
+    class("prophet", &[2, 4]),
+    class("cardinal", &[3, 4]),
+    class("monk", &[4, 5]),
+    class("illusionist", &[0, 5]),
+    class("battle_mage", &[1, 5]),
+    class("seer", &[2, 5]),
+    class("wizard_king", &[3, 5]),
+    class("wizard", &[5, 7]),
+    class("enchanter", &[5, 8]),
+    class("reaver", &[0, 6]),
+    class("assassin", &[1, 6]),
+    class("ninja", &[2, 6]),
+    class("dark_lord", &[3, 6]),
+    class("dark_priest", &[4, 6]),
+    class("shadow_mage", &[5, 6]),
+    class("demonologist", &[6, 8]),
+    class("pyromancer", &[0, 7]),
+    class("fireguard", &[1, 7]),
+    class("fire_diviner", &[2, 7]),
+    class("witch_king", &[3, 7]),
+    class("heretic", &[4, 7]),
+    class("lich", &[6, 7]),
+    class("warlock", &[7, 8]),
+    class("warden", &[0, 8]),
+    class("green_knight", &[1, 8]),
+    class("bard", &[2, 8]),
+    class("beast_lord", &[3, 8]),
+    class("summoner", &[4, 8]),
+    class("guildmaster", &[2, 3]),
+    class("general", &[0, 1]),
+    class("lord_commander", &[0, 3]),
+    class("warlord", &[1, 3]),
+    class("ranger", &[1, 2]),
+    class("field_marshal", &[0, 2]),
+    class("archmage", &[4, 5, 6, 7, 8]),
+];
+
 /// Alignment names in hero model names (VA `0x996634`), in [`TOWN_TYPES`] order.
 pub(crate) const MODEL_ALIGNMENTS: [&str; 6] = ["life", "order", "death", "chaos", "nature", "might"];
 

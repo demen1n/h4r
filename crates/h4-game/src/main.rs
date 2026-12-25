@@ -27,6 +27,7 @@ mod play;
 mod portraits;
 mod relief;
 mod saves;
+mod skill_window;
 mod terrain_view;
 mod texts;
 mod windows;
@@ -123,8 +124,8 @@ enum Order {
 impl Order {
     /// `col,row`, `end`, `tab`, `town`, `save`, `load` or `level`; in a battle `x,y`,
     /// `x,y,melee`, `w`, `d`, `melee` or `auto`; in a window `build N`, `hire DWELLING [COUNT]`,
-    /// `give SLOT`, `take SLOT`, `out`, `page`, `gold`, `learn`, `hero SLOT` or `close`. Anything else is
-    /// skipped.
+    /// `give SLOT`, `take SLOT`, `out`, `page`, `gold`, `learn`, `hero SLOT`,
+    /// `skill N` (of the offered ones, from 0) or `close`. Anything else is skipped.
     fn parse(s: &str) -> Option<Order> {
         let words: Vec<&str> = s.split_whitespace().collect();
         let number = |i: usize| words.get(i)?.parse::<usize>().ok();
@@ -136,7 +137,7 @@ impl Order {
             "out" => Some(WindowOrder::MarchOut),
             "page" => Some(WindowOrder::OtherPage),
             "gold" => Some(WindowOrder::TakeGold),
-            "hero" => Some(WindowOrder::Choose(number(1)?)),
+            "hero" | "skill" => Some(WindowOrder::Choose(number(1)?)),
             "learn" => Some(WindowOrder::Learn),
             "close" => Some(WindowOrder::Close),
             _ => None,
@@ -206,7 +207,7 @@ fn game_tables(res: &Resources) -> Result<(Tables, Vec<ArtifactInfo>), String> {
         let data = res.read(&format!("table.{name}.h4d")).map_err(|e| e.to_string())?;
         Table::read(&data, name).map_err(|e| e.to_string())
     };
-    let tables = Tables::read(&table("creatures")?, &table("buildings")?)?;
+    let tables = Tables::load(table)?;
     let artifacts = artifacts::from_table(&table("Artifacts")?)?;
     Ok((tables, artifacts))
 }
@@ -610,7 +611,8 @@ async fn main() {
         }
 
         // orders
-        let order = if play.busy() { None } else { orders.pop() };
+        // an open window may keep the rest waiting, but not the orders for itself
+        let order = if play.busy() && play.window.is_none() { None } else { orders.pop() };
         if let Some(order) = &order {
             log::debug!("order {order:?}");
         }
