@@ -115,6 +115,22 @@ pub struct SpellShown {
     pub step: usize,
 }
 
+/// A change of a unit's own colours.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Tint {
+    /// Light blue: the unit is frozen.
+    Ice,
+    /// Grey: some of it turns to stone.
+    Stone,
+}
+
+/// The colours change in this many moves, then stay so for four moves' time (`479140`,
+/// `4794a0`).
+const FADE_MOVES: f32 = 16.;
+const FADE_HOLD: f32 = 4.;
+/// Seconds a move of a fade lasts.
+const FADE_TICK: f32 = (10_000 / SPEED) as f32 / 1000.;
+
 /// How a unit looks now.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Shown {
@@ -128,6 +144,8 @@ pub struct Shown {
     pub alive: bool,
     /// The sign over a unit that isn't its own master: the number of its picture.
     pub sign: Option<u8>,
+    /// The change of its colours and how far it has gone, up to 1.
+    pub tint: Option<(Tint, f32)>,
 }
 
 /// One frame of a walk.
@@ -250,6 +268,14 @@ impl Flash {
     }
 }
 
+/// A unit changing its colours.
+#[derive(Debug)]
+struct Fade {
+    unit: UnitId,
+    tint: Tint,
+    clock: f32,
+}
+
 /// Animations played at the same time, the missiles between them, and who falls after them.
 #[derive(Debug, Default)]
 struct Scene {
@@ -257,6 +283,7 @@ struct Scene {
     flights: Vec<Flight>,
     impacts: Vec<Impact>,
     flashes: Vec<Flash>,
+    fades: Vec<Fade>,
     /// What the blows do besides, until all of them have landed.
     after: Vec<AfterHit>,
     die_later: Vec<UnitId>,
@@ -268,6 +295,7 @@ impl Scene {
             && self.flights.is_empty()
             && self.impacts.is_empty()
             && self.flashes.is_empty()
+            && self.fades.is_empty()
             && self.after.is_empty()
     }
 }
@@ -458,7 +486,11 @@ impl Playback {
             }
             Step::Spell { unit, spell, losses } => {
                 let hit = losses.map(|losses| self.hit(battle, unit, &losses));
-                Running::Acts(Scene { flashes: vec![flash(clips, unit, spell, hit)], ..Default::default() })
+                let mut scene = Scene { flashes: vec![flash(clips, unit, spell, hit)], ..Default::default() };
+                if spell == effect::STONE_GAZE {
+                    scene.fades.push(Fade { unit, tint: Tint::Stone, clock: 0. });
+                }
+                Running::Acts(scene)
             }
         }
     }
@@ -544,13 +576,28 @@ impl Playback {
     }
 
     fn update_scene(&mut self, battle: &BattleState, clips: &mut dyn Clips, scene: &mut Scene, dt: f32) {
-        let Scene { acts, flights, impacts, flashes, after, die_later } = scene;
+        let Scene { acts, flights, impacts, flashes, fades, after, die_later } = scene;
         let mut landed = Vec::new();
+        fades.retain_mut(|fade| {
+            fade.clock += dt;
+            let moves = (fade.clock / FADE_TICK).floor();
+            let goes_on = moves < FADE_MOVES + FADE_HOLD;
+            if let Some(shown) = self.shown.get_mut(&fade.unit) {
+                shown.tint = Some((fade.tint, (moves / FADE_MOVES).min(1.)));
+                // Those who are left get their colours back, ice stays.
+                if !goes_on && fade.tint == Tint::Stone {
+                    shown.tint = None;
+                }
+            }
+            goes_on
+        });
         for flash in flashes.iter_mut() {
             flash.clock += dt;
         }
         flashes.retain(|flash| {
-            let goes_on = flash.step() < flash.clip.steps;
+            // Whoever turns to stone falls or stands up again when all of it is grey.
+            let turning = fades.iter().any(|fade| fade.unit == flash.unit);
+            let goes_on = flash.step() < flash.clip.steps || turning;
             if !goes_on {
                 landed.extend(flash.hit);
             }
@@ -635,7 +682,9 @@ impl Playback {
             for after in after.drain(..) {
                 match after {
                     // The unit itself freezes, there is no picture over it.
-                    AfterHit::Effect { effect: effect::FROZEN, .. } => {}
+                    AfterHit::Effect { unit, effect: effect::FROZEN } => {
+                        fades.push(Fade { unit, tint: Tint::Ice, clock: 0. });
+                    }
                     AfterHit::Effect { unit, effect } => flashes.push(flash(clips, unit, effect, None)),
                     AfterHit::Healed { unit, revived, healed } => {
                         let is_hero = matches!(battle.unit(unit).map(|u| &u.kind), Some(UnitKind::Hero { .. }));
@@ -683,6 +732,7 @@ fn standing(unit: &BattleUnit) -> Option<Shown> {
         action: (!unit.alive()).then_some(("die", usize::MAX)),
         alive: unit.alive(),
         sign: sign(unit),
+        tint: (unit.alive() && unit.has_effect(effect::FROZEN)).then_some((Tint::Ice, 1.)),
     })
 }
 
