@@ -610,3 +610,12 @@ executed whole with the exe's own `std::string` and `std::vector` code: 7 made-u
 Town buildings and what they need (#99): `town_buildings.py --exe bin/heroes4.exe` runs the
 function that makes the requirement objects (`493670`) and prints them for all 160 pairs of a town
 and a building; the answer is `crates/h4-rules/tests/town_buildings.tsv`.
+
+```sh
+.venv/bin/python tools/testbench/hero_skills.py --exe bin/heroes4.exe \
+  --out crates/h4-rules/tests/hero_skills_vectors.tsv
+```
+
+`hero_skills.py`: the skills offered to a hero (`32a9a0`), levels gained without a player
+(`32bc30`), the class that fits the skills (`337b80`) and the lowest level that explains them
+(`338250`); 1200 cases with made-up skill weights (`decomp/hero_skills.md`).

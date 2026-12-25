@@ -21,10 +21,12 @@ use h4_rules::battle::{Aftermath, Side};
 use h4_rules::armies::{self, Place};
 use h4_rules::artifacts;
 use h4_rules::creatures::KEYWORDS;
+use h4_rules::heroes::CLASSES;
 use h4_rules::map_battle::MapBattle;
 use h4_rules::movement::{self, MoveEvent, Obstacle};
 use h4_rules::objects::{self, VisitEvent};
 use h4_rules::random::GlobalRandom;
+use h4_rules::skills;
 use h4_rules::standing::{self, StandingEvent};
 use h4_rules::tables::Tables;
 use h4_rules::turns::{self, TurnEvent};
@@ -160,6 +162,7 @@ impl Play {
             play.end_turn();
         }
         play.select_next();
+        play.ask_for_skill();
         play
     }
 
@@ -173,6 +176,7 @@ impl Play {
         self.rebuild_figures(actors, looks);
         self.selected = None;
         self.select_next();
+        self.ask_for_skill();
         self.message = format!("loaded: day {}, {} to move", self.state.day, color_name(self.color()));
     }
 
@@ -304,7 +308,9 @@ impl Play {
         for f in self.figures.values_mut() {
             f.update(res, dt);
         }
-        if self.battle.is_some() {
+        if self.window.is_some() {
+            // whatever comes next waits for the answer
+        } else if self.battle.is_some() {
             self.update_battle(res, actors, looks, dt);
         } else if let Some((attacker, defender)) = self.pending_attack {
             if !self.figures.get(&attacker).is_some_and(Mover::is_moving) {
@@ -325,6 +331,18 @@ impl Play {
         if out && !self.busy() && !self.is_over() {
             self.end_turn();
         }
+        self.ask_for_skill();
+    }
+
+    /// Open the window for the next hero that has gained a level, once nothing else is going
+    /// on. Heroes without a player choose by themselves here.
+    fn ask_for_skill(&mut self) {
+        let walking = self.figures.values().any(Mover::is_moving);
+        if walking || self.window.is_some() || self.battle.is_some() || self.is_over() {
+            return;
+        }
+        let next = skills::next_choice(&mut self.state, &self.tables, &mut self.rng);
+        self.window = next.map(|(army, slot)| Window::Skill { army, slot });
     }
 
     /// The color of whose turn it is.
@@ -440,6 +458,16 @@ impl Play {
             return;
         };
         let result = match (window, order) {
+            // the level is gained: something has to be learnt
+            (Window::Skill { .. }, WindowOrder::Close) => Ok(()),
+            (Window::Skill { army, slot }, WindowOrder::Choose(index)) => {
+                skills::choose(&mut self.state, army, slot, index).map(|learned| {
+                    self.window = None;
+                    let class = learned.new_class.and_then(|c| CLASSES.get(c));
+                    let class = class.map_or(String::new(), |c| format!(", now a {}", c.keyword.replace('_', " ")));
+                    self.message = format!("learnt: {}{class}", self.tables.skills.name(learned.skill));
+                })
+            }
             (_, WindowOrder::Close) => {
                 // the chest stays for another visit
                 self.window = None;

@@ -19,6 +19,7 @@ use crate::creatures::{KEYWORDS, TOWN_TYPES};
 use crate::objects::STOCK_UNIT;
 use crate::placement::Placement;
 use crate::random::GlobalRandom;
+use crate::skills;
 use crate::tables::Tables;
 use crate::towns;
 
@@ -143,6 +144,7 @@ pub fn from_map(
         .collect();
     let mut state = GameState::new(ground(map), players);
     state.difficulty = setup.difficulty;
+    state.allowed_skills = body.allowed_skills.unwrap_or(u64::MAX);
 
     for (i, o) in body.objects.iter().enumerate() {
         let at = Pos { level: o.level.clamp(0, u8::MAX as i32) as u8, row: o.x, col: o.y };
@@ -197,7 +199,20 @@ pub fn from_map(
             }
         }
     }
+    prepare_heroes(&mut state, tables, rng);
     Ok(state)
+}
+
+/// Levels, missing skills and classes of the map's heroes. When exactly the game rolls for
+/// them among the other rolls of the start isn't known (#286).
+fn prepare_heroes(state: &mut GameState, tables: &Tables, rng: &mut GlobalRandom) {
+    for army in &mut state.armies {
+        for slot in &mut army.army.slots {
+            let Some(Slot::Hero(hero)) = slot else { continue };
+            skills::prepare_map_hero(hero, state.allowed_skills, &tables.skills, rng);
+            hero.experience = experience_for_level(hero.level);
+        }
+    }
 }
 
 /// What is chosen before a game starts.
@@ -348,17 +363,14 @@ fn army_of(stored: &map_army::Army, placement: Option<&Placement>) -> Army {
                 // A hero whose class we can't tell yet (a portrait without a class) still
                 // goes in, as a knight, so the army isn't lost.
                 let (class, male) = chosen.or(stored).unwrap_or((0, true));
-                // The game works out a level left at 0 from the skills, and gives a hero
-                // the skills of the levels it was made with (`331560`); both need the
-                // level-up rules (#225).
-                let level = u32::try_from(h.level).unwrap_or(0).max(1);
+                // 0 if the map leaves it to the skills: `prepare_heroes` works it out.
+                let level = u32::try_from(h.level).unwrap_or(0);
                 Some(Slot::Hero(Hero {
                     portrait: h.portrait,
                     name: h.name.clone(),
                     class,
                     male,
                     level,
-                    experience: experience_for_level(level),
                     skills: hero_skills(h.skills.as_ref(), class),
                     bonuses: HeroBonuses {
                         attack: i32::from(h.attack_bonus),

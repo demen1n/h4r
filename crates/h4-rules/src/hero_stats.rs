@@ -13,7 +13,7 @@ use h4_state::army::Hero;
 use serde::{Deserialize, Serialize};
 
 use crate::abilities;
-use crate::heroes::BASE_CLASSES;
+use crate::heroes::{BASE_CLASSES, CLASSES};
 
 /// Skill names in the order of the game's skill enum (keyword table at VA `0x994504`).
 /// The first nine are the primary skills.
@@ -38,6 +38,7 @@ pub mod skill {
     pub const RESISTANCE: u8 = 14;
     pub const PATHFINDING: u8 = 15;
     pub const SEAMANSHIP: u8 = 16;
+    pub const STEALTH: u8 = 17;
 }
 
 /// The secondary skills that add spell points (VA `0x989000`).
@@ -108,9 +109,8 @@ pub struct HeroStats {
 /// Skills the class starts with, all basic (records at VA `0x989440`). The game gives
 /// them to a hero that has no skill at all when it is placed on the map (`331560`).
 pub fn starting_skills(class: usize) -> BTreeMap<u8, u8> {
-    const BY_CLASS: [&[u8]; 11] =
-        [&[0, 10], &[4, 21], &[3, 18], &[5, 24], &[0, 9], &[6, 27], &[2, 17], &[7, 30], &[1, 13], &[8, 33], &[1, 12, 14]];
-    BY_CLASS.get(class).into_iter().flat_map(|skills| skills.iter()).map(|&s| (s, 0)).collect()
+    let skills = BASE_CLASSES.get(class).map_or(&[][..], |_| CLASSES[class].skills);
+    skills.iter().map(|&s| (s, 0)).collect()
 }
 
 /// A hero's battle numbers, before any spell on it.
@@ -199,6 +199,17 @@ fn hero_abilities(combat: usize, archery: usize, from_artifacts: &[u8]) -> Vec<u
     all.sort_unstable();
     all.dedup();
     all
+}
+
+/// Change a hero so that it keeps the same share of its health, in whole percent. A hero with
+/// impossible numbers (they are refused when a battle starts) keeps its wounds.
+pub fn keep_health_share(hero: &mut Hero, change: impl FnOnce(&mut Hero)) {
+    let health = |hero: &Hero| hero_stats(hero, &ArtifactBonuses::default()).map(|s| s.hit_points);
+    let old = health(hero);
+    change(hero);
+    if let (Ok(old @ 1..), Ok(new)) = (old, health(hero)) {
+        hero.wounds = new - new * ((old - hero.wounds) * 100 / old) / 100;
+    }
 }
 
 #[cfg(test)]

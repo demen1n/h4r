@@ -4,6 +4,7 @@ use h4_formats::table::Table;
 use h4_state::Resources;
 
 use crate::creatures::{self, CreatureStats, KEYWORDS};
+use crate::skills::SkillTable;
 use crate::towns::BuildingTable;
 
 #[derive(Debug, Clone, Default)]
@@ -13,11 +14,13 @@ pub struct Tables {
     /// What one creature costs, by creature id.
     pub creature_costs: Vec<Resources>,
     pub buildings: BuildingTable,
+    pub skills: SkillTable,
 }
 
 impl Tables {
-    /// From `table.creatures` and `table.buildings`.
-    pub fn read(creature_table: &Table, building_table: &Table) -> Result<Tables, String> {
+    /// From the game's `table.<name>`, which `read` gets by name.
+    pub fn load(read: impl Fn(&str) -> Result<Table, String>) -> Result<Tables, String> {
+        let creature_table = &read("creatures")?;
         let columns = PriceColumns::of(creature_table, "table.creatures")?;
         let keyword = creature_table.column("Keyword").ok_or("table.creatures has no column \"Keyword\"")?;
         let creature_costs = KEYWORDS
@@ -30,7 +33,8 @@ impl Tables {
         Ok(Tables {
             creatures: creatures::in_enum_order(&creatures::from_table(creature_table)?)?,
             creature_costs,
-            buildings: BuildingTable::from_table(building_table)?,
+            buildings: BuildingTable::from_table(&read("buildings")?)?,
+            skills: SkillTable::read(&read("skills")?, &read("skill_weights")?)?,
         })
     }
 

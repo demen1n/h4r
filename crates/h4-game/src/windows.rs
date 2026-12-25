@@ -1,5 +1,6 @@
 //! The windows over the adventure map: a town's buildings, troops of a town, a dwelling or
-//! two armies, a treasure chest, and the end of the game.
+//! two armies, a treasure chest, a hero's new skill ([`crate::skill_window`]), and the end of
+//! the game.
 //!
 //! They only show and ask: every click becomes a [`WindowOrder`], which [`crate::play::Play`]
 //! carries out, the same as one from a script. The building window is the game's own picture
@@ -9,7 +10,7 @@ use std::collections::HashMap;
 
 use h4_formats::archive::Resources;
 use h4_rules::creatures::{KEYWORDS, TOWN_TYPES};
-use h4_rules::heroes::BASE_CLASSES;
+use h4_rules::heroes::CLASSES;
 use h4_rules::objects::dwelling_stock;
 use h4_rules::tables::Tables;
 use h4_rules::towns::{self, building, TownError};
@@ -22,6 +23,7 @@ use macroquad::prelude::{is_key_down, vec2, Color as Paint, KeyCode, Rect, Vec2,
 
 use crate::fonts::Fonts;
 use crate::portraits::{PortraitSize, Portraits};
+use crate::skill_window::SkillWindow;
 
 /// Names of the player colors in the game's order; the flags are called so too.
 pub const COLORS: [&str; 6] = ["Red", "Blue", "Green", "Orange", "Purple", "Teal"];
@@ -43,6 +45,8 @@ pub enum Window {
     /// Which hero of the army takes the power of a gem.
     Gem { army: ArmyId, object: ObjectId, gem: Gem },
     Chest { army: ArmyId, object: ObjectId, gold: i32, experience: i32 },
+    /// The hero in this slot has gained a level and learns a skill.
+    Skill { army: ArmyId, slot: usize },
     /// Somebody has won.
     End { team: u8 },
 }
@@ -63,7 +67,8 @@ pub enum WindowOrder {
     /// Between a town's buildings and its troops.
     OtherPage,
     TakeGold,
-    /// The hero in this slot of the army is to take the gem.
+    /// The hero in this slot of the army is to take the gem, or a hero learns this one of the
+    /// offered skills.
     Choose(usize),
     Learn,
     Close,
@@ -91,6 +96,7 @@ pub struct WindowArt {
     ok: Button,
     thumbnails: HashMap<usize, Option<Layers>>,
     portraits: Portraits,
+    skills: SkillWindow,
 }
 
 /// What windows are drawn with and from.
@@ -109,6 +115,7 @@ impl WindowArt {
             ok: Button::load(res, "ok")?,
             thumbnails: HashMap::new(),
             portraits: Portraits::default(),
+            skills: SkillWindow::load(res)?,
         })
     }
 
@@ -120,6 +127,9 @@ impl WindowArt {
             Window::Buildings { town } => self.show_buildings(town, scene, ui, corner),
             Window::Troops { object, other, army } => self.show_troops(object, other, army, scene, ui, corner),
             Window::Chest { gold, experience, .. } => show_chest(gold, experience, scene, ui, corner),
+            Window::Skill { army, slot } => {
+                self.skills.show(army, slot, scene, &mut self.portraits, ui).map(WindowOrder::Choose)
+            }
             Window::Gem { army, gem, .. } => self.show_gem(army, gem, scene, ui, corner),
             Window::End { team } => show_end(team, scene, ui, corner),
         };
@@ -151,7 +161,7 @@ impl WindowArt {
             self.portraits.draw_hero(scene.res, &ui.screen, hero, PortraitSize::Small, at + vec2(WIDTH / 2., 34.));
             let button = Rect::new(at.x + 2., at.y + 74., WIDTH - 4., 26.);
             // the class tells heroes apart that have no portrait yet (#254)
-            let class = BASE_CLASSES.get(hero.class).map_or("hero", |c| c.keyword);
+            let class = CLASSES.get(hero.current_class()).map_or("hero", |c| c.keyword);
             if text_button(ui, scene, ("gem_hero", slot), button, &format!("{class}, {}", hero.level)) {
                 order = Some(WindowOrder::Choose(slot));
             }
@@ -499,7 +509,7 @@ pub fn standing_line(state: &GameState) -> String {
 pub fn describe(army: &Army) -> String {
     let member = |s: &Slot| match s {
         Slot::Hero(h) => {
-            let class = BASE_CLASSES.get(h.class).map_or("hero", |c| c.keyword);
+            let class = CLASSES.get(h.current_class()).map_or("hero", |c| c.keyword);
             let dead = if h.dead { ", dead" } else { "" };
             format!("{class} (level {}, exp {}{dead})", h.level, h.experience)
         }

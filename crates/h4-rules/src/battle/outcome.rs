@@ -15,7 +15,7 @@ use super::rewards::{
 use super::Side;
 use crate::abilities::{self, ELEMENTAL, MECHANICAL, UNDEAD};
 use crate::creatures::CreatureStats;
-use crate::hero_stats::{hero_stats, ArtifactBonuses};
+use crate::hero_stats::{keep_health_share, hero_stats, ArtifactBonuses};
 use crate::movement;
 use crate::placement::DIFFICULTY_STRENGTH;
 
@@ -288,25 +288,21 @@ pub(crate) fn give_experience(army: &mut MapArmy, amount: i32) -> Result<Vec<Her
             continue;
         }
         hero.experience = hero.experience.saturating_add(share.unsigned_abs());
-        let gained = raise_level(hero)?;
+        let gained = raise_level(hero);
         gains.push(HeroGain { slot, experience: share, level: hero.level, levels_gained: gained });
     }
     Ok(gains)
 }
 
 /// Bring the hero's level up to its experience; returns the levels gained. Each level
-/// also gives a skill of the player's choice: that is #105, so here it is only counted.
-fn raise_level(hero: &mut Hero) -> Result<u32, String> {
+/// also gives a skill to choose: here they are only counted, see [`crate::skills`].
+fn raise_level(hero: &mut Hero) -> u32 {
     let reached = level_for_experience(hero.experience);
     let mut gained = 0;
     while hero.level < reached {
-        let old = hit_points(hero)?;
-        hero.level += 1;
-        let new = hit_points(hero)?;
-        // The hero keeps the same share of its health, in whole percent.
-        hero.wounds = new - new * ((old - hero.wounds) * 100 / old) / 100;
+        keep_health_share(hero, |hero| hero.level += 1);
         hero.skill_choices += 1;
         gained += 1;
     }
-    Ok(gained)
+    gained
 }

@@ -24,6 +24,7 @@ use h4_rules::obstacle_placement::ObstacleWeights;
 use h4_rules::placement::{place_random_objects, Setup};
 use h4_rules::random::GlobalRandom;
 use h4_rules::save::SavedGame;
+use h4_rules::skills;
 use h4_rules::spells::SpellTable;
 use h4_rules::standing;
 use h4_rules::tables::Tables;
@@ -50,8 +51,8 @@ struct Game<'a> {
     files: &'a Files,
     state: GameState,
     rng: GlobalRandom,
-    /// Battles, buildings, hired creatures, visits that gave something.
-    done: [u32; 4],
+    /// Battles, buildings, hired creatures, visits that gave something, skills learnt.
+    done: [u32; 5],
 }
 
 impl Files {
@@ -68,7 +69,7 @@ impl Files {
         let setup = GameSetup { difficulty: 1, humans: None };
         let mut state = new_game::from_map(map, &placements, &setup, &self.tables, &mut rng, footprint).unwrap();
         turns::begin_game(&mut state, &self.tables.creatures);
-        Game { files: self, state, rng, done: [0; 4] }
+        Game { files: self, state, rng, done: [0; 5] }
     }
 }
 
@@ -124,6 +125,11 @@ impl Game<'_> {
             }
             Some(&MoveEvent::Entered { object }) => self.visit(army, object),
             _ => return false,
+        }
+        // the first skill offered is as good as any
+        while let Some((army, slot)) = skills::next_choice(&mut self.state, &self.files.tables, &mut self.rng) {
+            skills::choose(&mut self.state, army, slot, 0).unwrap();
+            self.done[4] += 1;
         }
         standing::update(&mut self.state);
         true
@@ -251,7 +257,7 @@ fn beyond_the_lake_from_the_first_day_to_the_victory() {
     let map = MapFile::read(&std::fs::read(path).unwrap(), "Beyond the lake").unwrap();
     let res = Resources::open(&dir).unwrap();
     let files = Files {
-        tables: Tables::read(&table(&res, "creatures"), &table(&res, "buildings")).unwrap(),
+        tables: Tables::load(|name| Ok(table(&res, name))).unwrap(),
         models: CombatHeaderTable::read(&res.read(CombatHeaderTable::RESOURCE).unwrap()).unwrap().entries,
         weights: ObstacleWeights::from_table(&table(&res, "combat_obstacles")),
         spells: SpellTable::from_table(&table(&res, "Spells")).unwrap(),
@@ -270,12 +276,12 @@ fn beyond_the_lake_from_the_first_day_to_the_victory() {
         let Standing::Won { team } = game.state.standing else {
             panic!("seed {seed}: nobody has won by day {}: {:?}", game.state.day, game.state.standing);
         };
-        let [battles, built, hired, visits] = game.done;
-        println!("seed {seed}: team {team} wins on day {}: {battles} battles, {built} built, {hired} hired, {visits} visits", game.state.day);
+        let [battles, built, hired, visits, learnt] = game.done;
+        println!("seed {seed}: team {team} wins on day {}: {battles} battles, {built} built, {hired} hired, {visits} visits, {learnt} skills", game.state.day);
         assert!(battles > 0 && built > 0 && hired > 0 && visits > 0);
 
         // the loaded game comes to the very same end
-        let mut again = Game { files: &files, rng: saved.rng(), state: saved.state, done: [0; 4] };
+        let mut again = Game { files: &files, rng: saved.rng(), state: saved.state, done: [0; 5] };
         again.play_to(200);
         assert!(again.state == game.state, "seed {seed}: the loaded game went another way");
     }
