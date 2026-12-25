@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use h4_formats::archive::Resources;
 use h4_formats::strings::StringTable;
 use h4_formats::table::Table;
+use h4_rules::spells::KEYWORDS;
 
 /// The name of an interface element and what it does, for hints.
 pub struct Help {
@@ -16,6 +17,8 @@ pub struct Texts {
     strings: StringTable,
     /// By window and element, both in lower case.
     help: HashMap<(String, String), Help>,
+    /// Names of spells by keyword, in lower case.
+    spells: HashMap<String, String>,
 }
 
 impl Texts {
@@ -27,7 +30,11 @@ impl Texts {
             let [window, element, name, text] = <[String; 4]>::try_from(row.into_iter().take(4).collect::<Vec<_>>()).ok()?;
             Some(((window.to_lowercase(), element.to_lowercase()), Help { name, text }))
         });
-        Ok(Texts { strings, help: help.collect() })
+        let table = Table::read(&read("table.Spells.h4d")?, "table.Spells").map_err(|e| e.to_string())?;
+        let column = |title: &str| table.column(title).ok_or_else(|| format!("table.Spells has no column {title:?}"));
+        let (keyword, name) = (column("Keyword")?, column("Name")?);
+        let spells = table.data_rows().iter().filter_map(|row| Some((row.get(keyword)?.trim().to_lowercase(), row.get(name)?.clone())));
+        Ok(Texts { strings, help: help.collect(), spells: spells.collect() })
     }
 
     /// The text of a key, such as `victorious.combat`. A key the game's files don't have
@@ -39,5 +46,10 @@ impl Texts {
     /// The hint for an element of a window, such as `combat_screen`, `wait`.
     pub fn help(&self, window: &str, element: &str) -> Option<&Help> {
         self.help.get(&(window.to_lowercase(), element.to_lowercase()))
+    }
+
+    /// The name of a spell or an effect by its number. `None` if the game has no name for it.
+    pub fn spell(&self, id: u8) -> Option<&str> {
+        self.spells.get(*KEYWORDS.get(usize::from(id))?).map(String::as_str)
     }
 }

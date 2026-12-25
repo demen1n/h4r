@@ -1,4 +1,4 @@
-//! The round pictures of creatures and heroes in the game's windows.
+//! The small pictures of creatures, heroes and spells in the game's windows.
 
 use std::collections::HashMap;
 
@@ -6,6 +6,7 @@ use h4_formats::archive::Resources;
 use h4_rules::battle::state::{BattleUnit, UnitKind};
 use h4_rules::creatures::KEYWORDS;
 use h4_rules::portraits::portrait_picture;
+use h4_rules::spells::SpellTable;
 use h4_state::army::Hero;
 use h4_ui::{Layers, Screen};
 use macroquad::prelude::*;
@@ -24,6 +25,12 @@ impl PortraitSize {
             PortraitSize::Small => 52.,
             PortraitSize::Large => 82.,
         }
+    }
+
+    /// A picture of this size around a point.
+    fn around(self, center: Vec2) -> Rect {
+        let corner = center - Vec2::splat(self.units() / 2.);
+        Rect::new(corner.x, corner.y, self.units(), self.units())
     }
 }
 
@@ -45,7 +52,7 @@ impl Portraits {
 
     pub fn draw_creature(&mut self, res: &Resources, screen: &Screen, creature: usize, size: PortraitSize, center: Vec2) {
         if let Some(name) = KEYWORDS.get(creature) {
-            self.draw_picture(res, screen, "icons.creatures", name, size, center);
+            self.draw_picture(res, screen, "icons.creatures", name, size, size.around(center));
         }
     }
 
@@ -53,17 +60,24 @@ impl Portraits {
     /// start, we don't yet (#254).
     pub fn draw_hero(&mut self, res: &Resources, screen: &Screen, hero: &Hero, size: PortraitSize, center: Vec2) {
         if let Some((group, name)) = portrait_picture(hero.portrait) {
-            self.draw_picture(res, screen, &group, name, size, center);
+            self.draw_picture(res, screen, &group, name, size, size.around(center));
         }
     }
 
-    fn draw_picture(&mut self, res: &Resources, screen: &Screen, group: &str, name: &str, size: PortraitSize, center: Vec2) {
+    /// Draw a spell's picture into a square. Some effects have none.
+    pub fn draw_spell(&mut self, res: &Resources, screen: &Screen, spells: &SpellTable, spell: u8, area: Rect) {
+        if let Some((group, name)) = spells.picture(spell) {
+            self.draw_picture(res, screen, &group, name, PortraitSize::Small, area);
+        }
+    }
+
+    fn draw_picture(&mut self, res: &Resources, screen: &Screen, group: &str, name: &str, size: PortraitSize, area: Rect) {
         let resource = format!("{group}.{}", size.units());
         let layers = self.groups.entry(resource).or_insert_with_key(|resource| {
             Layers::load(res, resource).map_err(|e| log::error!("{e}")).ok()
         });
         if let Some(layers) = layers {
-            layers.draw(screen, name, center - Vec2::splat(size.units() / 2.));
+            layers.draw_resized(screen, name, Rect::new(0., 0., size.units(), size.units()), area);
         }
     }
 }
