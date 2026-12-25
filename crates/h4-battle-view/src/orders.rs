@@ -111,6 +111,8 @@ pub fn action_at(battle: &BattleState, options: &Options, click: Click) -> Resul
 pub struct Preview {
     /// Where the unit would stand: footprint corner and size.
     pub place: Option<((i32, i32), u8)>,
+    /// Whom it would hit.
+    pub targets: Vec<UnitId>,
     pub text: String,
 }
 
@@ -125,12 +127,13 @@ pub fn preview(battle: &BattleState, options: &Options, click: Click) -> Option<
                 return None;
             }
             let text = if too_far(reached.cost) { "walk toward this place" } else { "walk here" };
-            Some(Preview { place: Some((at, size)), text: text.into() })
+            Some(Preview { place: Some((at, size)), targets: Vec::new(), text: text.into() })
         }
         Action::Strike { target, stand_at } => {
             let place = options.strikes.iter().find(|s| s.target == target && s.stand_at == stand_at)?;
             let verb = if place.now { "strike" } else { "come closer to" };
-            Some(Preview { place: Some((stand_at, size)), text: format!("{verb} {}", name(battle, target)) })
+            let text = format!("{verb} {}", name(battle, target));
+            Some(Preview { place: Some((stand_at, size)), targets: vec![target], text })
         }
         Action::ShootArea { at } => {
             let hit = battle.caught_in(battle.blast(options.unit)?, cell_center(at));
@@ -142,12 +145,13 @@ pub fn preview(battle: &BattleState, options: &Options, click: Click) -> Option<
             };
             let careful = if friends > 0 { format!(", {friends} of ours") } else { String::new() };
             // The place shown is the cell the shot falls on.
-            Some(Preview { place: Some((at, 1)), text: format!("shoot here: {whom}{careful}") })
+            Some(Preview { place: Some((at, 1)), targets: hit, text: format!("shoot here: {whom}{careful}") })
         }
         Action::Shoot { target } => {
             let shot = options.shots.iter().find(|s| s.target == target)?;
             let penalty = if shot.penalty > 1 { format!(", damage / {}", shot.penalty) } else { String::new() };
-            Some(Preview { place: None, text: format!("shoot {}{penalty}", name(battle, target)) })
+            let text = format!("shoot {}{penalty}", name(battle, target));
+            Some(Preview { place: None, targets: vec![target], text })
         }
         Action::Wait | Action::Defend => None,
     }

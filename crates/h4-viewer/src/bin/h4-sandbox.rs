@@ -240,7 +240,7 @@ async fn main() {
     let started = BattleData::load(&res).and_then(|files| {
         let (battle, scenery, heights) = new_battle(&res, &files, seed)?;
         println!("{} obstacles, {} segments cleared away", scenery.placed.len(), scenery.removed.len());
-        let view = BattleView::new(&res, &files, &battle, scenery, heights)?;
+        let view = BattleView::new(&res, &files, &battle, scenery, heights, ["red", "blue"])?;
         Ok((battle, view))
     });
     let (mut battle, mut view) = match started {
@@ -381,7 +381,8 @@ async fn main() {
             .filter(|_| by_hand.is_some())
             .and_then(|can_do| preview(&battle, can_do, click_under_mouse(&view, &layout)?));
         let place = under_mouse.as_ref().and_then(|p| p.place);
-        view.draw(&res, &battle, &layout, &Marks { active: marked, grid, place }, clock);
+        let targets = under_mouse.as_ref().map(|p| p.targets.clone()).unwrap_or_default();
+        view.draw(&res, &battle, &layout, &Marks { active: marked, targets, grid, place }, clock);
         // Text.
         let headline = match (&over, active) {
             _ if playing => "Space: skip the animation".into(),
