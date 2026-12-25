@@ -80,9 +80,10 @@ impl BattleScreen {
         battle: &MapBattle,
         by_hand: Vec<Side>,
         settings: BattleSettings,
+        colors: [&str; 2],
     ) -> Result<BattleScreen, String> {
         Ok(BattleScreen {
-            view: BattleView::new(res, data, &battle.battle, battle.scenery.clone(), battle.heights.clone())?,
+            view: BattleView::new(res, data, &battle.battle, battle.scenery.clone(), battle.heights.clone(), colors)?,
             panel: BattlePanel::load(res)?,
             results: ResultsWindow::load(res)?,
             portraits: Portraits::default(),
@@ -257,15 +258,14 @@ impl BattleScreen {
         let layout = self.layout(screen);
         let under_mouse = self.options.as_ref().and_then(|options| preview(state, options, self.click_under_mouse(ui)?));
         let place = under_mouse.as_ref().and_then(|p| p.place);
-        let marks = Marks { active: state.turns().active, place, grid: self.grid };
-        self.view.draw(res, state, &layout, &marks, self.clock);
-
         let playing = self.view.is_playing();
-        // while an action is shown the panel tells of the one who acts, not of the next one
+        // while an action is shown the panel and the arrow tell of the one who acts, not of the next one
         let (unit, action) = match self.acting {
             Some((unit, action)) if playing => (Some(unit), action),
             _ => (state.turns().active, None),
         };
+        let targets = under_mouse.as_ref().map(|p| p.targets.clone()).unwrap_or_default();
+        self.view.draw(res, state, &layout, &Marks { active: unit, targets, place, grid: self.grid }, self.clock);
         let unit = unit.and_then(|id| state.unit(id));
         let action = action.map(|key| self.texts.get(key));
         let panel = self.panel_state();

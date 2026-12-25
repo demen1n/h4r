@@ -137,7 +137,7 @@ pub struct Shown {
     /// Footprint corner in cells; between cells while walking.
     pub corner: (f32, f32),
     pub facing: u8,
-    /// The number under the unit: creatures in a stack, hit points of a hero.
+    /// The number over the unit: creatures in a stack, hit points of a hero.
     pub number: i32,
     /// The animation and its frame. `None` while standing idle.
     pub action: Option<(&'static str, usize)>,
