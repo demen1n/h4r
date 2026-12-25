@@ -3,6 +3,7 @@
 use h4_formats::table::Table;
 use h4_state::Resources;
 
+use crate::artifacts::{self, ArtifactInfo};
 use crate::creatures::{self, CreatureStats, KEYWORDS};
 use crate::skills::SkillTable;
 use crate::towns::BuildingTable;
@@ -15,6 +16,8 @@ pub struct Tables {
     pub creature_costs: Vec<Resources>,
     pub buildings: BuildingTable,
     pub skills: SkillTable,
+    /// By artifact id.
+    pub artifacts: Vec<ArtifactInfo>,
 }
 
 impl Tables {
@@ -35,6 +38,7 @@ impl Tables {
             creature_costs,
             buildings: BuildingTable::from_table(&read("buildings")?)?,
             skills: SkillTable::read(&read("skills")?, &read("skill_weights")?)?,
+            artifacts: artifacts::from_table(&read("Artifacts")?)?,
         })
     }
 

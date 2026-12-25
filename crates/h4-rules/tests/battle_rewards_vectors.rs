@@ -29,6 +29,7 @@ fn rewards_match_the_original() {
             }
             "necromancy" => {
                 let hero = Necromancer {
+                    artifacts_percent: 0,
                     mastery: number(f[1]),
                     level: number(f[2]),
                     towns_percent: number(f[3]),
@@ -50,7 +51,7 @@ fn rewards_match_the_original() {
             "resurrection" => {
                 let back = f[2].split(',').map(|lost| {
                     let (count, ability) = lost.split_once(':').unwrap();
-                    if raisable(ability) { resurrected(number(f[1]), number(count)) } else { 0 }.to_string()
+                    if raisable(ability) { resurrected(resurrection_percent(number(f[1]), 0), number(count)) } else { 0 }.to_string()
                 });
                 back.collect::<Vec<_>>().join(",")
             }

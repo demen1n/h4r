@@ -22,17 +22,19 @@ use super::melee::RetaliationFlag;
 use super::outcome::{BattleResult, Left};
 use super::unit_effects::UnitEffect;
 use super::wounds;
+use super::influence::Influence;
 use super::Side;
 use crate::battlefield::{BattlefieldGrid, CellOccupant, CombatFootprint, PlacedObstacle};
 use crate::creatures::CreatureStats;
 use crate::effects::effect;
-use crate::hero_stats::{hero_stats, ArtifactBonuses, HeroStats};
+use crate::artifact_effects::{self, Does};
+use crate::hero_stats::{stats_of_hero, HeroStats};
 use crate::heroes::combat_model_name;
 use crate::random::{CombatDice, CombatRandom};
 use crate::spells::SpellTable;
 
 /// Version of our JSON fixture, not the original game's saved-battle format.
-pub const SNAPSHOT_VERSION: u32 = 11;
+pub const SNAPSHOT_VERSION: u32 = 12;
 
 /// Stable within one battle. Also the occupant ID in the collision grid and the
 /// ID passed to combat dice. IDs are never vector indices or adventure army IDs.
@@ -57,6 +59,8 @@ pub struct UnitPosition {
 
 /// Who a unit is and the numbers it came with. What battle does to it is in [`Body`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+// At most fourteen of them in a battle: the room a creature wastes here is nothing.
+#[allow(clippy::large_enum_variant)]
 pub enum UnitKind {
     Creature {
         creature: usize,
@@ -88,6 +92,12 @@ pub struct Body {
     /// Spells and other effects on the unit, in the order they came
     /// ([`super::unit_effects`]).
     pub effects: Vec<UnitEffect>,
+    /// What heroes and their artifacts do to it now ([`super::influence`]).
+    pub influence: Influence,
+    /// All the abilities it has now, ascending: its own, from artifacts, from effects.
+    pub abilities: Vec<u8>,
+    /// So many hits more will do nothing to it (an artifact, `+0xa6c`).
+    pub absorbs_hits: i32,
     /// Poison from hits whose damage isn't applied yet.
     pub pending_poison: i32,
     /// Poison, plague have already hurt it this round.
@@ -109,6 +119,9 @@ impl Body {
             shots,
             retaliation: RetaliationFlag::default(),
             effects: Vec::new(),
+            influence: Influence::default(),
+            abilities: Vec::new(),
+            absorbs_hits: 0,
             pending_poison: 0,
             poison_done: false,
             plague_done: false,
@@ -181,9 +194,14 @@ impl BattleUnit {
         }
     }
 
-    /// Its own abilities, before spells: the creature's list in the exe, or what the
-    /// hero's skills give.
+    /// The abilities it has now, with those from spells and artifacts.
     pub fn abilities(&self) -> &[u8] {
+        &self.body.abilities
+    }
+
+    /// Its own abilities: the creature's list in the exe, or what the hero's skills and
+    /// artifacts give.
+    pub fn own_abilities(&self) -> &[u8] {
         match &self.kind {
             UnitKind::Creature { creature, .. } => crate::abilities::of_creature(*creature),
             UnitKind::Hero { stats, .. } => &stats.abilities,
@@ -314,6 +332,11 @@ pub enum CombatEvent {
     Absorbed {
         unit: UnitId,
         effect: u8,
+        damage: i32,
+    },
+    /// An artifact swallowed a whole hit.
+    HitAbsorbed {
+        unit: UnitId,
         damage: i32,
     },
     /// `kill`: creatures removed outright, without damage.
@@ -556,11 +579,14 @@ impl BattleState {
                         (UnitKind::Creature { creature: stack.creature, stats }, body)
                     }
                     Slot::Hero(hero) => {
-                        // Heroes carry no artifacts in our state yet (#106).
-                        let stats = hero_stats(hero, &ArtifactBonuses::default())?;
+                        let stats = stats_of_hero(hero)?;
                         let mut body = Body::new(1, stats.shots);
                         // What is left of an earlier battle today.
                         body.wounds = hero.wounds;
+                        body.absorbs_hits = artifact_effects::sum(hero, |does| match does {
+                            Does::AbsorbHits(n) => Some(n),
+                            _ => None,
+                        });
                         (UnitKind::Hero { hero: hero.clone(), stats }, body)
                     }
                 };
@@ -592,7 +618,7 @@ impl BattleState {
             .unwrap_or(0)
             .checked_add(1)
             .ok_or("battle RNG modulus overflow")?;
-        let state = Self {
+        let mut state = Self {
             data: BattleData {
                 version: SNAPSHOT_VERSION,
                 field,
@@ -605,6 +631,10 @@ impl BattleState {
                 spells: SpellTable::default(),
             },
         };
+        for unit in &mut state.data.units {
+            unit.update_abilities();
+        }
+        state.refresh_influence()?;
         state.validate()?;
         Ok(state)
     }
@@ -1111,7 +1141,8 @@ impl BattleState {
             round.entry_mut(id)?.side = side;
         }
         self.data.events.push(CombatEvent::ControlChanged { unit: id, side });
-        Ok(())
+        // Other heroes help it now, and if it is a hero, it helps others.
+        self.refresh_influence()
     }
 
     /// Units killed while waiting for their turn are dropped from the queue
@@ -1221,8 +1252,7 @@ impl BattleState {
     /// stack has left, so the returned accepted damage can be less than asked.
     /// `permanent` marks the kills of this damage as permanent deaths.
     ///
-    /// Not here yet: the target's luck roll, the martyr redirect, spell shields
-    /// and "ignore the next hit" effects that the exe checks in this function.
+    /// Not here yet: the martyr redirect.
     pub fn add_damage(
         &mut self,
         target: UnitId,
@@ -1236,12 +1266,17 @@ impl BattleState {
             .find(|u| u.id == target)
             .ok_or("unknown battle unit")?;
         let total = unit.total_hits();
-        let Body { pending_damage, pending_permanent, .. } = &mut unit.body;
         // The exe ignores a hit below 1 before it touches anything.
         if damage < 1 {
             return Ok(0);
         }
+        if unit.body.absorbs_hits > 0 {
+            unit.body.absorbs_hits -= 1;
+            self.data.events.push(CombatEvent::HitAbsorbed { unit: target, damage });
+            return Ok(0);
+        }
         let total = total.ok_or("stack hit points overflow")?;
+        let Body { pending_damage, pending_permanent, .. } = &mut unit.body;
         let accepted = wounds::accept_damage(damage, *pending_damage, total)?;
         *pending_damage += accepted;
         *pending_permanent = permanent;
@@ -1270,8 +1305,12 @@ impl BattleState {
         permanent: bool,
         luck: i32,
     ) -> Result<(i32, TargetLuck), String> {
-        self.unit(target).ok_or("unknown battle unit")?;
+        let absorbs = self.unit(target).ok_or("unknown battle unit")?.body.absorbs_hits > 0;
         self.unit(attacker).ok_or("unknown battle unit")?;
+        if absorbs {
+            // before the die
+            return Ok((self.add_damage(target, damage, permanent)?, TargetLuck::Normal));
+        }
         if damage < 1 {
             return Ok((0, TargetLuck::Normal));
         }
@@ -1773,6 +1812,7 @@ impl BattleState {
                 | CombatEvent::TurnSpeedChanged { unit, .. }
                 | CombatEvent::DamageAdded { unit, .. }
                 | CombatEvent::Absorbed { unit, .. }
+                | CombatEvent::HitAbsorbed { unit, .. }
                 | CombatEvent::DamageApplied { unit, .. }
                 | CombatEvent::Killed { unit, .. }
                 | CombatEvent::Died { unit }

@@ -31,13 +31,16 @@ pub mod effect {
     pub const DIVINE_PROTECTION: u8 = 0x1f;
     pub const DRAGON_STRENGTH: u8 = 0x21;
     pub const EVIL_HOUR: u8 = 0x22;
+    pub const FEAR: u8 = 0x24;
     pub const FIRE_AURA: u8 = 0x26;
     pub const FIRE_RESISTANCE: u8 = 0x28;
     pub const FIRE_SHIELD: u8 = 0x2a;
     pub const FIREBREATHING: u8 = 0x2c;
+    pub const FIRST_STRIKE: u8 = 0x2d;
     pub const FLIGHT: u8 = 0x2e;
     pub const FORGETFULNESS: u8 = 0x2f;
     pub const FORTUNE: u8 = 0x30;
+    pub const FREEZE: u8 = 0x31;
     pub const CHOKING_GAS: u8 = 0x32;
     pub const GIANT_STRENGTH: u8 = 0x33;
     pub const HASTE: u8 = 0x37;
@@ -60,6 +63,9 @@ pub mod effect {
     pub const POISON_ATTACK: u8 = 0x70;
     pub const PRAYER: u8 = 0x72;
     pub const PRECISION: u8 = 0x73;
+    pub const PROTECTION_FROM_CHAOS: u8 = 0x75;
+    pub const PROTECTION_FROM_DEATH: u8 = 0x76;
+    pub const PROTECTION_FROM_LIFE: u8 = 0x77;
     pub const PROTECTION_FROM_NATURE: u8 = 0x78;
     pub const PROTECTION_FROM_ORDER: u8 = 0x79;
     pub const QUICKNESS: u8 = 0x7a;
@@ -70,6 +76,7 @@ pub mod effect {
     pub const SANCTUARY: u8 = 0x89;
     pub const SHORT_HYPNOTISM: u8 = 0x8a;
     pub const SLOW: u8 = 0x8d;
+    pub const SNAKE_STRIKE: u8 = 0x8f;
     pub const SONG_OF_PEACE: u8 = 0x90;
     pub const SORROW: u8 = 0x91;
     pub const SPEED: u8 = 0x92;
@@ -81,6 +88,7 @@ pub mod effect {
     pub const SUMMON_STINKBUG: u8 = 0xae;
     pub const TERROR: u8 = 0xb4;
     pub const VAMPIRIC_TOUCH: u8 = 0xb6;
+    pub const WATER_WALK: u8 = 0xb8;
     pub const WEAKNESS: u8 = 0xb9;
     pub const TERRAIN_WALK: u8 = 0xb3;
     pub const FROZEN: u8 = 0xba;

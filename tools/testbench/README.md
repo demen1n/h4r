@@ -599,6 +599,15 @@ effects, half of them with the help of heroes, rivers, bushes and the sea
 the fixture's.
 
 ```sh
+.venv/bin/python tools/testbench/artifact_effects.py --exe bin/heroes4.exe \
+  --spells extracted/tables/Spells.tsv --out crates/h4-rules/tests/artifact_effects.tsv
+```
+
+`artifact_effects.py`: what every artifact does (`decomp/artifacts.md`). The static
+initializer that builds the lists runs whole; the kind of each effect is asked from its own
+virtual method. Only the spell records are the fixture's.
+
+```sh
 .venv/bin/python tools/testbench/text_wrap.py --exe bin/heroes4.exe \
   --out crates/h4-formats/tests/fixtures/text_wrap.tsv
 ```

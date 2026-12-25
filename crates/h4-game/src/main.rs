@@ -42,7 +42,6 @@ use h4_formats::archive::{data_dir, Resources};
 use h4_formats::adv_object::ObjectModel;
 use h4_formats::map::MapFile;
 use h4_formats::table::Table;
-use h4_rules::artifacts::{self, ArtifactInfo};
 use h4_rules::new_game::{self, Footprint, GameSetup};
 use h4_rules::placement::{place_random_objects, Setup};
 use h4_rules::random::GlobalRandom;
@@ -201,15 +200,13 @@ fn footprints(res: &Resources) -> impl FnMut(&str) -> Option<Footprint> + '_ {
     }
 }
 
-/// The tables for the rules, and artifact data in game enum order for random objects.
-fn game_tables(res: &Resources) -> Result<(Tables, Vec<ArtifactInfo>), String> {
+/// The tables for the rules.
+fn game_tables(res: &Resources) -> Result<Tables, String> {
     let table = |name: &str| -> Result<Table, String> {
         let data = res.read(&format!("table.{name}.h4d")).map_err(|e| e.to_string())?;
         Table::read(&data, name).map_err(|e| e.to_string())
     };
-    let tables = Tables::load(table)?;
-    let artifacts = artifacts::from_table(&table("Artifacts")?)?;
-    Ok((tables, artifacts))
+    Tables::load(table)
 }
 
 /// One level of the map as it is drawn.
@@ -427,7 +424,7 @@ async fn main() {
         }
     };
     // the rules need the creatures' numbers for everything: walking, fighting, growing
-    let (tables, arts) = game_tables(&res).unwrap_or_else(give_up("game tables"));
+    let tables = game_tables(&res).unwrap_or_else(give_up("game tables"));
     // The game's global generator. The game seeds it with the clock; a fixed seed (or
     // `H4_SEED`) gives the same game every time.
     let seed = std::env::var("H4_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or(1);
@@ -453,7 +450,7 @@ async fn main() {
                 None => {
                     // what the random objects become, as the game decides at the start
                     let setup = Setup::from_header(&map.header, DIFFICULTY);
-                    let placements = place_random_objects(map, &tables.creatures, &arts, &setup, &mut rng);
+                    let placements = place_random_objects(map, &tables.creatures, &tables.artifacts, &setup, &mut rng);
                     let setup = GameSetup { difficulty: DIFFICULTY, humans: None };
                     new_game::from_map(map, &placements, &setup, &tables, &mut rng, footprints(&res))
                         .unwrap_or_else(|e| give_up("map")(e.to_string()))

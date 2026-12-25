@@ -20,10 +20,11 @@ use super::move_command::{
 use super::move_points::MoveModifiers;
 use super::path::{flags, PathSearch};
 use super::retaliation::can_shoot;
-use super::state::{BattleState, MoraleSources, UnitId};
+use super::state::{BattleState, MoraleSources, UnitId, UnitKind};
 use super::terrain_costs::{as_entry_costs, terrain_costs, TerrainCostInput};
 use super::zone_of_control::{zones_for, ZoneTraits};
 use crate::abilities;
+use crate::artifact_effects::{self, Does};
 use crate::effects::effect;
 
 /// One order to the active unit.
@@ -137,6 +138,13 @@ impl PreparedMover {
         let unit = battle.unit(id).ok_or("unknown battle unit")?;
         let movement = battle.movement_points(id, &MoveModifiers {
             army_bonus: battle.aura(id).movement,
+            artifact_bonus: match &unit.kind {
+                UnitKind::Hero { hero, .. } => artifact_effects::sum(hero, |does| match does {
+                    Does::CombatMovement(n) => Some(n),
+                    _ => None,
+                }),
+                UnitKind::Creature { .. } => 0,
+            },
             effects: unit.effect_ids(),
             ..Default::default()
         })?;
@@ -181,7 +189,6 @@ impl PreparedMover {
     }
 }
 
-/// A unit's own abilities. Spells would add some and take some away.
 fn abilities_of(battle: &BattleState, id: UnitId) -> Vec<u8> {
     battle.unit(id).map_or(Vec::new(), |u| u.abilities().to_vec())
 }

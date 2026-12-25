@@ -284,7 +284,7 @@ impl WindowArt {
         };
         for (i, &(dwelling, creature, available)) in for_hire.iter().enumerate() {
             let at = corner + vec2(20. + (i % 2) as f32 * 385., HIRE + (i / 2) as f32 * 78.);
-            let cost = scene.tables.creature_cost(creature);
+            let cost = object.map_or_else(Default::default, |o| towns::hire_price(scene.state, o.id, creature, scene.tables));
             ui.screen.fill(Rect::new(at.x, at.y, 375., 72.), CELL);
             self.portraits.draw_creature(scene.res, &ui.screen, creature, PortraitSize::Small, at + vec2(34., 36.));
             let name = scene.tables.creatures.get(creature).map_or("?", |c| c.name.as_str());

@@ -16,6 +16,7 @@ use h4_rules::movement::{self, MoveEvent};
 use h4_rules::obstacle_placement::ObstacleWeights;
 use h4_rules::random::GlobalRandom;
 use h4_rules::spells::SpellTable;
+use h4_rules::tables::Tables;
 use h4_state::army::{Army, ArmyId, Hero, Slot, Stack};
 use h4_state::map::AdventureMap;
 use h4_state::{GameState, Pos};
@@ -42,6 +43,10 @@ fn creature(hp: i32, low: i32, high: i32, skill: i32, speed: i32, experience: i3
 /// 0: a sturdy fighter, 1: a weak one worth 7 experience.
 fn stats() -> Vec<CreatureStats> {
     vec![creature(30, 5, 8, 12, 6, 40), creature(5, 1, 2, 3, 4, 7)]
+}
+
+fn tables(creatures: &[CreatureStats]) -> Tables {
+    Tables { creatures: creatures.to_vec(), ..Tables::default() }
 }
 
 const BARE: BattleFiles = BattleFiles { scenery: None, spells: None, footprint: &|_| Ok(4) };
@@ -83,10 +88,10 @@ fn walk_attack_and_write_back() {
 
     let before = g.clone();
     let mut battle = MapBattle::begin(&g, hero, monsters, &stats, &BARE, &mut GlobalRandom::new(5)).unwrap();
-    assert!(battle.finish(&mut g, &stats).is_err(), "there is no result yet");
+    assert!(battle.finish(&mut g, &tables(&stats)).is_err(), "there is no result yet");
     play(&mut battle);
     assert_eq!(g, before, "the game changes only when the result is written");
-    let after = battle.finish(&mut g, &stats).unwrap();
+    let after = battle.finish(&mut g, &tables(&stats)).unwrap();
 
     assert_eq!(after.winner, Some(hero));
     assert_eq!(after.removed, [monsters]);
@@ -119,7 +124,7 @@ fn a_person_and_the_computer_take_turns() {
     }
     assert!(defended > 0);
     assert_eq!(battle.play_turn().unwrap(), None, "nothing happens after the end");
-    assert_eq!(battle.finish(&mut g, &stats).unwrap().winner, Some(monsters));
+    assert_eq!(battle.finish(&mut g, &tables(&stats)).unwrap().winner, Some(monsters));
 }
 
 #[test]
@@ -129,7 +134,7 @@ fn a_hero_fights_alone() {
     let mut battle = MapBattle::begin(&g, hero, monsters, &stats, &BARE, &mut GlobalRandom::new(5)).unwrap();
     play(&mut battle);
     assert_eq!(battle.battle.result().unwrap().winner, Some(Side::Attacker));
-    battle.finish(&mut g, &stats).unwrap();
+    battle.finish(&mut g, &tables(&stats)).unwrap();
     assert!(g.army(monsters).is_none());
 }
 
@@ -240,5 +245,5 @@ fn play_game_battle(res: &Resources, n: usize, longest: &mut Longest) {
     }
     longest.battle = longest.battle.max(started.elapsed());
     longest.rounds = longest.rounds.max(battle.battle.turns().round);
-    battle.finish(&mut g, &stats).unwrap();
+    battle.finish(&mut g, &tables(&stats)).unwrap();
 }

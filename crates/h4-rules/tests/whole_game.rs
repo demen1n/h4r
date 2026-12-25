@@ -106,7 +106,7 @@ impl Game<'_> {
             battle.play_turn().unwrap();
         }
         self.done[0] += 1;
-        battle.finish(&mut self.state, &tables.creatures).unwrap().winner == Some(attacker)
+        battle.finish(&mut self.state, tables).unwrap().winner == Some(attacker)
     }
 
     /// Walk to a tile as far as it goes today, fight and visit on the way. Whether anything
@@ -136,7 +136,7 @@ impl Game<'_> {
     }
 
     fn visit(&mut self, army: ArmyId, object: ObjectId) {
-        for event in objects::visit(&mut self.state, army, object, &mut self.rng) {
+        for event in objects::visit(&mut self.state, army, object, &self.files.tables, &mut self.rng) {
             if let VisitEvent::ChestChoice { object, .. } = event {
                 objects::open_chest(&mut self.state, army, object, false);
             }
@@ -159,7 +159,7 @@ impl Game<'_> {
             for dwelling in (0..8).rev() {
                 let Some(creature) = towns::resident(town.town_type, dwelling) else { continue };
                 let funds = self.state.players[self.state.current_player].resources;
-                let count = towns::affordable(&funds, &self.files.tables.creature_cost(creature), towns::available(&town, dwelling));
+                let count = towns::affordable(&funds, &towns::hire_price(&self.state, id, creature, &self.files.tables), towns::available(&town, dwelling));
                 if count > 0 && towns::hire(&mut self.state, id, dwelling, count, &self.files.tables).is_ok() {
                     self.done[2] += count as u32;
                 }

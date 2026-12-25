@@ -12,6 +12,9 @@ use std::collections::BTreeMap;
 /// How many members an army has room for.
 pub const SLOTS: usize = 7;
 
+/// How many places a hero has for things to wear.
+pub const EQUIPMENT: usize = 14;
+
 /// Identifies an army on the map for the whole game (see `GameState::next_army_id`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct ArmyId(pub u32);
@@ -69,9 +72,10 @@ pub struct Hero {
     /// Permanent bonuses in table units (1 attack = one point of the creature table):
     /// what the map gave the hero, later also visited places.
     pub bonuses: HeroBonuses,
-    /// Artifacts found on the way (`h4_rules::artifacts::KEYWORDS`). Carried only: putting
-    /// them on and what they do isn't there yet.
-    #[serde(default)]
+    /// What the hero wears (`h4_rules::artifacts::KEYWORDS`), by place: the first
+    /// [`EQUIPMENT`] names of `h4_rules::artifacts::SLOTS`. Only this works.
+    pub equipped: [Option<usize>; EQUIPMENT],
+    /// Artifacts that are only carried.
     pub backpack: Vec<usize>,
 }
 
@@ -102,6 +106,7 @@ impl Hero {
             dead: false,
             skills: BTreeMap::new(),
             bonuses: HeroBonuses::default(),
+            equipped: [None; EQUIPMENT],
             backpack: Vec::new(),
         }
     }
@@ -113,6 +118,9 @@ impl Hero {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+// A hero takes much more room than a stack, but there are only seven slots in an army: a
+// `Box` would save nothing worth the trouble.
+#[allow(clippy::large_enum_variant)]
 pub enum Slot {
     Creatures(Stack),
     Hero(Hero),

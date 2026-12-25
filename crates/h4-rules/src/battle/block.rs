@@ -15,7 +15,8 @@ use crate::effects::effect;
 /// Purpose of the die (`203280`).
 const PURPOSE: u32 = 0x11;
 
-/// Chance of the ability, percent (`1eb4db`). Artifacts can set another one (#106).
+/// Chance of the ability, percent (`1eb4db`). It is the same for a hero with a shield that
+/// gives the ability.
 const CHANCE: i32 = 30;
 
 impl BattleState {

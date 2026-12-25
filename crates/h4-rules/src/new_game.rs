@@ -378,6 +378,8 @@ fn army_of(stored: &map_army::Army, placement: Option<&Placement>) -> Army {
                         speed: i32::from(h.speed_bonus),
                         spell_points: i32::from(h.spell_points_bonus),
                     },
+                    equipped: std::array::from_fn(|place| h.equipped.get(place).copied().flatten().map(usize::from)),
+                    backpack: h.backpack.iter().map(|&a| usize::from(a)).collect(),
                     ..Hero::new(class, male)
                 }))
             }
