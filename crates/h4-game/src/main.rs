@@ -3,6 +3,9 @@
 //! player's heroes walk where you click, fight the monsters they walk into, take mines and
 //! treasures, build and hire in towns, until one side has won.
 //!
+//! One person plays against the computer. `H4_HUMANS=0,1`: people play these colors, in turn;
+//! `H4_HUMANS=all`: all of them.
+//!
 //! usage: h4-game [data dir]
 //! mouse: left click — walk there / attack; right drag — scroll; wheel — zoom
 //! keys: arrows/WASD — scroll, -/= — zoom, Space — centre on the army, Tab — next army, U — surface/underground,
@@ -274,6 +277,23 @@ fn give_up<T>(what: &str) -> impl Fn(String) -> T + '_ {
     }
 }
 
+/// The colors that people play, by `H4_HUMANS`; `None`: all that can be played. Without it
+/// the first color that can be played is a person, and the computer plays the others.
+fn human_colors(map: &MapFile) -> Result<Option<Vec<h4_state::Color>>, String> {
+    let playable: Vec<h4_state::Color> = map.header.players.iter().filter(|p| p.playable).map(|p| p.color).collect();
+    let Ok(wanted) = std::env::var("H4_HUMANS") else {
+        return Ok(Some(playable.into_iter().take(1).collect()));
+    };
+    if wanted == "all" {
+        return Ok(None);
+    }
+    let color = |text: &str| {
+        let color = text.trim().parse().ok().filter(|c| playable.contains(c));
+        color.ok_or(format!("{text:?} is not a color people can play here; there are {playable:?}"))
+    };
+    wanted.split(',').map(color).collect::<Result<_, _>>().map(Some)
+}
+
 /// Whose flag an object shows: `None` if it isn't something to own, `Some(None)` if nobody
 /// owns it yet.
 fn flag_color(state: &GameState, id: ObjectId) -> Option<Option<h4_state::Color>> {
@@ -466,10 +486,11 @@ async fn main() {
                     saved.state
                 }
                 None => {
+                    let humans = human_colors(map).unwrap_or_else(give_up("H4_HUMANS"));
                     // what the random objects become, as the game decides at the start
                     let setup = Setup::from_header(&map.header, DIFFICULTY);
                     let placements = place_random_objects(map, &tables, &setup, &mut rng);
-                    let setup = GameSetup { difficulty: DIFFICULTY, humans: None };
+                    let setup = GameSetup { difficulty: DIFFICULTY, humans: humans.as_deref() };
                     new_game::from_map(map, &placements, &setup, &tables, &mut rng, footprints(&res))
                         .unwrap_or_else(|e| give_up("map")(e.to_string()))
                 }

@@ -309,9 +309,79 @@ pub fn find_path(state: &GameState, id: ArmyId, to: Pos, creatures: &[CreatureSt
     if from == to {
         return Some(Vec::new());
     }
+    let search = search(state, army, Some(to), creatures);
+    let mut at = search.reached?;
+    let mut path = vec![at];
+    while let Some(prev) = search.came_from[search.index(at)] {
+        if prev == from {
+            break;
+        }
+        path.push(prev);
+        at = prev;
+    }
+    path.reverse();
+    Some(path)
+}
+
+/// How far everything on its level is from an army. One search for all places, for those who
+/// have to compare many of them.
+pub struct Distances {
+    search: Search,
+    costs: [i32; TERRAIN_TYPES],
+    level: u8,
+}
+
+impl Distances {
+    pub fn from_army(state: &GameState, id: ArmyId, creatures: &[CreatureStats]) -> Option<Distances> {
+        let army = state.army(id)?;
+        let search = search(state, army, None, creatures);
+        Some(Distances { search, costs: army_costs(&army.army, creatures), level: army.at.level })
+    }
+
+    /// Movement points to come into an object, by its nearest door.
+    pub fn to_object(&self, state: &GameState, object: &MapObject) -> Option<i32> {
+        object.doors.iter().filter_map(|d| self.with_last_step(state, d.outside, d.inside)).min()
+    }
+
+    /// Movement points to attack an army on this tile.
+    pub fn to_army(&self, state: &GameState, at: Pos) -> Option<i32> {
+        let beside = DIRECTIONS.iter().map(|&(dr, dc)| Pos { row: at.row + dr, col: at.col + dc, ..at });
+        beside.filter_map(|from| self.with_last_step(state, from, at)).min()
+    }
+
+    fn with_last_step(&self, state: &GameState, from: Pos, to: Pos) -> Option<i32> {
+        if from.level != self.level || !state.map.contains(from) {
+            return None;
+        }
+        let total = self.search.best[self.search.index(from)];
+        let diagonal = from.row != to.row && from.col != to.col;
+        let step = step_cost(&self.costs, state.map.tile(from)?, state.map.tile(to)?, diagonal);
+        i32::try_from(total).ok()?.checked_add(step)
+    }
+}
+
+/// What a search for ways has found, by tile of the level.
+struct Search {
+    size: i32,
+    /// The cost to each tile, `i64::MAX` where there is no way.
+    best: Vec<i64>,
+    came_from: Vec<Option<Pos>>,
+    /// Where the way to the target ends.
+    reached: Option<Pos>,
+}
+
+impl Search {
+    fn index(&self, p: Pos) -> usize {
+        (p.row * self.size + p.col) as usize
+    }
+}
+
+/// Search from where the army stands until `to` is reached, or without it all over the level.
+fn search(state: &GameState, army: &MapArmy, to: Option<Pos>, creatures: &[CreatureStats]) -> Search {
+    let from = army.at;
     // Doors in the way are walked around: only the target is entered.
     // An army standing on the object (some maps have them) is met first.
-    let target = enterable_at(state, to).filter(|_| state.army_at(to).is_none()).map_or(&[][..], |o| &o.doors);
+    let target = to.filter(|&to| state.army_at(to).is_none()).and_then(|to| enterable_at(state, to)).map_or(&[][..], |o| &o.doors);
     let all_doors: HashSet<(Pos, Pos)> =
         state.objects.iter().flat_map(|o| &o.doors).map(|d| (d.outside, d.inside)).collect();
     let costs = army_costs(&army.army, creatures);
@@ -331,7 +401,7 @@ pub fn find_path(state: &GameState, id: ArmyId, to: Pos, creatures: &[CreatureSt
         if total > best[index(here)] {
             continue; // an outdated entry: a cheaper way here was found meanwhile
         }
-        let arrived = if target.is_empty() { here == to } else { target.iter().any(|d| d.inside == here) };
+        let arrived = if target.is_empty() { Some(here) == to } else { target.iter().any(|d| d.inside == here) };
         if arrived {
             reached = Some(here);
             break;
@@ -348,7 +418,7 @@ pub fn find_path(state: &GameState, id: ArmyId, to: Pos, creatures: &[CreatureSt
             } else {
                 match obstacle(state, army, next) {
                     Obstacle::None => true,
-                    Obstacle::Enemy(_) => next == to,
+                    Obstacle::Enemy(_) => Some(next) == to,
                     Obstacle::Impassable | Obstacle::Friend(_) => false,
                 }
             };
@@ -364,17 +434,7 @@ pub fn find_path(state: &GameState, id: ArmyId, to: Pos, creatures: &[CreatureSt
             }
         }
     }
-    let mut at = reached?;
-    let mut path = vec![at];
-    while let Some(prev) = came_from[index(at)] {
-        if prev == from {
-            break;
-        }
-        path.push(prev);
-        at = prev;
-    }
-    path.reverse();
-    Some(path)
+    Search { size, best, came_from, reached }
 }
 
 /// What happened on a walk, in order.
