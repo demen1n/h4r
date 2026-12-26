@@ -10,8 +10,8 @@
 //!
 //! What a player can do: pick one of their armies, walk it, attack by walking onto an
 //! enemy, enter mines, towns and chests, build and hire, end the turn. Visiting works like
-//! attacking: it happens when the figure has arrived. Players who aren't human have no AI
-//! yet and pass their turn at once.
+//! attacking: it happens when the figure has arrived. For players who aren't human
+//! [`MapAi`] gives the orders, and they go the same way, only without windows and questions.
 
 use std::collections::BTreeMap;
 
@@ -24,6 +24,7 @@ use h4_rules::creatures::KEYWORDS;
 use h4_rules::equipment;
 use h4_rules::heroes::CLASSES;
 use h4_rules::magic;
+use h4_rules::map_ai::{self, MapAi};
 use h4_rules::map_battle::MapBattle;
 use h4_rules::movement::{self, MoveEvent, Obstacle};
 use h4_rules::objects::{self, VisitEvent};
@@ -53,6 +54,9 @@ use crate::tavern_window::Guest;
 use crate::windows::{color_name, describe, gem_effect, standing_line, Window, WindowOrder};
 use crate::world::Pos;
 
+/// How much faster than people's armies the computer's walk on screen.
+const COMPUTER_WALKS_FASTER: f32 = 4.;
+
 /// A tile of the shown level in the state's terms. The view only knows column and row.
 fn state_pos(level: u8, p: Pos) -> h4_state::Pos {
     h4_state::Pos { level, row: p.row, col: p.col }
@@ -80,6 +84,8 @@ struct Fight {
     battle: MapBattle,
     attacker: ArmyId,
     enemy: String,
+    /// The computer's color, if it attacks a person: they should hear of it.
+    computer_against_person: Option<h4_state::Color>,
     /// The town or mine the enemy guards: the winner goes on into it.
     guarded: Option<ObjectId>,
     /// `None`: the computer plays both sides and only the result is told.
@@ -119,6 +125,10 @@ pub struct Play {
     agreed_attack: Option<(ArmyId, ArmyId)>,
     /// The same for an object to be visited: (visitor, object).
     pending_visit: Option<(ArmyId, ObjectId)>,
+    /// The computer player whose turn it is; `None` in a person's turn.
+    computer: Option<MapAi>,
+    /// What the computer players did that a person should know, since the last person's turn.
+    news: Vec<String>,
     /// The window over the map. Armies wait while it is open.
     pub window: Option<Window>,
     /// Armies have appeared, gone or changed: their figures must be looked through.
@@ -161,6 +171,8 @@ impl Play {
             pending_attack: None,
             agreed_attack: None,
             pending_visit: None,
+            computer: None,
+            news: Vec::new(),
             window: None,
             figures_stale: false,
             wants_focus: true,
@@ -170,10 +182,7 @@ impl Play {
             message: String::new(),
         };
         play.rebuild_figures(actors, looks);
-        if !play.is_human_turn() {
-            play.end_turn();
-        }
-        play.select_next();
+        play.begin_turn();
         play.ask_for_skill();
         play
     }
@@ -187,8 +196,8 @@ impl Play {
         self.agreed_attack = None;
         self.window = None;
         self.rebuild_figures(actors, looks);
-        self.selected = None;
-        self.select_next();
+        self.news.clear();
+        self.begin_turn();
         self.ask_for_skill();
         self.message = format!("loaded: day {}, {} to move", self.state.day, color_name(self.color()));
     }
@@ -241,8 +250,14 @@ impl Play {
         self.state.players.get(self.state.current_player).is_some_and(|p| p.human)
     }
 
-    /// Something is still being shown (a walk, a battle): new orders wait.
+    /// It isn't the time for a person's orders: something is still being shown, or the
+    /// computer moves.
     pub fn busy(&self) -> bool {
+        self.computer.is_some() && !self.is_over() || self.is_showing()
+    }
+
+    /// Something is still being shown (a walk, a battle).
+    fn is_showing(&self) -> bool {
         self.pending_attack.is_some() || self.pending_visit.is_some() || self.battle.is_some() || self.figures.values().any(Mover::is_moving)
     }
 
@@ -263,6 +278,11 @@ impl Play {
 
     /// Select the current player's next army (the first one if none is selected).
     pub fn select_next(&mut self) {
+        // nobody looks over the computer's shoulder
+        if self.computer.is_some() {
+            self.selected = None;
+            return;
+        }
         let own = self.own_armies();
         let next = match self.selected.and_then(|s| own.iter().position(|&a| a == s)) {
             Some(i) => own.get((i + 1) % own.len()),
@@ -301,12 +321,22 @@ impl Play {
                 return;
             }
         };
+        match events.last() {
+            Some(MoveEvent::OutOfMovement { .. }) => self.message = "no movement left today".into(),
+            Some(MoveEvent::Blocked { .. }) => self.message = "the way is blocked".into(),
+            _ => {}
+        }
+        self.show_walk(id, events);
+    }
+
+    /// The army has walked in the state: its figure follows, and what the way leads to waits
+    /// until it arrives.
+    fn show_walk(&mut self, id: ArmyId, events: Vec<MoveEvent>) {
         let mut steps = Vec::new();
         for e in events {
             match e {
                 MoveEvent::Stepped { to, .. } => steps.push(view_pos(to)),
-                MoveEvent::OutOfMovement { .. } => self.message = "no movement left today".into(),
-                MoveEvent::Blocked { .. } => self.message = "the way is blocked".into(),
+                MoveEvent::OutOfMovement { .. } | MoveEvent::Blocked { .. } => {}
                 MoveEvent::Attack { defender } => self.pending_attack = Some((id, defender)),
                 MoveEvent::Entered { object } => self.pending_visit = Some((id, object)),
             }
@@ -318,8 +348,10 @@ impl Play {
 
     /// Animate the figures, start a battle once its attacker has arrived, and play it.
     pub fn update(&mut self, res: &Resources, actors: &Actors, looks: &ArmyLooks, dt: f32) {
+        // people watch the armies of the computer, but needn't wait long for them
+        let hurry = if self.computer.is_some() { COMPUTER_WALKS_FASTER } else { 1. };
         for f in self.figures.values_mut() {
-            f.update(res, dt);
+            f.update(res, dt * hurry);
         }
         if self.window.is_some() {
             // whatever comes next waits for the answer
@@ -339,14 +371,16 @@ impl Play {
                 self.pending_visit = None;
                 self.visit(visitor, object);
             }
+        } else if self.computer.is_some() && !self.is_showing() && !self.is_over() {
+            self.computer_moves();
         }
-        if self.figures_stale && !self.busy() {
+        if self.figures_stale && !self.is_showing() {
             self.refresh_figures(actors, looks);
         }
         // a player who lost everything in their own turn has nothing more to do
         let out = self.state.players.get(self.state.current_player).is_some_and(|p| !p.alive);
-        if out && !self.busy() && !self.is_over() {
-            self.end_turn();
+        if out && !self.is_showing() && !self.is_over() {
+            self.pass_turn();
         }
         self.ask_for_skill();
     }
@@ -379,8 +413,36 @@ impl Play {
         bank && self.is_human_army(attacker) && self.agreed_attack != Some((attacker, defender))
     }
 
+    /// The computer gives its next order. One a frame: it thinks for a few milliseconds.
+    fn computer_moves(&mut self) {
+        let Some(mut ai) = self.computer.take() else { return };
+        let Some(order) = ai.next(&self.state, &self.tables) else {
+            self.pass_turn();
+            return;
+        };
+        log::debug!("{}: {order:?}", color_name(self.color()));
+        let events = ai.carry_out(&order, &mut self.state, &self.tables, &mut self.rng);
+        self.computer = Some(ai);
+        match order {
+            map_ai::Order::Walk { army, .. } => self.show_walk(army, events),
+            // troops came or went
+            _ => self.figures_stale = true,
+        }
+    }
+
     /// Enter an object that nobody guards (any more).
     fn visit(&mut self, visitor: ArmyId, object: ObjectId) {
+        if !self.is_human_army(visitor) {
+            for event in map_ai::visit(&mut self.state, visitor, object, &self.tables, &mut self.rng) {
+                // what else the computer finds is its secret
+                if let VisitEvent::Captured { object, from: Some(from) } = event {
+                    let name = self.state.object(object).map_or(String::new(), object_name);
+                    self.news.push(format!("{} takes {name} from {}", color_name(self.color()), color_name(from)));
+                }
+            }
+            self.check_standing();
+            return;
+        }
         let events = objects::visit(&mut self.state, visitor, object, &self.tables, &mut self.rng);
         self.tell_visit(visitor, events);
         self.check_standing();
@@ -786,10 +848,19 @@ impl Play {
         Ok(())
     }
 
+    /// A battle couldn't be fought: the computer mustn't try it again and again.
+    fn computer_rests(&mut self, army: ArmyId) {
+        if let Some(ai) = &mut self.computer {
+            ai.rest(army);
+        }
+    }
+
     fn start_battle(&mut self, res: &Resources, attacker: ArmyId, defender: ArmyId) {
         let enemy = self.state.army(defender).map(|a| describe(&a.army)).unwrap_or_default();
         self.agreed_attack = None;
         let guarded = self.state.army(defender).and_then(|a| a.garrison_of);
+        let owner = self.state.army(attacker).and_then(|a| a.owner);
+        let computer_against_person = owner.filter(|_| !self.is_human_army(attacker) && self.is_human_army(defender));
         let (state, creatures, rng) = (&self.state, &self.tables.creatures, &mut self.rng);
         let battle = self
             .battle_data
@@ -797,12 +868,13 @@ impl Play {
         let battle = match battle {
             Ok(battle) => battle,
             Err(e) => {
+                self.computer_rests(attacker);
                 self.message = format!("battle error: {e}");
                 return;
             }
         };
         self.message = format!("fighting {enemy}...");
-        self.battle = Some(Fight { battle, attacker, enemy, guarded, screen: None, waits_for_consent: false });
+        self.battle = Some(Fight { battle, attacker, enemy, computer_against_person, guarded, screen: None, waits_for_consent: false });
         self.open_battle_screen(res);
     }
 
@@ -912,6 +984,7 @@ impl Play {
             Ok(after) => after,
             // the armies stay on the map as they were before the battle
             Err(e) => {
+                self.computer_rests(fight.attacker);
                 self.message = format!("battle error: {e}");
                 return;
             }
@@ -933,6 +1006,14 @@ impl Play {
             Some(_) => format!("lost against {enemy} {numbers}"),
             None => format!("nobody is left after fighting {enemy} {numbers}"),
         };
+        if let Some(color) = fight.computer_against_person {
+            self.message = match after.winner {
+                Some(id) if id == fight.attacker => format!("{} has beaten {enemy} {numbers}", color_name(color)),
+                Some(_) => format!("{} attacked {enemy} and lost {numbers}", color_name(color)),
+                None => format!("nobody is left after {} attacked {enemy} {numbers}", color_name(color)),
+            };
+            self.news.push(self.message.clone());
+        }
         if self.selected.is_some_and(|id| after.removed.contains(&id)) {
             self.selected = None;
             self.select_next();
@@ -943,38 +1024,55 @@ impl Play {
         }
     }
 
-    /// The current player ends the turn. The next human player moves next; the others pass
-    /// at once, as there is no AI yet.
+    /// The person whose turn it is ends it.
     pub fn end_turn(&mut self) {
         if self.busy() || self.is_over() {
             return;
         }
         self.window = None;
+        self.news.clear();
+        self.pass_turn();
+    }
+
+    /// The turn goes to the next player.
+    fn pass_turn(&mut self) {
+        self.computer = None;
         self.message.clear();
-        // at most one round: if nobody is human, we stop somewhere instead of looping
-        for _ in 0..=self.state.players.len() {
-            for event in turns::end_turn(&mut self.state, &self.tables, &mut self.rng) {
-                match event {
-                    TurnEvent::Standing(event) => self.tell_standing(event),
-                    TurnEvent::Revived { army, .. } => {
-                        let owner = self.state.army(army).and_then(|a| a.owner);
-                        self.message = format!("a dead hero of {} is alive again", owner.map_or("nobody", color_name));
-                    }
-                    _ => {}
+        for event in turns::end_turn(&mut self.state, &self.tables, &mut self.rng) {
+            match event {
+                TurnEvent::Standing(event) => {
+                    self.tell_standing(event);
+                    self.news.push(std::mem::take(&mut self.message));
                 }
-            }
-            if self.is_human_turn() || self.is_over() {
-                break;
+                TurnEvent::Revived { army, .. } if self.is_human_army(army) => {
+                    let owner = self.state.army(army).and_then(|a| a.owner);
+                    self.news.push(format!("a dead hero of {} is alive again", owner.map_or("nobody", color_name)));
+                }
+                _ => {}
             }
         }
-        self.selected = None;
-        self.select_next();
-        if !self.is_over() {
-            let turn = format!("day {}, {} to move", self.state.day, color_name(self.color()));
-            self.message = if self.message.is_empty() { turn } else { format!("{turn}; {}", self.message) };
+        if self.is_over() {
+            self.message = self.news.join("; ");
         }
+        self.begin_turn();
         // neutral stacks have grown, armies of towns changed
         self.figures_stale = true;
+    }
+
+    /// The current player begins to move, or goes on after loading.
+    fn begin_turn(&mut self) {
+        self.selected = None;
+        self.computer = (!self.is_human_turn() && !self.is_over()).then(MapAi::new);
+        self.select_next();
+        if self.is_over() {
+            return;
+        }
+        self.message = if self.computer.is_some() {
+            format!("day {}, {} moves...", self.state.day, color_name(self.color()))
+        } else {
+            let turn = format!("day {}, {} to move", self.state.day, color_name(self.color()));
+            std::iter::once(turn).chain(self.news.iter().cloned()).collect::<Vec<_>>().join("; ")
+        };
     }
 
     /// What a click on `p` would do.

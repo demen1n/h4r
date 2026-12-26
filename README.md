@@ -10,7 +10,7 @@ h4r aims to run the original Heroes IV and its expansions on macOS, Linux, and W
 
 The goal is to preserve the original rules and appearance. Convenience features and intentional changes to the original behavior belong behind separate options.
 
-**This is an early development prototype.** Two people at one computer can play a simple map from the first day to victory, but without magic, sieges, a computer opponent on the map, and much else.
+**This is an early development prototype.** You can play a simple map from the first day to victory, against a simple computer opponent or with two people at one computer, but without magic, sieges, and much else.
 
 ![A standalone map from the original game rendered by h4r: roads, terrain transitions, elevation, objects, and a hero](docs/screenshots/adventure-map.jpg)
 
@@ -72,16 +72,16 @@ The project still needs experienced eyes. Independent review of the code and res
 - Reads all 106 standalone `.h4c` maps in the development installation, including their objects, events, scripts, terrain, and heights. Reading scripts does not mean executing them.
 - Displays real adventure maps with animated armies, roads, terrain transitions, and elevation.
 - Implements an initial game state, army movement, turn changes, new days, neutral stack growth, and random object placement.
-- Plays a standalone map from the first day to victory for two people at one computer: towns, mines, dwellings and finds, daily income, saving and loading. An automatic test plays such a game through.
+- Plays a standalone map from the first day to victory, against the computer or with two people at one computer: towns, mines, dwellings and finds, daily income, saving and loading. An automatic test plays such a game through.
 - Fights battles on a real battlefield, by hand on the adventure map and in the [battle sandbox](#battle-sandbox): obstacles, deployment, initiative and morale, movement and zones of control, melee with retaliation, shooting, and heroes in the ranks.
 - Ends battles by the original rules: losses, dead and wounded heroes, experience and levels, necromancy, and the resurrection skill.
-- Has a simple computer opponent for battles. It is our own stand-in, not the original's AI.
+- Has a simple computer opponent, on the map and in battles. It is our own stand-in, not the original's AI.
 - Reads combat animation definitions and provides a viewer using their direction mappings and frame rates.
 - Includes more than 370 tests covering formats, malformed input, rules, and integration with locally installed game data. Many rules are checked against answers recorded by running the original executable's own code.
 
 **An attack on the adventure map opens a battle.** You give orders to your units, heroes included, and the computer moves the monsters; it can also finish the battle for you (`A`). Beside the field is the original's panel (wait, defend, shoot or strike, auto-combat; the other buttons are off for now), and its results window closes the battle. Units walk, strike, shoot, flinch and fall with the original animations (a click or `Space` skips them), and missiles fly, but there is no retreat or surrender. The ground is made from the map around the battle as in the original. There are no spells or sieges. Of the creature abilities, spellcasting and some rare ones do nothing yet; area blows and shots, poison, life drain, stoning, freezing and other effects of a hit work.
 
-There is no original AI, no computer opponent on the adventure map (its players skip their turns), no campaigns, map scripts, or sound playback in the prototype yet. Multiplayer and a map editor are outside the initial release scope.
+There is no original AI, no campaigns, map scripts, or sound playback in the prototype yet. Multiplayer and a map editor are outside the initial release scope.
 
 Reconstructed behavior is documented with its evidence and remaining uncertainties. Passing tests and successfully reading files do not by themselves prove exact compatibility with the original game.
 
@@ -139,7 +139,7 @@ $env:H4_MAP = "C:\Games\Heroes IV\maps\Some Map.h4c"
 cargo run --release -p h4-game -- "C:\Games\Heroes IV\data"
 ```
 
-The prototype can add a test army if the current player has none. All colors that people may play are played by people at this computer, in turn.
+The prototype can add a test army if the current player has none. One person plays the first color that people may play, and the computer plays the others; `H4_HUMANS` lets several people play in turn.
 
 | Control | Action |
 | --- | --- |
@@ -179,6 +179,7 @@ Optional environment variables:
 | `H4_SAVES` | Folder for saved games instead of the usual one of the system |
 | `H4_LEVEL=1` | Open the underground level, if present |
 | `H4_SEED=1` | Set the random seed; the default is `1` |
+| `H4_HUMANS=0,1` | Colors played by people, in turn at this computer; `all` for every color they may play. By default the first one |
 | `H4_START=col,row` | Place a test army near the given tile |
 | `H4_FOOTPRINTS=1` | Outline object footprints |
 | `H4_OVERVIEW=1` | Start with an overview of the map |

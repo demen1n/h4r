@@ -1,0 +1,709 @@
+//! A simple computer player for the adventure map, so that there is someone to play against.
+//!
+//! **This is ours, not the game's.** The original AI (`adventure_ai.cpp`) is to be ported
+//! later. What will stay is the border: an AI looks at the state and gives an [`Order`], one
+//! that a person could give too. The rules know nothing about it, and it has no rights of its
+//! own. (It does see the whole map: there is no fog of war yet.)
+//!
+//! The one who runs the game asks [`MapAi::next`] for an order, carries it out with
+//! [`MapAi::carry_out`], fights the battles a walk leads to, and visits objects with
+//! [`visit`], which also answers the questions objects ask. No order means that the turn is
+//! over.
+//!
+//! How this one thinks:
+//! - towns first: build what brings gold and creatures, have two heroes, hire all that the
+//!   gold is enough for;
+//! - the garrison gives its troops to an army at the door; with a hero of its own it marches
+//!   out. If a strong enemy is near it stays;
+//! - every army goes where it gets the most for the time and the losses it takes. All is
+//!   counted in gold, by rough prices.
+
+use std::collections::HashSet;
+
+use h4_state::army::{Army, ArmyId, MapArmy, Slot, SLOTS};
+use h4_state::map::{Content, MapObject, ObjectId};
+use h4_state::town::{Town, DWELLINGS};
+use h4_state::{Color, GameState, Pos};
+
+use crate::armies::{self, Place};
+use crate::movement::{self, hostile, hostile_garrison, movement_left, Distances, MoveEvent};
+use crate::objects::{self, VisitEvent};
+use crate::random::GlobalRandom;
+use crate::tables::Tables;
+use crate::towns::{self, building, TownError};
+use crate::{heroes, tavern, teachers};
+
+/// What the computer player wants to do.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Order {
+    Build { town: ObjectId, building: usize },
+    /// From a dwelling of a town into its garrison.
+    Hire { town: ObjectId, dwelling: usize, count: i32 },
+    /// From a dwelling on the map into the army at its door.
+    HireOnMap { army: ArmyId, object: ObjectId, count: i32 },
+    /// A hero from the tavern: class, whether male, number among the candidates.
+    HireHero { town: ObjectId, who: (usize, bool, usize) },
+    /// One slot of a garrison joins the army at the door.
+    Join { garrison: ArmyId, slot: usize, army: ArmyId },
+    MarchOut { object: ObjectId },
+    /// The way may be longer than the army can walk today.
+    Walk { army: ArmyId, path: Vec<Pos> },
+}
+
+/// More orders in a turn than any player needs: a guard against going round in circles.
+const MOST_ORDERS: u32 = 400;
+/// A building is saved for if its gold comes together in this many days.
+const SAVING_DAYS: i32 = 2;
+/// Only such buildings ([`building_value`]) are worth waiting for.
+const WORTH_SAVING: i32 = 50;
+/// How many living heroes a player wants, and one or two more for each time it has so much gold.
+const HEROES: usize = 2;
+const GOLD_FOR_MORE_HEROES: i32 = 15_000;
+/// An army attacks those who are this many times weaker.
+const SURE_TO_WIN: f64 = 1.5;
+/// The strength of a hero for each level. Measured: alone against random creatures, the
+/// heroes of "Beyond the lake" (levels 10 and 15, our combat AI on both sides) win half of the
+/// fights that can be won at all when the enemy is worth 30 to 70 a level.
+const HERO_STRENGTH: f64 = 50.;
+/// How much a rival's town is reinforced while an army is on the way, a day.
+const REINFORCED: f64 = 0.25;
+/// What creatures cost for each point of the experience they are worth, in gold. Rough.
+const GOLD_PER_EXPERIENCE: f64 = 4.;
+/// What a unit of each material is worth in gold.
+const MATERIAL_VALUE: [f64; 7] = [1., 100., 100., 200., 200., 200., 200.];
+/// What an artifact of each level is worth (`artifacts::LEVELS`).
+const ARTIFACT_VALUE: [f64; 4] = [500., 2000., 4000., 8000.];
+
+/// The thoughts of a computer player during one turn. Make a new one for every turn.
+#[derive(Debug, Default)]
+pub struct MapAi {
+    given: u32,
+    /// These armies do nothing more today.
+    tired: HashSet<ArmyId>,
+    /// Who has gone where today: once is enough.
+    visited: HashSet<(ArmyId, ObjectId)>,
+    /// What the rules didn't allow. It isn't tried again.
+    refused: HashSet<Order>,
+}
+
+/// How strong an army is: the experience its creatures are worth to the enemy. For a hero the
+/// game gives far more experience than it is worth in a fight, so heroes count by our own
+/// rough measure.
+pub fn strength(army: &Army, tables: &Tables) -> f64 {
+    let worth = |s: &Slot| match s {
+        Slot::Creatures(c) => {
+            let each = tables.creatures.get(c.creature).map_or(0, |c| c.experience);
+            f64::from(c.count) * f64::from(each)
+        }
+        Slot::Hero(h) if h.dead => 0.,
+        Slot::Hero(h) => HERO_STRENGTH * f64::from(h.level.max(1)),
+    };
+    army.slots.iter().flatten().map(worth).sum()
+}
+
+fn has_living_hero(army: &Army) -> bool {
+    army.heroes().any(|h| !h.dead)
+}
+
+/// Whether the army stands at a door of the object.
+fn is_at_door(army: &MapArmy, object: &MapObject) -> bool {
+    army.garrison_of.is_none() && object.doors.iter().any(|d| d.outside == army.at)
+}
+
+/// Whether an army can take in a stack of this kind.
+fn has_room(army: &Army, creature: usize) -> bool {
+    army.slots.iter().any(Option::is_none) || army.stacks().any(|s| s.creature == creature)
+}
+
+impl MapAi {
+    pub fn new() -> MapAi {
+        MapAi::default()
+    }
+
+    /// The next order of the player whose turn it is. `None`: the turn is over.
+    pub fn next(&mut self, state: &GameState, tables: &Tables) -> Option<Order> {
+        if self.given >= MOST_ORDERS {
+            return None;
+        }
+        self.given += 1;
+        let color = state.players.get(state.current_player)?.color;
+        let own = |o: &&MapObject| o.owner == Some(color);
+        for object in state.objects.iter().filter(own) {
+            let Content::Town(town) = &object.content else { continue };
+            if let Some(order) = self.town_order(state, color, object.id, town, tables) {
+                return Some(order);
+            }
+        }
+        for object in state.objects.iter().filter(own) {
+            if let Some(order) = self.garrison_order(state, color, object, tables) {
+                return Some(order);
+            }
+        }
+        for army in state.armies.iter().filter(|a| a.owner == Some(color) && a.garrison_of.is_none()) {
+            if self.tired.contains(&army.id) {
+                continue;
+            }
+            if let Some(order) = self.army_order(state, color, army, tables) {
+                return Some(order);
+            }
+            self.tired.insert(army.id);
+        }
+        None
+    }
+
+    /// Do what was ordered. A walk tells what it met, as [`movement::move_army`] does; battles
+    /// and visits are left to the caller. An order that the rules refuse is not given again.
+    pub fn carry_out(
+        &mut self,
+        order: &Order,
+        state: &mut GameState,
+        tables: &Tables,
+        rng: &mut GlobalRandom,
+    ) -> Vec<MoveEvent> {
+        let done = match order {
+            &Order::Build { town, building } => towns::build(state, town, building, tables).map_err(|e| e.to_string()),
+            &Order::Hire { town, dwelling, count } => {
+                towns::hire(state, town, dwelling, count, tables).map_err(|e| e.to_string())
+            }
+            &Order::HireOnMap { army, object, count } => {
+                objects::hire_from_dwelling(state, army, object, count, tables).map_err(|e| e.to_string())
+            }
+            &Order::HireHero { town, who } => {
+                tavern::hire(state, town, who, tables, rng).map(|_| ()).map_err(|e| e.to_string())
+            }
+            &Order::Join { garrison, slot, army } => {
+                armies::transfer(state, garrison, slot, None, Place::Army(army)).map_err(|e| e.to_string())
+            }
+            &Order::MarchOut { object } => armies::march_out(state, object).map(|_| ()).map_err(|e| e.to_string()),
+            Order::Walk { army, path } => match movement::move_army(state, *army, path, &tables.creatures) {
+                Ok(events) => {
+                    match events.last() {
+                        Some(MoveEvent::Entered { object }) => {
+                            self.visited.insert((*army, *object));
+                        }
+                        Some(MoveEvent::Attack { .. }) => {}
+                        // it came as far as it could
+                        _ => {
+                            self.tired.insert(*army);
+                        }
+                    }
+                    return events;
+                }
+                Err(e) => Err(format!("{e:?}")),
+            },
+        };
+        if let Err(e) = done {
+            log::debug!("the computer's order {order:?} is refused: {e}");
+            self.refused.insert(order.clone());
+            if let Order::Walk { army, .. } = order {
+                self.tired.insert(*army);
+            }
+        }
+        Vec::new()
+    }
+
+    /// The army does nothing more today, for when the caller couldn't do what a walk led to.
+    pub fn rest(&mut self, army: ArmyId) {
+        self.tired.insert(army);
+    }
+
+    fn allowed(&self, order: Order) -> Option<Order> {
+        (!self.refused.contains(&order)).then_some(order)
+    }
+
+    fn town_order(&self, state: &GameState, color: Color, id: ObjectId, town: &Town, tables: &Tables) -> Option<Order> {
+        let funds = state.player(color)?.resources;
+        let wanted = towns::buildings(town.town_type).map(|b| b.number).filter(|&b| {
+            // tomorrow's building is already saved for today
+            matches!(towns::can_build(town, b), Ok(()) | Err(TownError::BuiltToday))
+        });
+        let mut wanted: Vec<(i32, usize)> =
+            wanted.map(|b| (building_value(town, b, funds[0]), b)).filter(|&(value, _)| value > 0).collect();
+        wanted.sort_by_key(|&(value, b)| (-value, b));
+        let cost = |b: usize| tables.buildings.info(town.town_type, b).map(|i| i.cost);
+        if !town.built_today {
+            let build = wanted.iter().find(|&&(_, b)| cost(b).is_some_and(|c| towns::affordable(&funds, &c, 1) == 1));
+            let build = build.and_then(|&(_, building)| self.allowed(Order::Build { town: id, building }));
+            if build.is_some() {
+                return build;
+            }
+        }
+        // if the gold for the best building comes together soon, creatures wait for it
+        let at = state.object(id)?.at;
+        let soon = funds[0] + objects::income(state, color)[0] * SAVING_DAYS;
+        let saved_for = wanted.iter().filter(|&&(value, _)| value >= WORTH_SAVING).filter_map(|&(_, b)| cost(b));
+        let saved = saved_for.filter(|c| c[0] <= soon && (1..7).all(|m| c[m] <= funds[m])).map(|c| c[0]).next();
+        let safe = danger_near(state, color, at, 2., tables) == 0.;
+        let mut to_spend = funds;
+        to_spend[0] -= saved.filter(|_| safe).unwrap_or(0);
+
+        let garrison = state.garrison(id).map(|g| &g.army);
+        let heroes: usize = state
+            .armies
+            .iter()
+            .filter(|a| a.owner == Some(color))
+            .map(|a| a.army.heroes().filter(|h| !h.dead).count())
+            .sum();
+        let room = garrison.is_none_or(|g| g.slots.iter().any(Option::is_none));
+        let wanted_heroes = HEROES + (funds[0] / GOLD_FOR_MORE_HEROES).clamp(0, 2) as usize;
+        if heroes < wanted_heroes && room && tavern::is_open(town).is_ok() {
+            let hero = (0..heroes::BASE_CLASSES.len())
+                .filter_map(|class| Some((tavern::price(town.town_type, class)?, class)))
+                .filter(|&(price, _)| price <= funds[0])
+                .flat_map(|(price, class)| [(price, class, true), (price, class, false)])
+                .filter(|&(_, class, male)| !tavern::candidates(state, class, male, tables).is_empty())
+                .min_by_key(|&(price, class, _)| (price, class));
+            if let Some((_, class, male)) = hero {
+                let order = self.allowed(Order::HireHero { town: id, who: (class, male, 0) });
+                if order.is_some() {
+                    return order;
+                }
+            }
+        }
+
+        // the best creatures first
+        (0..DWELLINGS).rev().find_map(|dwelling| {
+            let creature = towns::resident(town.town_type, dwelling)?;
+            let price = towns::hire_price(state, id, creature, tables);
+            let count = towns::affordable(&to_spend, &price, towns::available(town, dwelling));
+            if count <= 0 || garrison.is_some_and(|g| !has_room(g, creature)) {
+                return None;
+            }
+            self.allowed(Order::Hire { town: id, dwelling, count })
+        })
+    }
+
+    /// What the garrison of an own object does.
+    fn garrison_order(&self, state: &GameState, color: Color, object: &MapObject, tables: &Tables) -> Option<Order> {
+        let garrison = state.garrison(object.id).filter(|g| g.owner == Some(color))?;
+        let own = strength(&garrison.army, tables);
+        let danger = danger_near(state, color, object.at, 2., tables);
+        if own <= 0. {
+            return None;
+        }
+        let field = || state.armies.iter().filter(|a| a.owner == Some(color) && a.garrison_of.is_none());
+        if let Some(army) = field().find(|a| is_at_door(a, object)) {
+            // if they can't beat the enemy together, behind the walls is the better place
+            if own + strength(&army.army, tables) < danger * SURE_TO_WIN {
+                return None;
+            }
+            return (0..SLOTS).find_map(|slot| {
+                let fits = match garrison.army.slots[slot].as_ref()? {
+                    Slot::Creatures(s) => has_room(&army.army, s.creature),
+                    // the hero has a way of its own to go
+                    Slot::Hero(h) => h.dead && army.army.slots.iter().any(Option::is_none),
+                };
+                fits.then(|| self.allowed(Order::Join { garrison: garrison.id, slot, army: army.id }))?
+            });
+        }
+        // somebody has to hold the place if a rival comes
+        if danger > 0. && own < danger * SURE_TO_WIN {
+            return None;
+        }
+        // creatures alone go only if no hero can come for them
+        let led = has_living_hero(&garrison.army) || !field().any(|a| has_living_hero(&a.army));
+        led.then(|| self.allowed(Order::MarchOut { object: object.id }))?
+    }
+
+    fn army_order(&self, state: &GameState, color: Color, army: &MapArmy, tables: &Tables) -> Option<Order> {
+        let funds = state.player(color)?.resources;
+        let at_door = || state.objects.iter().filter(|o| o.owner == Some(color) && is_at_door(army, o));
+        for object in at_door() {
+            let Some((creature, stock)) = objects::dwelling_stock(&object.content) else { continue };
+            let count = towns::affordable(&funds, &towns::hire_price(state, object.id, creature, tables), stock);
+            if count > 0 && has_room(&army.army, creature) {
+                let order = self.allowed(Order::HireOnMap { army: army.id, object: object.id, count });
+                if order.is_some() {
+                    return order;
+                }
+            }
+        }
+        // a night here brings the dead hero back
+        if army.army.heroes().any(|h| h.dead) && at_door().any(|o| matches!(o.content, Content::Town(_))) {
+            return None;
+        }
+        let to = self.best_target(state, color, army, tables)?;
+        let path = movement::find_path(state, army.id, to, &tables.creatures)?;
+        self.allowed(Order::Walk { army: army.id, path })
+    }
+
+    /// Where the army gets the most for its time.
+    fn best_target(&self, state: &GameState, color: Color, army: &MapArmy, tables: &Tables) -> Option<Pos> {
+        let own = strength(&army.army, tables);
+        let distances = Distances::from_army(state, army.id, &tables.creatures)?;
+        let (left, day) = (
+            movement_left(army, &tables.creatures),
+            f64::from(movement::max_movement(&army.army, &tables.creatures).max(1)),
+        );
+        let score = |value: f64, guards: f64, distance: i32, at: Pos| {
+            if guards * SURE_TO_WIN > own {
+                return None;
+            }
+            // the weaker the enemy, the less of us he takes with him
+            let losses = if own > 0. { guards * guards / own * GOLD_PER_EXPERIENCE * 0.3 } else { 0. };
+            let days = f64::from((distance - left).max(0)) / day;
+            let mut score = (value - losses) / (1. + 2. * days + 0.3 * f64::from(distance) / day);
+            if danger_near(state, color, at, 1., tables) > own * 1.3 {
+                score *= 0.1;
+            }
+            (score > 0.).then_some((score, at))
+        };
+        let objects = state.objects.iter().filter(|o| {
+            !o.doors.is_empty() && o.at.level == army.at.level && !self.visited.contains(&(army.id, o.id))
+        });
+        let places = objects.filter_map(|o| {
+            let value = object_value(state, color, army, o, tables);
+            if value <= 0. {
+                return None;
+            }
+            let guards = hostile_garrison(state, o.id, Some(color)).and_then(|id| state.army(id));
+            let guards = guards.map_or(0., |g| strength(&g.army, tables));
+            let distance = distances.to_object(state, o)?;
+            let town = matches!(o.content, Content::Town(_)) && o.owner.is_some();
+            let more = if town { 1. + REINFORCED * f64::from((distance - left).max(0)) / day } else { 1. };
+            score(value, guards * more, distance, o.doors[0].inside)
+        });
+        let enemies = state.armies.iter().filter(|a| {
+            a.garrison_of.is_none() && a.at.level == army.at.level && hostile(state, Some(color), a.owner)
+        });
+        let enemies = enemies.filter_map(|a| {
+            let guards = strength(&a.army, tables);
+            // experience for our heroes, and a rival's army is worth its price
+            let experience = if has_living_hero(&army.army) { guards } else { guards * 0.2 };
+            let value = if a.owner.is_some() { 3000. + guards * GOLD_PER_EXPERIENCE } else { experience };
+            score(value, guards, distances.to_army(state, a.at)?, a.at)
+        });
+        // the first of equals: the same state always gives the same order
+        let best = places.chain(enemies).reduce(|best, next| if next.0 > best.0 { next } else { best });
+        best.map(|(_, at)| at)
+    }
+}
+
+/// How strong the strongest army of a rival is that can come here in so many days, as the
+/// crow flies; 0 without one.
+fn danger_near(state: &GameState, color: Color, at: Pos, days: f64, tables: &Tables) -> f64 {
+    let near = |a: &&MapArmy| {
+        let tiles = (a.at.row - at.row).abs().max((a.at.col - at.col).abs());
+        a.owner.is_some()
+            && a.garrison_of.is_none()
+            && a.at.level == at.level
+            && hostile(state, Some(color), a.owner)
+            && f64::from(tiles * 100) <= f64::from(movement::max_movement(&a.army, &tables.creatures)) * days
+    };
+    state.armies.iter().filter(near).map(|a| strength(&a.army, tables)).fold(0., f64::max)
+}
+
+/// How much a town needs a building; 0: not at all.
+fn building_value(town: &Town, number: usize, gold: i32) -> i32 {
+    match number {
+        b if b <= building::CITY_HALL => 100,
+        // the better creatures first
+        b if is_dwelling(b) => 60 + (b - building::DWELLING) as i32,
+        b if opens_the_way(town, b) => WORTH_SAVING,
+        building::TAVERN => 40,
+        // for the rest there has to be gold to spare
+        _ if gold > 20_000 => 10,
+        _ => 0,
+    }
+}
+
+fn is_dwelling(number: usize) -> bool {
+    (building::DWELLING..building::DWELLING + DWELLINGS).contains(&number)
+}
+
+/// Whether a hall or a dwelling that isn't there yet needs this building, or needs another
+/// one that needs it.
+fn opens_the_way(town: &Town, number: usize) -> bool {
+    towns::buildings(town.town_type).any(|b| {
+        !town.built.contains(b.number)
+            && !b.excludes.is_some_and(|other| town.built.contains(other))
+            && b.needs.iter().any(|any| any.contains(&number))
+            && (b.number <= building::CITY_HALL || is_dwelling(b.number) || opens_the_way(town, b.number))
+    })
+}
+
+/// What an object is worth to this army of `color`, in gold.
+fn object_value(state: &GameState, color: Color, army: &MapArmy, object: &MapObject, tables: &Tables) -> f64 {
+    let hero = has_living_hero(&army.army);
+    let materials = |material: usize, amount: i32| {
+        MATERIAL_VALUE.get(material).map_or(0., |value| value * f64::from(amount))
+    };
+    let artifact = |id: usize| tables.artifacts.get(id).and_then(|a| ARTIFACT_VALUE.get(a.level)).copied().unwrap_or(0.);
+    let own = object.owner == Some(color);
+    let friend = object.owner.is_some() && !hostile(state, Some(color), object.owner);
+    let gold = state.player(color).map_or(0, |p| p.resources[0]);
+    match &object.content {
+        Content::Plain => 0.,
+        Content::Town(_) if own => {
+            let waiting = state.garrison(object.id).map_or(0., |g| strength(&g.army, tables));
+            let dead = army.army.heroes().filter(|h| h.dead).count() as f64;
+            // with nothing better to do, home is a good place
+            let home = if is_at_door(army, object) { 0. } else { 1. + waiting * GOLD_PER_EXPERIENCE };
+            home + dead * 5000.
+        }
+        Content::Dwelling { creature, .. } if own => {
+            let stock = objects::dwelling_stock(&object.content).map_or(0, |(_, n)| n);
+            let count = towns::affordable(
+                &state.player(color).map_or([0; 7], |p| p.resources),
+                &towns::hire_price(state, object.id, *creature, tables),
+                stock,
+            );
+            if has_room(&army.army, *creature) && !is_at_door(army, object) {
+                f64::from(count * tables.creatures.get(*creature).map_or(0, |c| c.experience)) * GOLD_PER_EXPERIENCE
+            } else {
+                0.
+            }
+        }
+        Content::Town(_) | Content::Dwelling { .. } | Content::Mine { .. } | Content::Weekly { .. } if own || friend => 0.,
+        Content::Town(_) => 30_000.,
+        Content::Dwelling { .. } => 3000.,
+        // a week of its work
+        Content::Mine { material } => materials(*material, objects::MINE_PRODUCTION[*material] * 7),
+        Content::Weekly { amount, material, .. } if hero => materials(*material, *amount) * 2.,
+        Content::Pile { material, amount } => materials(*material, *amount),
+        Content::Campfire { gold, material, amount } => f64::from(*gold) + materials(*material, *amount),
+        Content::Chest { gold } => f64::from(*gold),
+        Content::Artifact { artifact: id } if hero => artifact(*id),
+        Content::Wagon { .. } if hero => 1000.,
+        Content::Gem(_) if hero => 3000.,
+        Content::School { .. } if gold < teachers::SCHOOL_FEE * 2 => 0.,
+        Content::Teacher { .. } | Content::Shrine { .. } | Content::School { .. } => {
+            if teachers::pupils(state, army.id, object.id, tables).is_empty() { 0. } else { 2500. }
+        }
+        Content::Bank(bank) => {
+            let treasure: f64 = (0..).zip(bank.materials).map(|(material, amount)| materials(material, amount)).sum();
+            treasure + if hero { bank.artifacts.iter().map(|&a| artifact(a)).sum() } else { 0. }
+        }
+        // the rest is for heroes
+        _ => 0.,
+    }
+}
+
+/// Visit an object as [`objects::visit`] does, and answer what it asks.
+pub fn visit(
+    state: &mut GameState,
+    army: ArmyId,
+    object: ObjectId,
+    tables: &Tables,
+    rng: &mut GlobalRandom,
+) -> Vec<VisitEvent> {
+    // the best hero gets the good things
+    let best = |state: &GameState, slots: &[usize]| {
+        let level = |slot: &usize| match state.army(army).map(|a| &a.army.slots[*slot]) {
+            Some(Some(Slot::Hero(h))) if !h.dead => Some(h.level),
+            _ => None,
+        };
+        slots.iter().copied().filter(|s| level(s).is_some()).max_by_key(|s| level(s))
+    };
+    let mut events = Vec::new();
+    for event in objects::visit(state, army, object, tables, rng) {
+        match event {
+            VisitEvent::ChestChoice { object, .. } => {
+                let color = state.army(army).and_then(|a| a.owner);
+                let gold = color.and_then(|c| state.player(c)).map_or(0, |p| p.resources[0]);
+                events.extend(objects::open_chest(state, army, object, gold > 5000));
+            }
+            VisitEvent::GemChoice { object, .. } => {
+                if let Some(slot) = best(state, &std::array::from_fn::<_, SLOTS, _>(|slot| slot)) {
+                    events.extend(objects::use_gem(state, army, object, slot));
+                }
+            }
+            VisitEvent::AltarChoice { object } => {
+                if let Some(hero_slot) = best(state, &teachers::pupils(state, army, object, tables)) {
+                    if let Ok(skill) = teachers::use_altar(state, army, object, hero_slot, rng) {
+                        events.push(VisitEvent::SkillLearned { hero_slot, skill });
+                    }
+                }
+            }
+            VisitEvent::SchoolChoice { object } => {
+                for hero_slot in teachers::pupils(state, army, object, tables) {
+                    // without the gold they go on as they are
+                    if let Ok(skill) = teachers::attend_school(state, army, object, hero_slot, tables, rng) {
+                        events.push(VisitEvent::SkillLearned { hero_slot, skill });
+                    }
+                }
+            }
+            other => events.push(other),
+        }
+    }
+    events
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::creatures::CreatureStats;
+    use h4_state::army::{Hero, Stack};
+    use h4_state::map::{AdventureMap, Door};
+    use h4_state::Player;
+
+    fn at(row: i32, col: i32) -> Pos {
+        Pos { level: 0, row, col }
+    }
+
+    /// Every creature alike: worth 10 experience and 10 gold.
+    fn tables() -> Tables {
+        let creature = CreatureStats {
+            keyword: String::new(),
+            name: String::new(),
+            level: 1,
+            hit_points: 10,
+            damage_low: 1,
+            damage_high: 2,
+            attack: 10,
+            defense: 10,
+            speed: 5,
+            movement: 20,
+            shots: 0,
+            weekly_growth: 14,
+            alignment: 0,
+            experience: 10,
+        };
+        Tables { creatures: vec![creature; 74], creature_costs: vec![[10, 0, 0, 0, 0, 0, 0]; 74], ..Tables::default() }
+    }
+
+    fn game() -> GameState {
+        let player = |color| Player {
+            color,
+            team: color,
+            human: false,
+            resources: [1000, 0, 0, 0, 0, 0, 0],
+            gold_fraction: 0,
+            alive: true,
+        };
+        GameState::new(AdventureMap::new(24, 1), vec![player(0), player(1)])
+    }
+
+    /// A one-tile object, entered from the tile below it.
+    fn put(g: &mut GameState, pos: Pos, owner: Option<Color>, content: Content) -> ObjectId {
+        g.add_object(MapObject {
+            id: ObjectId(0),
+            model: String::new(),
+            type_name: String::new(),
+            at: pos,
+            owner,
+            map_index: None,
+            blocks: vec![pos],
+            doors: vec![Door { outside: at(pos.row + 1, pos.col), inside: pos }],
+            content,
+        })
+    }
+
+    fn army(g: &mut GameState, owner: Option<Color>, pos: Pos, count: i32) -> ArmyId {
+        let id = g.add_army(owner, pos, Army::of(&[Stack { creature: 0, count }]));
+        movement::refresh_movement(g.army_mut(id).unwrap(), &tables().creatures);
+        id
+    }
+
+    /// Where the first walk ordered leads to.
+    fn goal(g: &GameState) -> Option<Pos> {
+        match MapAi::new().next(g, &tables()) {
+            Some(Order::Walk { path, .. }) => path.last().copied(),
+            other => {
+                assert_eq!(other, None);
+                None
+            }
+        }
+    }
+
+    #[test]
+    fn goes_for_what_is_near_and_beatable() {
+        let mut g = game();
+        army(&mut g, Some(0), at(12, 12), 50);
+        assert_eq!(goal(&g), None, "nothing to do on an empty map");
+        put(&mut g, at(12, 20), None, Content::Mine { material: 0 });
+        let near = put(&mut g, at(12, 9), None, Content::Mine { material: 0 });
+        assert_eq!(goal(&g), Some(at(12, 9)));
+        // guards it can't beat for sure
+        g.add_garrison(near, Army::of(&[Stack { creature: 0, count: 45 }]));
+        assert_eq!(goal(&g), Some(at(12, 20)));
+    }
+
+    #[test]
+    fn a_mine_of_its_own_needs_no_visit() {
+        let mut g = game();
+        army(&mut g, Some(0), at(12, 12), 50);
+        put(&mut g, at(12, 9), Some(0), Content::Mine { material: 0 });
+        assert_eq!(goal(&g), None);
+    }
+
+    #[test]
+    fn a_strong_rival_keeps_it_away() {
+        let mut g = game();
+        army(&mut g, Some(0), at(12, 4), 50);
+        put(&mut g, at(12, 10), None, Content::Pile { material: 0, amount: 1000 });
+        put(&mut g, at(4, 1), None, Content::Pile { material: 0, amount: 500 });
+        assert_eq!(goal(&g), Some(at(12, 10)), "the better pile");
+        army(&mut g, Some(1), at(12, 23), 200);
+        assert_eq!(goal(&g), Some(at(4, 1)), "the safer pile");
+    }
+
+    #[test]
+    fn garrisons_join_or_march_out() {
+        let mut g = game();
+        let tables = tables();
+        let mine = put(&mut g, at(12, 9), Some(0), Content::Mine { material: 0 });
+        let garrison = g.add_garrison(mine, Army::of(&[Stack { creature: 0, count: 30 }])).unwrap();
+        assert_eq!(MapAi::new().next(&g, &tables), Some(Order::MarchOut { object: mine }));
+        // a rival too strong for it is near: it stays inside
+        let rival = army(&mut g, Some(1), at(12, 16), 100);
+        assert_eq!(MapAi::new().next(&g, &tables), None);
+        g.remove_army(rival);
+        let field = army(&mut g, Some(0), at(13, 9), 10);
+        let mut ai = MapAi::new();
+        let order = ai.next(&g, &tables).unwrap();
+        assert_eq!(order, Order::Join { garrison, slot: 0, army: field });
+        ai.carry_out(&order, &mut g, &tables, &mut GlobalRandom::new(1));
+        assert_eq!(g.army(field).unwrap().army.stacks().next().unwrap().count, 40);
+        assert_eq!(ai.next(&g, &tables), None);
+    }
+
+    #[test]
+    fn a_refused_order_is_not_given_again() {
+        let mut g = game();
+        let tables = tables();
+        let mine = put(&mut g, at(12, 9), Some(0), Content::Mine { material: 0 });
+        g.add_garrison(mine, Army::of(&[Stack { creature: 0, count: 30 }]));
+        // somebody's army stands in front of the door
+        army(&mut g, None, at(13, 9), 500);
+        let mut ai = MapAi::new();
+        let order = ai.next(&g, &tables).unwrap();
+        assert_eq!(order, Order::MarchOut { object: mine });
+        assert!(ai.carry_out(&order, &mut g, &tables, &mut GlobalRandom::new(1)).is_empty());
+        assert_eq!(ai.next(&g, &tables), None);
+    }
+
+    #[test]
+    fn answers_a_chest_by_its_purse() {
+        let tables = tables();
+        for (gold, learns) in [(100, false), (50_000, true)] {
+            let mut g = game();
+            g.players[0].resources[0] = gold;
+            let mut led = Army::default();
+            led.slots[0] = Some(Slot::Hero(Hero::new(0, true)));
+            let id = g.add_army(Some(0), at(13, 9), led);
+            let chest = put(&mut g, at(12, 9), None, Content::Chest { gold: 1000 });
+            visit(&mut g, id, chest, &tables, &mut GlobalRandom::new(1));
+            assert!(g.object(chest).is_none(), "it is opened");
+            assert_eq!(g.players[0].resources[0] == gold, learns);
+        }
+    }
+
+    #[test]
+    fn distances_agree_with_paths() {
+        let mut g = game();
+        let id = army(&mut g, Some(0), at(12, 12), 50);
+        let mine = put(&mut g, at(5, 5), None, Content::Mine { material: 0 });
+        let tables = tables();
+        let distances = Distances::from_army(&g, id, &tables.creatures).unwrap();
+        // 5 diagonal steps, 1 or 2 straight ones around the corner, and into the door from below
+        let path = movement::find_path(&g, id, at(5, 5), &tables.creatures).unwrap();
+        let mut from = at(12, 12);
+        let mut cost = 0;
+        for to in path {
+            cost += if from.row != to.row && from.col != to.col { 150 } else { 100 };
+            from = to;
+        }
+        assert_eq!(distances.to_object(&g, g.object(mine).unwrap()), Some(cost));
+    }
+}
