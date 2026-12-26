@@ -127,6 +127,8 @@ fn in_triangle(p: Vec2, a: Vec2, b: Vec2, c: Vec2) -> bool {
 struct Animation {
     frames: Vec<Texture2D>,
     area: Area,
+    /// The first frame alone, without its shadow.
+    body: Area,
     offset: Vec2,
     fps: u8,
     /// See [`Clip::key_frame`].
@@ -244,6 +246,7 @@ fn load_animation(
     Some(Animation {
         frames,
         area,
+        body: sequence.frames.first().map_or(area, |frame| frame.rect),
         offset: vec2((sequence.offset.0 + model.offset.0) as f32, (sequence.offset.1 + model.offset.1) as f32),
         fps: described.frames_per_second.max(1),
         key_frame: described.key_frame,
@@ -367,6 +370,34 @@ impl UnitPicture<'_> {
     /// The footprint corner, on the nearest cell while walking.
     fn cell(&self) -> (i32, i32) {
         (self.shown.corner.0.round() as i32, self.shown.corner.1.round() as i32)
+    }
+}
+
+/// A picture closer than this to the edges of another one is still hidden behind it.
+const COVER_MARGIN: f32 = 15.;
+/// How much is left of the color of a unit that stands in the way: 8 of 15.
+const SEE_THROUGH: f32 = 8. / 15.;
+
+/// A unit's picture for the question who hides whom.
+struct Silhouette {
+    id: UnitId,
+    area: macroquad::math::Rect,
+    /// Larger is nearer (`1f68f0`): the middle of the footprint, large units a little nearer.
+    depth: f32,
+}
+
+impl Silhouette {
+    fn depth(corner: (f32, f32), size: u8) -> f32 {
+        corner.0 + corner.1 + f32::from(size) + f32::from(size.saturating_sub(4))
+    }
+
+    /// Whether the other one is behind this one and can't be seen past it (`176520`).
+    fn hides(&self, other: &Silhouette) -> bool {
+        self.depth > other.depth
+            && self.area.left() - COVER_MARGIN <= other.area.left()
+            && self.area.right() + COVER_MARGIN >= other.area.right()
+            && self.area.top() - COVER_MARGIN <= other.area.top()
+            && self.area.bottom() + COVER_MARGIN >= other.area.bottom()
     }
 }
 
@@ -509,7 +540,19 @@ impl BattleView {
 
         // Bodies lie on the ground, whoever stands there stands over them.
         for picture in &fallen {
-            draw_unit(res, &mut self.sprites, picture, &self.relief, layout, clock);
+            draw_unit(res, &mut self.sprites, picture, &self.relief, layout, clock, 1.);
+        }
+
+        // Whoever hides the active unit or a target is seen through while the player chooses.
+        // Trees and rocks are not: in the game only units and parts of a castle are.
+        let mut see_through: Vec<UnitId> = Vec::new();
+        if !self.playback.is_playing() {
+            let silhouettes: Vec<Silhouette> =
+                standing.iter().filter_map(|p| silhouette(res, &mut self.sprites, p, &self.relief)).collect();
+            let chosen = |s: &&Silhouette| marks.active == Some(s.id) || marks.targets.contains(&s.id);
+            for hidden in silhouettes.iter().filter(chosen) {
+                see_through.extend(silhouettes.iter().filter(|s| s.hides(hidden)).map(|s| s.id));
+            }
         }
 
         // Units and scenery pieces far to near, by the screen y of their near corner.
@@ -540,7 +583,10 @@ impl BattleView {
         for (_, picture) in &upright {
             match picture {
                 Upright::Part(part, at) => draw_part(part, *at, layout.origin, layout.scale, clock),
-                Upright::Unit(unit) => draw_unit(res, &mut self.sprites, unit, &self.relief, layout, clock),
+                Upright::Unit(picture) => {
+                    let alpha = if see_through.contains(&picture.unit.id) { SEE_THROUGH } else { 1. };
+                    draw_unit(res, &mut self.sprites, picture, &self.relief, layout, clock, alpha);
+                }
                 Upright::Effect(effect) => draw_effect(res, &mut self.sprites, effect, layout),
             }
         }
@@ -616,6 +662,19 @@ fn draw_grid(battle: &BattleState, colors: &GridColors, relief: &Relief, layout:
     }
 }
 
+/// The picture of a unit at rest. The game takes the frame shown when somebody is chosen;
+/// always the first one keeps ours from blinking.
+fn silhouette(res: &Resources, sprites: &mut Sprites, picture: &UnitPicture, relief: &Relief) -> Option<Silhouette> {
+    let model = picture.unit.model_name().ok()?;
+    let anim = sprites.animation(res, &model, "wait", picture.shown.facing)?;
+    let at = picture.feet(relief) + anim.offset + vec2(anim.body.left as f32, anim.body.top as f32);
+    Some(Silhouette {
+        id: picture.unit.id,
+        area: macroquad::math::Rect::new(at.x, at.y, anim.body.width() as f32, anim.body.height() as f32),
+        depth: Silhouette::depth(picture.shown.corner, picture.size),
+    })
+}
+
 fn draw_unit(
     res: &Resources,
     sprites: &mut Sprites,
@@ -623,6 +682,7 @@ fn draw_unit(
     relief: &Relief,
     layout: &Layout,
     clock: f32,
+    alpha: f32,
 ) {
     let Ok(model) = picture.unit.model_name() else { return };
     let facing = picture.shown.facing;
@@ -635,12 +695,12 @@ fn draw_unit(
         Some(frame) => frame.min(anim.frames.len() - 1),
         None => (clock * f32::from(anim.fps)) as usize % anim.frames.len(),
     };
-    draw_frame(anim, frame, picture.feet(relief), layout, 1.);
+    draw_frame(anim, frame, picture.feet(relief), layout, alpha);
     // The game computes the colours in between; laying the new ones over the old ones more
     // and more looks the same and needs no new pictures.
     if let Some((tint, share)) = picture.shown.tint {
         if let Some(anim) = sprites.tinted(res, &model, action, facing, tint) {
-            draw_frame(anim, frame, picture.feet(relief), layout, share);
+            draw_frame(anim, frame, picture.feet(relief), layout, share * alpha);
         }
     }
 }
@@ -690,6 +750,22 @@ mod tests {
     use super::*;
     use h4_rules::battle::ground::BattleGround;
     use h4_rules::random::CombatRandom;
+
+    #[test]
+    fn only_a_nearer_unit_that_covers_another_hides_it() {
+        let unit = |corner: (f32, f32), size, x, y, w, h| Silhouette {
+            id: UnitId(0),
+            area: macroquad::math::Rect::new(x, y, w, h),
+            depth: Silhouette::depth(corner, size),
+        };
+        let small = unit((40., 40.), 3, 100., 100., 40., 60.);
+        let large = unit((44., 44.), 6, 90., 110., 80., 90.); // ten pixels too low, which is allowed
+        assert!(large.hides(&small));
+        assert!(!small.hides(&large));
+        assert!(!unit((44., 44.), 6, 90., 116., 80., 90.).hides(&small));
+        assert!(!unit((30., 30.), 6, 90., 90., 80., 90.).hides(&small)); // behind it
+        assert!(!small.hides(&small));
+    }
 
     #[test]
     fn a_cell_is_found_under_its_own_center() {
