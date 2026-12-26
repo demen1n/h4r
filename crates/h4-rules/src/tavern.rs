@@ -13,6 +13,7 @@ use crate::magic;
 use crate::movement::raw_movement;
 use crate::random::GlobalRandom;
 use crate::skills::prepare_map_hero;
+use crate::special_buildings;
 use crate::standard_heroes::{ChosenHero, Roster};
 use crate::tables::Tables;
 use crate::towns::{building::TAVERN, own_town, pay, set_garrison, TownError};
@@ -98,7 +99,7 @@ pub fn hire(
         town.days_to_hero = DAYS_BETWEEN_HEROES;
     }
     let pupils = magic::pupils(state, id, None);
-    magic::teach(state, id, &pupils, &tables.spells);
+    special_buildings::welcome(state, id, &pupils, tables);
     Ok(slot)
 }
 

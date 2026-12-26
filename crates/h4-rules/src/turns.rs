@@ -159,7 +159,7 @@ mod tests {
     }
 
     fn player(color: u8) -> Player {
-        Player { color, team: color, human: true, resources: [0; 7], alive: true }
+        Player { color, team: color, human: true, resources: [0; 7], gold_fraction: 0, alive: true }
     }
 
     #[test]

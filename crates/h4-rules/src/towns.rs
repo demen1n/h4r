@@ -16,6 +16,7 @@ use crate::artifact_effects::{self, Does};
 use crate::magic;
 use crate::movement::raw_movement;
 use crate::random::GlobalRandom;
+use crate::special_buildings;
 use crate::tables::Tables;
 
 /// Numbers of the game's enum of buildings (keywords at VA `0x97dcf8`) the rules ask about.
@@ -33,7 +34,15 @@ pub mod building {
     pub const MAGE_GUILD_1: usize = 20;
     /// They teach the spells of the two schools next to the town's own.
     pub const LIBRARIES: [usize; 2] = [25, 26];
+    pub const TREASURY: usize = 31;
+    pub const NECROMANCY_AMPLIFIER: usize = 33;
+    pub const ACADEMY: usize = 34;
+    pub const TRAINING_GROUNDS: usize = 35;
+    pub const MANA_VORTEX: usize = 36;
+    pub const GROVE: usize = 39;
     pub const BREEDING_PIT: usize = 40;
+    pub const MAGIC_DAMPENER: usize = 41;
+    pub const ARENA: usize = 42;
 }
 use building::*;
 
@@ -285,6 +294,7 @@ pub fn new_town(
         forbidden: BuildingSet::default(),
         built_today: false,
         days_to_hero: 0,
+        days_to_vortex: 0,
         population: [0; DWELLINGS],
         guild: Vec::new(),
     };
@@ -354,13 +364,22 @@ pub fn income(town: &Town) -> i32 {
 /// dwellings fill up. In a town of nobody (`499c10`) part of the people join the garrison.
 pub fn new_day(state: &mut GameState, id: ObjectId, tables: &Tables) {
     let garrison = state.garrison(id).map(|a| a.id);
+    let owner = state.object(id).and_then(|o| o.owner);
+    let owned = owner.is_some();
+    // the grail of Might helps the other towns of its owner too
+    let might_grail = owner.is_some_and(|color| special_buildings::has_grail(state, color, STRONGHOLD));
     let Some(object) = state.object_mut(id) else { return };
-    let owned = object.owner.is_some();
     let Content::Town(town) = &mut object.content else { return };
     town.built_today = false;
     town.days_to_hero = town.days_to_hero.saturating_sub(1);
-    // the bonuses of the grail and of a hero with Nobility aren't there yet
-    let bonus = if town.built.contains(BREEDING_PIT) { 50 } else { 0 };
+    town.days_to_vortex = town.days_to_vortex.saturating_sub(1);
+    // (`4984d0`) the bonus of a hero with Nobility isn't there yet
+    let mut bonus = if town.built.contains(BREEDING_PIT) { 50 } else { 0 };
+    if town.town_type == STRONGHOLD && town.built.contains(GRAIL) {
+        bonus += 100;
+    } else if might_grail {
+        bonus += 25;
+    }
     for index in 0..DWELLINGS {
         if town.built.contains(DWELLING + index) {
             let growth = weekly_growth(town.town_type, index, tables);
@@ -472,9 +491,13 @@ pub enum TownError {
     /// The garrison has no slot left.
     NoRoom,
     NoTavern,
+    NoVortex,
+    /// The mana vortex was used less than a week ago.
+    VortexRests,
     /// A hero was hired here less than a week ago.
     HeroNotYet,
-    /// Heroes of this class don't come to this town, or there is no such one.
+    /// Heroes of this class don't come to this town, there is no such one, or the vortex can't
+    /// help this one.
     NoSuchHero,
 }
 
@@ -490,8 +513,10 @@ impl std::fmt::Display for TownError {
             TownError::NotEnoughCreatures => "not so many creatures to hire",
             TownError::NoRoom => "no room in the garrison",
             TownError::NoTavern => "there is no tavern",
+            TownError::NoVortex => "there is no mana vortex",
+            TownError::VortexRests => "the mana vortex needs a week to recover",
             TownError::HeroNotYet => "no new hero has come to the tavern yet",
-            TownError::NoSuchHero => "no such hero in this tavern",
+            TownError::NoSuchHero => "no such hero here",
         })
     }
 }
@@ -546,9 +571,9 @@ pub fn build(state: &mut GameState, id: ObjectId, number: usize, tables: &Tables
             town.population[index] = (weekly_growth(town_type, index, tables) + 1) * POPULATION_UNIT / 2;
         }
     }
-    // a new level of the guild is read at once by the heroes of the garrison
+    // whatever is new, the heroes of the garrison try it at once
     let garrison: Vec<ArmyId> = state.garrison(id).map(|a| a.id).into_iter().collect();
-    magic::teach(state, id, &garrison, &tables.spells);
+    special_buildings::welcome(state, id, &garrison, tables);
     Ok(())
 }
 

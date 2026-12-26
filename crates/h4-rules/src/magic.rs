@@ -365,6 +365,7 @@ mod tests {
             forbidden: BuildingSet::default(),
             built_today: false,
             days_to_hero: 0,
+            days_to_vortex: 0,
             population: [0; DWELLINGS],
             guild,
         }

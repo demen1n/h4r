@@ -66,7 +66,7 @@ fn army(slots: Vec<Slot>) -> Army {
 
 /// A game with a person's army and one of nobody.
 fn game(ours: Vec<Slot>, theirs: Vec<Slot>) -> (GameState, ArmyId, ArmyId) {
-    let player = Player { color: 0, team: 0, human: true, resources: [0; 7], alive: true };
+    let player = Player { color: 0, team: 0, human: true, resources: [0; 7], gold_fraction: 0, alive: true };
     let mut state = GameState::new(AdventureMap::new(8, 1), vec![player]);
     let a = state.add_army(Some(0), Pos { level: 0, row: 1, col: 1 }, army(ours));
     let d = state.add_army(None, Pos { level: 0, row: 1, col: 2 }, army(theirs));

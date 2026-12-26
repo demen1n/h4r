@@ -140,7 +140,7 @@ pub fn from_map(
             let team = map.header.teams.iter().position(|mask| mask >> p.color & 1 == 1);
             // a color in no team plays for itself: numbers after those of the map's teams
             let team = team.map_or(map.header.teams.len() as u8 + p.color, |t| t as u8);
-            Player { color: p.color, team, human, resources: starting_resources(human, setup.difficulty), alive: true }
+            Player { color: p.color, team, human, resources: starting_resources(human, setup.difficulty), gold_fraction: 0, alive: true }
         })
         .collect();
     let mut state = GameState::new(ground(map), players);

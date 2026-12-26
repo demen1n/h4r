@@ -117,7 +117,7 @@ fn choices_of_people_and_others() {
     use h4_state::army::{Army, Slot};
     use h4_state::{map::AdventureMap, GameState, Player, Pos};
 
-    let player = Player { color: 0, team: 0, human: true, resources: [0; 7], alive: true };
+    let player = Player { color: 0, team: 0, human: true, resources: [0; 7], gold_fraction: 0, alive: true };
     let mut state = GameState::new(AdventureMap::new(4, 1), vec![player]);
     // one step away from a crusader: tactics and life magic
     let hero = Hero { level: 12, skill_choices: 1, skills: skills("0:3,4:2,9:1,21:2"), ..Hero::new(0, true) };

@@ -54,6 +54,7 @@ pub mod portraits;
 pub mod random;
 pub mod save;
 pub mod skills;
+pub mod special_buildings;
 pub mod spells;
 pub mod standard_heroes;
 pub mod standing;

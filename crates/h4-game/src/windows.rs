@@ -13,6 +13,7 @@ use h4_rules::creatures::{KEYWORDS, TOWN_TYPES};
 use h4_rules::heroes::CLASSES;
 use h4_rules::magic::LEVELS;
 use h4_rules::objects::dwelling_stock;
+use h4_rules::special_buildings;
 use h4_rules::tables::Tables;
 use h4_rules::towns::{self, building, TownError};
 use h4_state::army::{Army, ArmyId, Hero, Slot, SLOTS};
@@ -48,6 +49,8 @@ pub enum Window {
     Troops { object: Option<ObjectId>, other: Option<ArmyId>, army: Option<ArmyId> },
     /// Which hero of the army takes the power of a gem.
     Gem { army: ArmyId, object: ObjectId, gem: Gem },
+    /// Which hero in the town drinks from its mana vortex.
+    Vortex { town: ObjectId },
     Chest { army: ArmyId, object: ObjectId, gold: i32, experience: i32 },
     /// The hero in this slot has gained a level and learns a skill.
     Skill { army: ArmyId, slot: usize },
@@ -87,6 +90,7 @@ pub enum WindowOrder {
     /// The spells: the book of the hero shown, or the guild of the town shown.
     Spells,
     Tavern,
+    Vortex,
     /// In the tavern: the hero shown is hired, or one of the other gender is shown.
     HireHero,
     OtherGender,
@@ -167,37 +171,46 @@ impl WindowArt {
             }
             Window::Tavern { town, guest } => self.tavern.show(town, guest, scene, &mut self.portraits, ui),
             Window::Guild { town, page } => self.magic.show_guild(town, page, scene, ui),
-            Window::Gem { army, gem, .. } => self.show_gem(army, gem, scene, ui, corner),
+            Window::Gem { army, gem, .. } => {
+                let title = format!("{}: which hero?", gem_effect(gem));
+                self.show_heroes(&[army], &title, scene, ui, corner)
+            }
+            Window::Vortex { town } => {
+                let title = "Twice the spell points: which hero?";
+                let armies = scene.state.object(town).and_then(|o| o.owner);
+                let armies = armies.map_or(Vec::new(), |color| special_buildings::guests(scene.state, town, color));
+                self.show_heroes(&armies, title, scene, ui, corner)
+            }
             Window::End { team } => show_end(team, scene, ui, corner),
         };
         ui.cover(ui.screen.top_band(ui.screen.size.y));
         order
     }
 
-    /// The living heroes of the army; a click on one gives the gem to that hero.
-    fn show_gem(&mut self, army: ArmyId, gem: Gem, scene: &Scene, ui: &mut Ui, corner: Vec2) -> Option<WindowOrder> {
-        /// Room for one hero.
-        const WIDTH: f32 = 138.;
+    /// The living heroes of these armies; a click chooses one. The slots of the second army
+    /// follow those of the first.
+    fn show_heroes(&mut self, armies: &[ArmyId], title: &str, scene: &Scene, ui: &mut Ui, corner: Vec2) -> Option<WindowOrder> {
         let area = Rect::new(corner.x, corner.y + 190., 800., 200.);
         ui.screen.fill(area, PANEL);
-        let title = format!("{}: which hero?", gem_effect(gem));
         let line = Rect::new(area.x, area.y + 12., area.w, 40.);
-        scene.fonts.title.draw_centered(&ui.screen, &title, line, Ink::light(YELLOW));
-        let members = &scene.state.army(army)?.army;
+        scene.fonts.title.draw_centered(&ui.screen, title, line, Ink::light(YELLOW));
         let mut heroes = Vec::new();
-        for (slot, member) in members.slots.iter().enumerate() {
+        let members = armies.iter().filter_map(|&id| scene.state.army(id)).flat_map(|a| &a.army.slots);
+        for (slot, member) in members.enumerate() {
             match member {
                 Some(Slot::Hero(hero)) if !hero.dead => heroes.push((slot, hero)),
                 _ => {}
             }
         }
-        let left = area.x + (area.w - heroes.len() as f32 * WIDTH) / 2.;
+        // room for one hero; many of them stand closer
+        let width = (area.w / heroes.len().max(1) as f32).min(138.);
+        let left = area.x + (area.w - heroes.len() as f32 * width) / 2.;
         let mut order = None;
         for (i, (slot, hero)) in heroes.into_iter().enumerate() {
-            let at = vec2(left + i as f32 * WIDTH, area.y + 62.);
-            self.portraits.draw_hero(scene.res, &ui.screen, hero, PortraitSize::Small, at + vec2(WIDTH / 2., 34.));
-            let button = Rect::new(at.x + 2., at.y + 74., WIDTH - 4., 26.);
-            if text_button(ui, scene, ("gem_hero", slot), button, &format!("{}, {}", hero_name(hero), hero.level)) {
+            let at = vec2(left + i as f32 * width, area.y + 62.);
+            self.portraits.draw_hero(scene.res, &ui.screen, hero, PortraitSize::Small, at + vec2(width / 2., 34.));
+            let button = Rect::new(at.x + 2., at.y + 74., width - 4., 26.);
+            if text_button(ui, scene, ("choose_hero", slot), button, &format!("{}, {}", hero_name(hero), hero.level)) {
                 order = Some(WindowOrder::Choose(slot));
             }
         }
@@ -237,6 +250,9 @@ impl WindowArt {
             }
             if response.clicked && state == Err(TownError::AlreadyBuilt) && b == building::TAVERN {
                 order = Some(WindowOrder::Tavern);
+            }
+            if response.clicked && state == Err(TownError::AlreadyBuilt) && b == building::MANA_VORTEX {
+                order = Some(WindowOrder::Vortex);
             }
             let keyword = towns::building(town.town_type, b).map_or("", |b| b.keyword);
             if let (Some(pictures), Some(place)) = (pictures.as_ref(), self.buildings.place("thumbnail")) {

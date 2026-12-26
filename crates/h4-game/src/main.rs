@@ -149,6 +149,7 @@ impl Order {
             "spells" => Some(WindowOrder::Spells),
             "bookmark" => Some(WindowOrder::Choose(number(1)?)),
             "tavern" => Some(WindowOrder::Tavern),
+            "vortex" => Some(WindowOrder::Vortex),
             "class" => Some(WindowOrder::Choose(number(1)?)),
             "gender" => Some(WindowOrder::OtherGender),
             "recruit" => Some(WindowOrder::HireHero),
@@ -325,7 +326,7 @@ fn test_game(res: &Resources) -> (GameState, World, Vec<Placed>) {
     }
     let objects = place_objects(res, &mut world);
 
-    let player = Player { color: 0, team: 0, human: true, resources: [0; 7], alive: true };
+    let player = Player { color: 0, team: 0, human: true, resources: [0; 7], gold_fraction: 0, alive: true };
     let mut state = GameState::new(world.ground(), vec![player]);
     state.add_army(Some(0), h4_state::Pos { level: 0, row: hero_at.row, col: hero_at.col }, test_army());
     for (model, col, row, count) in monsters {

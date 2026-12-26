@@ -10,6 +10,7 @@ use h4_rules::creatures::CreatureStats;
 use h4_rules::movement::{self, MoveEvent};
 use h4_rules::objects::{self, VisitEvent};
 use h4_rules::random::GlobalRandom;
+use h4_rules::special_buildings::{self, Gift};
 use h4_rules::standard_heroes::StandardHeroes;
 use h4_rules::tables::Tables;
 use h4_rules::tavern;
@@ -49,7 +50,7 @@ fn tables() -> Tables {
 }
 
 fn game() -> GameState {
-    let player = |color| Player { color, team: color, human: true, resources: [1000, 0, 0, 0, 0, 0, 0], alive: true };
+    let player = |color| Player { color, team: color, human: true, resources: [1000, 0, 0, 0, 0, 0, 0], gold_fraction: 0, alive: true };
     GameState::new(AdventureMap::new(12, 1), vec![player(0), player(1)])
 }
 
@@ -76,6 +77,7 @@ fn town(built: &[usize]) -> Town {
         forbidden: BuildingSet::default(),
         built_today: false,
         days_to_hero: 0,
+        days_to_vortex: 0,
         population: [0; 8],
         guild: Vec::new(),
     }
@@ -581,4 +583,84 @@ fn a_tavern_has_a_hero_a_week() {
     }
     assert_eq!(tavern::hire(&mut g, id, (druid, false, 0), &tables, &mut rng), Ok(1));
     assert_eq!(g.players[0].resources[0], 500);
+}
+
+/// A knight in the garrison of a town of player 0.
+fn knight_in(g: &mut GameState, id: ObjectId) -> ArmyId {
+    let mut army = Army::default();
+    army.slots[0] = Some(Slot::Hero(Hero::new(0, true)));
+    towns::set_garrison(g, id, army);
+    g.garrison(id).unwrap().id
+}
+
+fn hero_of(g: &GameState, army: ArmyId) -> &Hero {
+    g.army(army).unwrap().army.heroes().next().unwrap()
+}
+
+#[test]
+fn special_buildings_make_a_hero_better_once() {
+    use building::{ACADEMY, ARENA, GROVE, TRAINING_GROUNDS};
+    let mut g = game();
+    let first = put(&mut g, Some(0), Content::Town(town(&[ACADEMY, TRAINING_GROUNDS])));
+    let knight = knight_in(&mut g, first);
+    let gifts = special_buildings::welcome(&mut g, first, &[knight], &tables());
+    assert_eq!(gifts, [(knight, 0, Gift::Building(ACADEMY)), (knight, 0, Gift::Building(TRAINING_GROUNDS))]);
+    let hero = hero_of(&g, knight);
+    assert_eq!((hero.experience, hero.bonuses.attack), (1000, 3));
+    assert!(hero.level > 1 && hero.skill_choices == hero.level - 1);
+    assert_eq!(special_buildings::welcome(&mut g, first, &[knight], &tables()), [], "twice in one town");
+
+    // the same building of another town works again
+    let second = put(&mut g, Some(0), Content::Town(town(&[ARENA, GROVE, TRAINING_GROUNDS])));
+    assert_eq!(special_buildings::welcome(&mut g, second, &[knight], &tables()).len(), 3);
+    let bonuses = hero_of(&g, knight).bonuses;
+    assert_eq!((bonuses.attack, bonuses.defense, bonuses.spell_points), (6, 3, 3));
+
+    // and nothing for the dead
+    let third = put(&mut g, Some(0), Content::Town(town(&[ARENA])));
+    if let Some(Slot::Hero(hero)) = &mut g.army_mut(knight).unwrap().army.slots[0] {
+        hero.dead = true;
+    }
+    assert_eq!(special_buildings::welcome(&mut g, third, &[knight], &tables()), []);
+}
+
+#[test]
+fn a_mana_vortex_works_once_a_week() {
+    let mut g = game();
+    let id = put(&mut g, Some(0), Content::Town(town(&[building::MANA_VORTEX])));
+    let knight = knight_in(&mut g, id);
+    let most = h4_rules::magic::most_points(hero_of(&g, knight));
+    assert!(most > 0);
+    assert_eq!(special_buildings::use_vortex(&mut g, id, knight, 1), Err(TownError::NoSuchHero));
+    assert_eq!(special_buildings::use_vortex(&mut g, id, knight, 0), Ok(()));
+    assert_eq!(hero_of(&g, knight).spell_points, 2 * most);
+    for _ in 0..7 {
+        assert_eq!(special_buildings::use_vortex(&mut g, id, knight, 0), Err(TownError::VortexRests));
+        towns::new_day(&mut g, id, &tables());
+    }
+    assert_eq!(special_buildings::use_vortex(&mut g, id, knight, 0), Err(TownError::NoSuchHero), "it is still full");
+}
+
+#[test]
+fn a_treasury_brings_a_tenth_in_a_week() {
+    let mut g = game();
+    put(&mut g, Some(0), Content::Town(town(&[building::TREASURY])));
+    g.players[0].resources[0] = 10000;
+    (0..7).for_each(|_| special_buildings::pay_interest(&mut g));
+    assert_eq!(g.players[0].resources[0], 11000);
+    assert_eq!(g.players[1].resources[0], 1000, "no treasury");
+}
+
+#[test]
+fn some_buildings_work_from_afar() {
+    use building::{GRAIL, MAGIC_DAMPENER, NECROMANCY_AMPLIFIER};
+    let mut g = game();
+    let first = put(&mut g, Some(0), Content::Town(town(&[MAGIC_DAMPENER, NECROMANCY_AMPLIFIER])));
+    let knight = knight_in(&mut g, first);
+    let resistance = |g: &GameState| special_buildings::dampening(g, g.army(knight).unwrap());
+    assert_eq!((resistance(&g), special_buildings::necromancy_bonus(&g, 0)), (10, 10));
+    put(&mut g, Some(0), Content::Town(town(&[MAGIC_DAMPENER, NECROMANCY_AMPLIFIER, GRAIL])));
+    assert_eq!((resistance(&g), special_buildings::necromancy_bonus(&g, 0)), (19, 20));
+    assert_eq!(special_buildings::necromancy_bonus(&g, 1), 0);
+    assert!(special_buildings::has_grail(&g, 0, HAVEN) && !special_buildings::has_grail(&g, 1, HAVEN));
 }

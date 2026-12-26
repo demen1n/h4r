@@ -34,7 +34,7 @@ use crate::random::{CombatDice, CombatRandom};
 use crate::spells::SpellTable;
 
 /// Version of our JSON fixture, not the original game's saved-battle format.
-pub const SNAPSHOT_VERSION: u32 = 12;
+pub const SNAPSHOT_VERSION: u32 = 13;
 
 /// Stable within one battle. Also the occupant ID in the collision grid and the
 /// ID passed to combat dice. IDs are never vector indices or adventure army IDs.
@@ -98,6 +98,9 @@ pub struct Body {
     pub abilities: Vec<u8>,
     /// So many hits more will do nothing to it (an artifact, `+0xa6c`).
     pub absorbs_hits: i32,
+    /// Magic resistance a hero has from the towns of its player, percent (`+0x384` of the
+    /// field by side).
+    pub dampening: i32,
     /// Poison from hits whose damage isn't applied yet.
     pub pending_poison: i32,
     /// Poison, plague have already hurt it this round.
@@ -122,6 +125,7 @@ impl Body {
             influence: Influence::default(),
             abilities: Vec::new(),
             absorbs_hits: 0,
+            dampening: 0,
             pending_poison: 0,
             poison_done: false,
             plague_done: false,
@@ -690,6 +694,13 @@ impl BattleState {
     }
     pub fn set_spells(&mut self, spells: SpellTable) {
         self.data.spells = spells;
+    }
+    /// What the towns of each side's player add to the magic resistance of its heroes,
+    /// percent: attacker, defender. Creatures get nothing (`23e230` doesn't look at it).
+    pub fn set_dampening(&mut self, percent: [i32; 2]) {
+        for unit in &mut self.data.units {
+            unit.body.dampening = percent[side_index(unit.side)];
+        }
     }
     /// For the other modules of the battle rules: they keep what `validate` checks.
     pub(super) fn unit_mut(&mut self, id: UnitId) -> Result<&mut BattleUnit, String> {

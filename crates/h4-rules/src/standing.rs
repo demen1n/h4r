@@ -103,7 +103,7 @@ mod tests {
     const AT: Pos = Pos { level: 0, row: 1, col: 1 };
 
     fn player(color: u8) -> Player {
-        Player { color, team: color, human: true, resources: [0; 7], alive: true }
+        Player { color, team: color, human: true, resources: [0; 7], gold_fraction: 0, alive: true }
     }
 
     fn town(owner: Option<u8>) -> MapObject {
@@ -123,6 +123,7 @@ mod tests {
                 forbidden: BuildingSet::default(),
                 built_today: false,
                 days_to_hero: 0,
+                days_to_vortex: 0,
                 population: [0; 8],
                 guild: Vec::new(),
             }),

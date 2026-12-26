@@ -76,6 +76,8 @@ pub struct Hero {
     /// Permanent bonuses in table units (1 attack = one point of the creature table):
     /// what the map gave the hero, later also visited places.
     pub bonuses: HeroBonuses,
+    /// Towns and their buildings that have already made the hero better: each does it once.
+    pub taught_in: BTreeSet<(ObjectId, usize)>,
     /// What the hero wears (`h4_rules::artifacts::KEYWORDS`), by place: the first
     /// [`EQUIPMENT`] names of `h4_rules::artifacts::SLOTS`. Only this works.
     pub equipped: [Option<usize>; EQUIPMENT],
@@ -112,6 +114,7 @@ impl Hero {
             spells: BTreeSet::new(),
             spell_points: 0,
             bonuses: HeroBonuses::default(),
+            taught_in: BTreeSet::new(),
             equipped: [None; EQUIPMENT],
             backpack: Vec::new(),
         }

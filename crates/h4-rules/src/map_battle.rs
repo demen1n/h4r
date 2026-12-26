@@ -22,6 +22,7 @@ use crate::battle::{settle, Aftermath, BattleState};
 use crate::combat_ai::decide_with;
 use crate::creatures::CreatureStats;
 use crate::random::GlobalRandom;
+use crate::special_buildings;
 use crate::tables::Tables;
 
 /// A guard against two sides that can't reach each other: far more rounds than a real
@@ -57,7 +58,8 @@ impl MapBattle {
         // (#222), so for now it's the ground of the banks.
         let place = BattlePlace { at: d.at, on_bridge: false, siege: false };
         let ground = BattleGround::from_map(&state.map, place, seed);
-        let (battle, scenery) = start(a, d, creatures, &ground, seed, files)?;
+        let (mut battle, scenery) = start(a, d, creatures, &ground, seed, files)?;
+        battle.set_dampening([a, d].map(|army| special_buildings::dampening(state, army)));
         Ok(MapBattle { battle, scenery, heights: ground.heights, attacker, defender })
     }
 

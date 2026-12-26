@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 
 /// Version of the state layout. Saved games will store it, so an old save can be told
 /// apart from a new one; raise it whenever a field changes meaning or is added.
-pub const VERSION: u32 = 7;
+pub const VERSION: u32 = 8;
 
 /// Player color as in the game and its maps: 0..=5. Objects with no owner have `None`
 /// in our state (the maps store 6 for "nobody").
@@ -49,6 +49,8 @@ pub struct Player {
     /// plays it is chosen when the game starts; for now a playable color is human.
     pub human: bool,
     pub resources: Resources,
+    /// Gold a treasury has earned that isn't worth a whole coin yet, in 1/256 of one.
+    pub gold_fraction: i32,
     /// Still in the game: false once the player has lost.
     pub alive: bool,
 }

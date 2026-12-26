@@ -18,6 +18,7 @@ use crate::battle::outcome::{give_experience, HeroGain};
 use crate::equipment;
 use crate::placement::{weekly_gift, windmill_gift};
 use crate::random::GlobalRandom;
+use crate::special_buildings::{self, Gift};
 use crate::tables::Tables;
 use crate::towns::{self, TownError};
 
@@ -44,8 +45,8 @@ pub enum VisitEvent {
     GemChoice { object: ObjectId, gem: Gem },
     /// A gem made a hero better.
     Improved { gem: Gem, hero_slot: usize },
-    /// A hero learned these spells in a town.
-    LearnedSpells { army: ArmyId, slot: usize, spells: Vec<u8> },
+    /// A town taught a hero something.
+    TownGave { army: ArmyId, slot: usize, gift: Gift },
     /// A town or a dwelling of the player: its window can be opened.
     Opened { object: ObjectId },
     /// Only a hero can take this.
@@ -69,12 +70,11 @@ fn give(state: &mut GameState, color: Color, material: usize, amount: i32) {
 /// Army `army` has come through a door of `object`, and nobody hostile guards it.
 pub fn visit(state: &mut GameState, army: ArmyId, object: ObjectId, tables: &Tables, rng: &mut GlobalRandom) -> Vec<VisitEvent> {
     let mut events = enter(state, army, object, tables, rng);
-    // Only a town has something to teach. (In the game the rest of what a town does for its
-    // guests comes here too.)
+    // Only a town does something for its guests.
     if events.contains(&VisitEvent::Opened { object }) {
         let pupils = magic::pupils(state, object, Some(army));
-        let learned = magic::teach(state, object, &pupils, &tables.spells);
-        events.extend(learned.into_iter().map(|(army, slot, spells)| VisitEvent::LearnedSpells { army, slot, spells }));
+        let gifts = special_buildings::welcome(state, object, &pupils, tables);
+        events.extend(gifts.into_iter().map(|(army, slot, gift)| VisitEvent::TownGave { army, slot, gift }));
     }
     events
 }
@@ -218,6 +218,7 @@ fn pay_weekly(state: &mut GameState, id: ObjectId, rng: &mut GlobalRandom) -> Op
 /// The new day of every object (`d8c00`): mines and mills pay, dwellings and towns fill up.
 pub fn new_day(state: &mut GameState, tables: &Tables, rng: &mut GlobalRandom) {
     let earned = state.players.iter().map(|p| (p.color, income(state, p.color))).collect::<Vec<_>>();
+    special_buildings::pay_interest(state);
     for id in state.objects.iter().map(|o| o.id).collect::<Vec<_>>() {
         let Some(object) = state.object_mut(id) else { continue };
         let owned = object.owner.is_some();
