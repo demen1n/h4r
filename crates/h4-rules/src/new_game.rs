@@ -14,6 +14,7 @@ use h4_state::army::{Army, Hero, HeroBonuses, Slot, Stack, SLOTS};
 use h4_state::map::{AdventureMap, Content, Door, Gem, MapObject, ObjectId, Tile};
 use h4_state::{Color, GameState, Player, Pos, Resources};
 
+use crate::banks;
 use crate::battle::rewards::experience_for_level;
 use crate::creatures::{KEYWORDS, TOWN_TYPES};
 use crate::objects::STOCK_UNIT;
@@ -149,6 +150,7 @@ pub fn from_map(
     state.difficulty = setup.difficulty;
     state.allowed_skills = body.allowed_skills.unwrap_or(u64::MAX);
     state.heroes_used = placements.heroes_used.clone();
+    state.artifacts_used = placements.artifacts_used.clone();
 
     let mut guilds = GuildDraw::new(&tables.spells, body.allowed_spells.as_ref());
     for (i, o) in body.objects.iter().enumerate() {
@@ -209,6 +211,7 @@ pub fn from_map(
                     content,
                 });
                 towns::set_garrison(&mut state, id, garrison);
+                banks::fill(&mut state, id, tables, rng);
             }
         }
     }
@@ -330,6 +333,7 @@ fn content_of(
             let skill = (0u8..).zip(TEACHERS).find(|(_, t)| *t == p.major);
             alone(skill.map_or(Content::Plain, |(skill, _)| Content::Teacher { skill }))
         }
+        "creature_bank" => alone(banks::new_bank(&p.major, tables).map_or(Content::Plain, Content::Bank)),
         "school" => alone(teachers::school(&p.major, p.school_skills).unwrap_or(Content::Plain)),
         "creature_dwelling" => {
             let name = p.major.trim_end_matches("_dwelling").replace('_', " ");

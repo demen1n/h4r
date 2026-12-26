@@ -32,7 +32,7 @@ use crate::artifacts::{self, ArtifactPool};
 use crate::creatures::{self, CreatureStats, TOWN_TYPES};
 use crate::heroes::BASE_CLASSES;
 use crate::random::GlobalRandom;
-use h4_state::HeroesUsed;
+use h4_state::{ArtifactsUsed, HeroesUsed};
 
 use crate::standard_heroes::{ChosenHero, Roster};
 use crate::tables::Tables;
@@ -87,6 +87,8 @@ pub struct Placements {
     pub armies: BTreeMap<usize, ArmyPlacement>,
     /// The heroes that are on the map now.
     pub heroes_used: HeroesUsed,
+    /// The artifacts that have been given out.
+    pub artifacts_used: ArtifactsUsed,
 }
 
 impl Placement {
@@ -314,7 +316,12 @@ pub fn place_random_objects(
             state.fill(i, p, rng);
         }
     }
-    Placements { objects: state.result, armies: state.armies, heroes_used: state.roster.into_used() }
+    Placements {
+        objects: state.result,
+        armies: state.armies,
+        heroes_used: state.roster.into_used(),
+        artifacts_used: state.artifacts.into_used(),
+    }
 }
 
 struct State<'a> {

@@ -69,7 +69,10 @@ fn new_day(state: &mut GameState, tables: &Tables, rng: &mut GlobalRandom, event
     state.day += 1;
     events.push(TurnEvent::NewDay { day: state.day });
     objects::new_day(state, tables, rng);
-    // garrisons of towns get their recruits from the town instead (`499c10`)
+    // garrisons of towns get their recruits from the town instead (`499c10`), and the guards of
+    // a bank have grown with it
+    let banks: Vec<_> =
+        state.objects.iter().filter(|o| matches!(o.content, Content::Bank(_))).map(|o| Some(o.id)).collect();
     let town_ids: Vec<_> =
         state.objects.iter().filter(|o| matches!(o.content, Content::Town(_))).map(|o| Some(o.id)).collect();
     for town in town_ids.iter().flatten() {
@@ -77,7 +80,7 @@ fn new_day(state: &mut GameState, tables: &Tables, rng: &mut GlobalRandom, event
     }
     for army in &mut state.armies {
         // monsters belonging to nobody grow; the game checks the stack has no owner
-        if army.owner.is_none() && !town_ids.contains(&army.garrison_of) {
+        if army.owner.is_none() && !town_ids.contains(&army.garrison_of) && !banks.contains(&army.garrison_of) {
             for slot in 0..SLOTS {
                 let Some(Slot::Creatures(stack)) = &mut army.army.slots[slot] else { continue };
                 let Some(stats) = creatures.get(stack.creature) else { continue };

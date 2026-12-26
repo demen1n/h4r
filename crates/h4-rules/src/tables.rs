@@ -5,6 +5,7 @@ use h4_state::Resources;
 
 use crate::artifacts::{self, ArtifactInfo};
 use crate::creatures::{self, CreatureStats, KEYWORDS};
+use crate::banks::{self, BankKind};
 use crate::magic::{self, SpellInfo};
 use crate::skills::SkillTable;
 use crate::standard_heroes::StandardHeroes;
@@ -23,6 +24,8 @@ pub struct Tables {
     pub heroes: StandardHeroes,
     /// By spell number.
     pub spells: Vec<SpellInfo>,
+    /// Kinds of creature banks.
+    pub banks: Vec<BankKind>,
 }
 
 impl Tables {
@@ -38,8 +41,10 @@ impl Tables {
                 columns.read(row.ok_or(format!("table.creatures has no {k:?}"))?)
             })
             .collect::<Result<_, _>>()?;
+        let creatures = creatures::in_enum_order(&creatures::from_table(creature_table)?)?;
         Ok(Tables {
-            creatures: creatures::in_enum_order(&creatures::from_table(creature_table)?)?,
+            banks: banks::from_table(&read("creature_banks")?, &creatures)?,
+            creatures,
             creature_costs,
             buildings: BuildingTable::from_table(&read("buildings")?)?,
             skills: SkillTable::read(&read("skills")?, &read("skill_weights")?)?,

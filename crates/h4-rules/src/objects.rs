@@ -7,7 +7,7 @@
 //! battle first; the winner calls [`visit`] again.
 //!
 //! Those that teach are in [`crate::teachers`]. Not here yet: everything else one can visit
-//! (fountains, banks, towers...).
+//! (fountains, towers...).
 
 use h4_state::army::{Army, ArmyId, Skill, Slot};
 use h4_state::map::{Content, Gem, ObjectId};
@@ -15,6 +15,7 @@ use h4_state::{Color, GameState, Resources};
 
 use crate::magic;
 use crate::artifact_effects::{worn_effects, Does};
+use crate::banks;
 use crate::battle::outcome::{give_experience, HeroGain};
 use crate::equipment;
 use crate::placement::{weekly_gift, windmill_gift};
@@ -62,6 +63,8 @@ pub enum VisitEvent {
     SpellLearned { hero_slot: usize, spell: u8 },
     /// There is a teacher but nobody here it could teach. A shrine still tells its spell.
     NobodyLearns { spell: Option<u8> },
+    /// A creature bank that somebody has emptied, and nobody has settled in it again.
+    BankEmpty,
     /// Only a hero can take this.
     NeedsHero,
     /// An ally's, or nothing to do here.
@@ -141,6 +144,35 @@ fn enter(state: &mut GameState, army: ArmyId, object: ObjectId, tables: &Tables,
                 [only] => use_gem(state, army, object, only),
                 _ => vec![VisitEvent::GemChoice { object, gem }],
             }
+        }
+        // its guards are beaten
+        Content::Bank(mut bank) => {
+            let (materials, found) = banks::plunder(&mut bank, hero.is_some());
+            let waiting = !bank.artifacts.is_empty();
+            if let Some(o) = state.object_mut(object) {
+                o.content = Content::Bank(bank);
+            }
+            let mut events = Vec::new();
+            for (material, amount) in materials.into_iter().enumerate().filter(|&(_, amount)| amount > 0) {
+                give(state, color, material, amount);
+                events.push(received(material, amount));
+            }
+            if let Some(hero_slot) = hero {
+                for artifact in found {
+                    if let Some(Some(Slot::Hero(h))) = state.army_mut(army).map(|a| &mut a.army.slots[hero_slot]) {
+                        equipment::give(h, artifact, &tables.artifacts);
+                    }
+                    events.push(VisitEvent::Found { artifact, hero_slot });
+                }
+            }
+            // In the game creatures carry artifacts too (#302); here those wait for a hero.
+            if waiting {
+                events.push(VisitEvent::NeedsHero);
+            }
+            if events.is_empty() {
+                events.push(VisitEvent::BankEmpty);
+            }
+            events
         }
         Content::Teacher { .. } | Content::Shrine { .. } | Content::School { .. } => {
             if hero.is_none() {
@@ -246,6 +278,7 @@ pub fn new_day(state: &mut GameState, tables: &Tables, rng: &mut GlobalRandom) {
             Content::Dwelling { creature, stock } if owned => {
                 *stock += tables.creatures.get(*creature).map_or(0, |c| c.weekly_growth);
             }
+            Content::Bank(_) => banks::new_day(state, id, tables, rng),
             Content::Weekly { days_left, .. } => {
                 *days_left = days_left.saturating_sub(1);
                 if *days_left == 0 {
