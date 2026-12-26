@@ -14,9 +14,10 @@ use h4_rules::heroes::CLASSES;
 use h4_rules::magic::LEVELS;
 use h4_rules::objects::dwelling_stock;
 use h4_rules::special_buildings;
+use h4_rules::teachers::{self, SCHOOL_FEE};
 use h4_rules::tables::Tables;
 use h4_rules::towns::{self, building, TownError};
-use h4_state::army::{Army, ArmyId, Hero, Slot, SLOTS};
+use h4_state::army::{Army, ArmyId, Hero, Skill, Slot, SLOTS};
 use h4_state::map::{Content, Gem, ObjectId};
 use h4_state::town::{Town, DWELLINGS};
 use h4_state::{Color, GameState, Resources as Funds, Standing};
@@ -49,6 +50,10 @@ pub enum Window {
     Troops { object: Option<ObjectId>, other: Option<ArmyId>, army: Option<ArmyId> },
     /// Which hero of the army takes the power of a gem.
     Gem { army: ArmyId, object: ObjectId, gem: Gem },
+    /// Which hero learns from an altar of this primary skill.
+    Altar { army: ArmyId, object: ObjectId, skill: u8 },
+    /// Which heroes pay for a lesson in a library or a veterans' guild.
+    School { army: ArmyId, object: ObjectId },
     /// Which hero in the town drinks from its mana vortex.
     Vortex { town: ObjectId },
     Chest { army: ArmyId, object: ObjectId, gold: i32, experience: i32 },
@@ -96,7 +101,7 @@ pub enum WindowOrder {
     OtherGender,
     /// Another pair of pages of a book, or this hero of the tavern.
     TurnTo(usize),
-    /// The hero in this slot of the army is to take the gem or to be shown, or a hero learns this one of the
+    /// The hero in this slot of the army is to take the gem, to learn or to be shown, or a hero learns this one of the
     /// offered skills, or this bookmark of a spell book, or a class in the tavern.
     Choose(usize),
     Learn,
@@ -139,6 +144,29 @@ pub struct Scene<'a> {
     pub tables: &'a Tables,
 }
 
+/// A hero to be chosen: its number for [`WindowOrder::Choose`], and a word about it.
+struct HeroChoice<'a> {
+    slot: usize,
+    hero: &'a Hero,
+    note: String,
+}
+
+/// The living heroes of these armies. The slots of the second army follow those of the first.
+fn living_heroes<'a>(scene: &Scene<'a>, armies: &[ArmyId]) -> Vec<HeroChoice<'a>> {
+    let members = armies.iter().filter_map(|&id| scene.state.army(id)).flat_map(|a| &a.army.slots);
+    let choice = |(slot, member): (usize, &'a Option<Slot>)| match member {
+        Some(Slot::Hero(hero)) if !hero.dead => Some(HeroChoice { slot, hero, note: String::new() }),
+        _ => None,
+    };
+    members.enumerate().filter_map(choice).collect()
+}
+
+/// The heroes of the army whom an altar or a school can teach.
+fn pupils<'a>(scene: &Scene<'a>, army: ArmyId, object: ObjectId) -> Vec<HeroChoice<'a>> {
+    let slots = teachers::pupils(scene.state, army, object, scene.tables);
+    living_heroes(scene, &[army]).into_iter().filter(|c| slots.contains(&c.slot)).collect()
+}
+
 impl WindowArt {
     pub fn load(res: &Resources) -> Result<WindowArt, String> {
         Ok(WindowArt {
@@ -173,13 +201,26 @@ impl WindowArt {
             Window::Guild { town, page } => self.magic.show_guild(town, page, scene, ui),
             Window::Gem { army, gem, .. } => {
                 let title = format!("{}: which hero?", gem_effect(gem));
-                self.show_heroes(&[army], &title, scene, ui, corner)
+                self.show_heroes(living_heroes(scene, &[army]), &title, scene, ui, corner)
+            }
+            Window::Altar { army, object, skill } => {
+                let name = scene.tables.skills.name(Skill { skill, mastery: 0 });
+                let mut heroes = pupils(scene, army, object);
+                for choice in &mut heroes {
+                    let lesson = teachers::altar_lesson(choice.hero, skill);
+                    choice.note = lesson.map_or(String::new(), |s| scene.tables.skills.name(s).to_string());
+                }
+                self.show_heroes(heroes, &format!("An altar ({name}): which hero learns?"), scene, ui, corner)
+            }
+            Window::School { army, object } => {
+                let title = format!("A lesson costs {SCHOOL_FEE} gold: who learns?");
+                self.show_heroes(pupils(scene, army, object), &title, scene, ui, corner)
             }
             Window::Vortex { town } => {
                 let title = "Twice the spell points: which hero?";
                 let armies = scene.state.object(town).and_then(|o| o.owner);
                 let armies = armies.map_or(Vec::new(), |color| special_buildings::guests(scene.state, town, color));
-                self.show_heroes(&armies, title, scene, ui, corner)
+                self.show_heroes(living_heroes(scene, &armies), title, scene, ui, corner)
             }
             Window::End { team } => show_end(team, scene, ui, corner),
         };
@@ -187,32 +228,29 @@ impl WindowArt {
         order
     }
 
-    /// The living heroes of these armies; a click chooses one. The slots of the second army
-    /// follow those of the first.
-    fn show_heroes(&mut self, armies: &[ArmyId], title: &str, scene: &Scene, ui: &mut Ui, corner: Vec2) -> Option<WindowOrder> {
+    /// These heroes; a click chooses one.
+    fn show_heroes(&mut self, heroes: Vec<HeroChoice>, title: &str, scene: &Scene, ui: &mut Ui, corner: Vec2) -> Option<WindowOrder> {
         let area = Rect::new(corner.x, corner.y + 190., 800., 200.);
         ui.screen.fill(area, PANEL);
         let line = Rect::new(area.x, area.y + 12., area.w, 40.);
         scene.fonts.title.draw_centered(&ui.screen, title, line, Ink::light(YELLOW));
-        let mut heroes = Vec::new();
-        let members = armies.iter().filter_map(|&id| scene.state.army(id)).flat_map(|a| &a.army.slots);
-        for (slot, member) in members.enumerate() {
-            match member {
-                Some(Slot::Hero(hero)) if !hero.dead => heroes.push((slot, hero)),
-                _ => {}
-            }
-        }
         // room for one hero; many of them stand closer
         let width = (area.w / heroes.len().max(1) as f32).min(138.);
         let left = area.x + (area.w - heroes.len() as f32 * width) / 2.;
         let mut order = None;
-        for (i, (slot, hero)) in heroes.into_iter().enumerate() {
+        for (i, HeroChoice { slot, hero, note }) in heroes.into_iter().enumerate() {
             let at = vec2(left + i as f32 * width, area.y + 62.);
             self.portraits.draw_hero(scene.res, &ui.screen, hero, PortraitSize::Small, at + vec2(width / 2., 34.));
             let button = Rect::new(at.x + 2., at.y + 74., width - 4., 26.);
             if text_button(ui, scene, ("choose_hero", slot), button, &format!("{}, {}", hero_name(hero), hero.level)) {
                 order = Some(WindowOrder::Choose(slot));
             }
+            let line = Rect::new(button.x, button.y + 30., button.w, 34.);
+            scene.fonts.text.draw_centered(&ui.screen, &note, line, Ink::light(LIGHTGRAY));
+        }
+        let leave = Rect::new(area.x + area.w - 110., area.y + area.h - 32., 100., 24.);
+        if text_button(ui, scene, "leave", leave, "Leave (Esc)") {
+            order = Some(WindowOrder::Close);
         }
         order
     }

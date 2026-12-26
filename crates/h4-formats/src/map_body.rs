@@ -98,6 +98,11 @@ pub struct Placed {
     /// scouting, nobility, then the five magic schools); `None` = all nine (`0x1ff`, the
     /// default of `t_random_altar`, rva `2dcf0`).
     pub teacher_skills: Option<u16>,
+    /// What a school (library, veterans' guild...) teaches if the map changes it: two sets of
+    /// skills in the order of the file, bit i = skill i. The second one is tried first.
+    pub school_skills: Option<[u64; 2]>,
+    /// The spells a shrine may be about, if the map says it.
+    pub shrine_spells: Option<SpellSet>,
 }
 
 /// The buildings a map gives a town: bit i = building i of the game's enum.
@@ -233,9 +238,7 @@ fn read_allowed(r: &mut Reader, version: u16) -> Result<Allowed> {
     }
     // allowed skills (rva 858150), since version 18
     if version >= 18 && r.u8()? != 0 {
-        // 36 bits in 5 bytes, the lowest first
-        let bytes = read_skill_set(r)?;
-        allowed.skills = Some(bytes.iter().rev().fold(0, |bits, &b| bits << 8 | u64::from(b)));
+        allowed.skills = Some(read_skill_set(r)?);
     }
     // allowed spells (rva d0f00): u16 bit count (at most 188), the bits
     if version > 17 && r.u8()? != 0 {
@@ -365,6 +368,8 @@ fn read_placed(r: &mut Reader) -> Result<Placed> {
         random_link: None,
         monster_range: None,
         teacher_skills: None,
+        school_skills: None,
+        shrine_spells: None,
     };
     read_placed_body(r, &mut p)?;
     Ok(p)
@@ -397,8 +402,7 @@ fn read_placed_body(r: &mut Reader, p: &mut Placed) -> Result<()> {
             // witch hut, library, school of magic...: version 1 has two skill sets
             "school" | "teacher" => {
                 if version(r, 1, t)? >= 1 {
-                    read_skill_set(r)?;
-                    read_skill_set(r)?;
+                    p.school_skills = Some([read_skill_set(r)?, read_skill_set(r)?]);
                 }
             }
             "mine" | "garrison" => read_garrisonable(r, p)?,
@@ -506,7 +510,7 @@ fn read_placed_body(r: &mut Reader, p: &mut Placed) -> Result<()> {
                 if v == 1 {
                     r.take(23)?;
                 } else if v >= 2 {
-                    read_spell_set(r)?;
+                    p.shrine_spells = Some(read_spell_set(r)?);
                 }
                 if v >= 3 {
                     p.random_link = Some(read_random_kind(r)?);
@@ -517,7 +521,7 @@ fn read_placed_body(r: &mut Reader, p: &mut Placed) -> Result<()> {
                 if v == 1 {
                     r.take(23)?;
                 } else if v == 2 {
-                    read_spell_set(r)?;
+                    p.shrine_spells = Some(read_spell_set(r)?);
                 }
             }
             // t_random_altar (rva 2def0): the teacher of a primary skill

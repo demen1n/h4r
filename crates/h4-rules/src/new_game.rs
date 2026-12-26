@@ -21,7 +21,9 @@ use crate::magic::GuildDraw;
 use crate::placement::{ArmyPlacement, Placement, Placements};
 use crate::random::GlobalRandom;
 use crate::skills;
+use crate::spells::SCHOOLS;
 use crate::tables::Tables;
+use crate::teachers;
 use crate::towns;
 
 /// Which cells of an object model can't be walked through, as `ObjectModel` stores them
@@ -174,6 +176,10 @@ pub fn from_map(
                 if let Content::Town(town) = &mut content {
                     town.guild = guilds.draw(town.town_type, p.guild.as_ref(), rng);
                 }
+                if let Some((school, level)) = shrine_of(p, placement) {
+                    let spell = guilds.draw_shrine(school, level, p.shrine_spells.as_ref(), rng);
+                    content = spell.map_or(Content::Plain, |spell| Content::Shrine { spell });
+                }
                 let (mut blocks, mut doors) = (Vec::new(), Vec::new());
                 if let Some(f) = footprint(model) {
                     let bridge = p.type_name == "bridge";
@@ -208,6 +214,18 @@ pub fn from_map(
     }
     prepare_heroes(&mut state, tables, rng);
     Ok(state)
+}
+
+/// The school (life, order, death, chaos, nature) and the spell level (1..=5) of a shrine.
+fn shrine_of(p: &Placed, placement: Option<&Placement>) -> Option<(usize, usize)> {
+    if let Some(&Placement::Shrine { school, level, .. }) = placement {
+        return Some((school, level as usize));
+    }
+    if p.type_name != "shrine" {
+        return None;
+    }
+    let school = SCHOOLS.iter().position(|s| *s == p.minor)?;
+    Some((school, p.major.strip_prefix("level_")?.parse().ok()?))
 }
 
 /// Levels, missing skills and classes of the map's heroes. When exactly the game rolls for
@@ -281,6 +299,8 @@ fn content_of(
         Some(&Placement::WeeklyGenerator { source, material, amount, .. }) => {
             return alone(Content::Weekly { source, material, amount, days_left: 0 })
         }
+        // there are nine primary skills
+        Some(&Placement::Teacher { skill, .. }) => return alone(Content::Teacher { skill: skill as u8 }),
         _ => {}
     }
     match p.type_name.as_str() {
@@ -303,6 +323,14 @@ fn content_of(
             "emerald_of_speed" => Content::Gem(Gem::Emerald),
             _ => Content::Plain,
         }),
+        "teacher" => {
+            // by primary skill
+            const TEACHERS: [&str; 9] =
+                ["tactician", "trainer", "scout", "noble", "priest", "scholar", "lich", "sorcerer", "druid"];
+            let skill = (0u8..).zip(TEACHERS).find(|(_, t)| *t == p.major);
+            alone(skill.map_or(Content::Plain, |(skill, _)| Content::Teacher { skill }))
+        }
+        "school" => alone(teachers::school(&p.major, p.school_skills).unwrap_or(Content::Plain)),
         "creature_dwelling" => {
             let name = p.major.trim_end_matches("_dwelling").replace('_', " ");
             // three are named differently here than in the creature table

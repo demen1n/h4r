@@ -205,12 +205,13 @@ impl SpellSet {
     }
 }
 
-/// A set of skills (rva `858150`): u8 version 0, then 5 bytes (36 bits).
-pub(crate) fn read_skill_set(r: &mut Reader) -> Result<Vec<u8>> {
+/// A set of skills (rva `858150`): u8 version 0, then 5 bytes (36 bits). Bit i = skill i.
+pub(crate) fn read_skill_set(r: &mut Reader) -> Result<u64> {
     let at = r.pos;
     let version = r.u8()?;
     if version != 0 {
         return bad(format!("skill set: unknown version {version} at {at:#x}"));
     }
-    Ok(r.take(5)?.to_vec())
+    // the first byte has the lowest skills
+    Ok(r.take(5)?.iter().rev().fold(0, |bits, &b| bits << 8 | u64::from(b)))
 }

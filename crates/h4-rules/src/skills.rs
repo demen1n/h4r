@@ -374,6 +374,21 @@ pub fn learn(hero: &mut Hero, s: Skill, rng: &mut GlobalRandom) {
     }
 }
 
+/// The step a hero could take next in a skill, if it has all that this step needs: basic
+/// mastery for a skill it doesn't have. `None` for a grandmaster too.
+pub fn next_step(hero: &Hero, skill: u8) -> Option<Skill> {
+    let step = Skill { skill, mastery: next_mastery(&hero.skills, skill) };
+    let new_primary = skill < PRIMARY && step.mastery == 0;
+    let has_room = !new_primary || primary_count(&hero.skills) < MAX_PRIMARY;
+    (step.mastery <= MAX_MASTERY && has_room && meets(&hero.skills, step)).then_some(step)
+}
+
+/// Learn a skill from a teacher on the map: the hero's class may change with it.
+pub fn learn_from_teacher(hero: &mut Hero, s: Skill, rng: &mut GlobalRandom) {
+    learn(hero, s, rng);
+    update_class(hero);
+}
+
 /// The skill alone, without its spell. Tells whether it was new.
 fn take_skill(hero: &mut Hero, s: Skill) -> bool {
     let known = hero.skills.get(&s.skill).is_some_and(|&m| m >= s.mastery);
