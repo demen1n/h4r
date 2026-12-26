@@ -212,7 +212,7 @@ fn a_shot_rolls_the_targets_luck_and_is_not_answered() {
     let (mut state, a, t) = battle(20, 200);
     let ctx = ShotContext { penalty: 1, target_luck: 10, ..Default::default() };
     let report = shoot(&mut state, a, t, &ctx).unwrap();
-    assert_eq!(report.luck, TargetLuck::Lucky);
+    assert_eq!(report.strike.luck, TargetLuck::Lucky);
     assert!(state.events().iter().any(|e| matches!(e, CombatEvent::Rolled { purpose: 0x1b, .. })));
     // The shooter lost nothing and no retaliation flag was set.
     assert_eq!(state.unit(a).unwrap().total_hits(), Some(200));

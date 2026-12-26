@@ -102,6 +102,8 @@ pub struct StrikeReport {
     pub damage: i32,
     /// The victim blocked the hit ([`crate::battle::block`]).
     pub blocked: bool,
+    /// What the victim's luck did to the damage.
+    pub luck: TargetLuck,
     pub losses: Losses,
     /// Everybody else the same blow hit: breath, hydra, three heads
     /// ([`crate::battle::area_strike`]), an area shot. They don't strike back.
@@ -120,6 +122,7 @@ pub struct Struck {
     pub victim: UnitId,
     pub damage: i32,
     pub blocked: bool,
+    pub luck: TargetLuck,
     pub losses: Losses,
 }
 
@@ -241,8 +244,12 @@ fn melee_hit(
     blocked: bool,
 ) -> Result<Hit, String> {
     let luck = state.luck(victim);
-    let damage = if blocked { 0 } else { state.add_damage_with_luck(victim, from.id, damage, false, luck)?.0 };
-    let hit = Hit { striker: from.id, victim, damage, blocked, strikers: from.attacker.number, ranged: false };
+    let (damage, luck) = if blocked {
+        (0, TargetLuck::Normal)
+    } else {
+        state.add_damage_with_luck(victim, from.id, damage, false, luck)?
+    };
+    let hit = Hit { striker: from.id, victim, damage, blocked, luck, strikers: from.attacker.number, ranged: false };
     poison_from_hit(state, &hit)?;
     Ok(hit)
 }
@@ -252,7 +259,7 @@ fn struck(hits: &[Hit], losses: &[Losses]) -> (Struck, Vec<Struck>) {
     let mut all: Vec<Struck> = hits
         .iter()
         .zip(losses)
-        .map(|(h, &losses)| Struck { victim: h.victim, damage: h.damage, blocked: h.blocked, losses })
+        .map(|(h, &losses)| Struck { victim: h.victim, damage: h.damage, blocked: h.blocked, luck: h.luck, losses })
         .collect();
     let main = all.remove(0); // a blow always has its victim first
     (main, all)
@@ -384,6 +391,7 @@ pub fn melee_attack(
                 simultaneous: second,
                 damage: main.damage,
                 blocked: main.blocked,
+                luck: main.luck,
                 losses: main.losses,
                 others,
                 fell_on: None,
@@ -459,6 +467,7 @@ fn strike(
         simultaneous: false,
         damage: main.damage,
         blocked: main.blocked,
+        luck: main.luck,
         losses: main.losses,
         others,
         fell_on: None,
@@ -512,8 +521,6 @@ pub struct ShotContext {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShotReport {
     pub strike: StrikeReport,
-    /// What the target's luck roll did to the hit.
-    pub luck: crate::battle::luck::TargetLuck,
 }
 
 /// One shot of `attacker` at `target`, the order of the exe's damage routine
@@ -545,7 +552,7 @@ pub fn shoot(
     ctx: &ShotContext,
 ) -> Result<ShotReport, String> {
     check_shot(state, attacker, target, ctx.penalty)?;
-    let (hit, luck) = fire(state, attacker, target, &ctx.attacker, &ctx.target, ctx.penalty, ctx.target_luck)?;
+    let hit = fire(state, attacker, target, &ctx.attacker, &ctx.target, ctx.penalty, ctx.target_luck)?;
     let (losses, after) = land(state, hit)?;
     let strike = StrikeReport {
         by: Striker::Attacker,
@@ -555,12 +562,13 @@ pub fn shoot(
         simultaneous: false,
         damage: hit.damage,
         blocked: hit.blocked,
+        luck: hit.luck,
         losses,
         others: Vec::new(),
         fell_on: None,
         after,
     };
-    Ok(ShotReport { strike, luck })
+    Ok(ShotReport { strike })
 }
 
 fn check_shot(state: &BattleState, attacker: UnitId, target: UnitId, penalty: i32) -> Result<(), String> {
@@ -594,7 +602,7 @@ fn fire(
     to_rules: &StackRules,
     penalty: i32,
     victim_luck: i32,
-) -> Result<(Hit, TargetLuck), String> {
+) -> Result<Hit, String> {
     if !from_rules.abilities.contains(&UNLIMITED_SHOTS) {
         state.spend_shot(from)?;
     }
@@ -611,7 +619,7 @@ fn shot_at(
     to_rules: &StackRules,
     penalty: i32,
     victim_luck: i32,
-) -> Result<(Hit, TargetLuck), String> {
+) -> Result<Hit, String> {
     let f = fighter(state, from, from_rules, true)?;
     let t = fighter(state, to, to_rules, true)?;
     let blocked = state.roll_block(to);
@@ -626,9 +634,9 @@ fn shot_at(
     } else {
         state.add_damage_with_luck(to, from, damage, false, victim_luck)?
     };
-    let hit = Hit { striker: from, victim: to, damage, blocked, strikers: f.attacker.number, ranged: true };
+    let hit = Hit { striker: from, victim: to, damage, blocked, luck, strikers: f.attacker.number, ranged: true };
     poison_from_hit(state, &hit)?;
-    Ok((hit, luck))
+    Ok(hit)
 }
 
 /// One area shot up to the pending damage (`169130`): everybody in the circle takes a roll
@@ -640,7 +648,7 @@ fn fire_area(
     from: UnitId,
     from_rules: &StackRules,
     point: (i32, i32),
-) -> Result<Vec<(Hit, TargetLuck)>, String> {
+) -> Result<Vec<Hit>, String> {
     let blast = state.blast(from).ok_or("this unit doesn't shoot at areas")?;
     let mut hits = Vec::new();
     for victim in state.caught_in(blast, point) {
@@ -666,13 +674,12 @@ fn shot_report(
     by: Striker,
     (retaliation, simultaneous): (bool, bool),
     fell_on: Option<(i32, i32)>,
-    hits: &[(Hit, TargetLuck)],
+    hits: &[Hit],
     losses: &[Losses],
     after: Vec<AfterHit>,
 ) -> Option<ShotReport> {
-    let &(first, luck) = hits.first()?;
-    let all: Vec<Hit> = hits.iter().map(|h| h.0).collect();
-    let (main, others) = struck(&all, losses);
+    let first = hits.first()?;
+    let (main, others) = struck(hits, losses);
     let strike = StrikeReport {
         by,
         striker: first.striker,
@@ -681,12 +688,13 @@ fn shot_report(
         simultaneous,
         damage: main.damage,
         blocked: main.blocked,
+        luck: main.luck,
         losses: main.losses,
         others,
         fell_on,
         after,
     };
-    Some(ShotReport { strike, luck })
+    Some(ShotReport { strike })
 }
 
 /// A whole ranged attack on an area (`1692d0`): `point` is where the shots fall, in 1/16 of
@@ -710,8 +718,7 @@ pub fn area_attack(state: &mut BattleState, attacker: UnitId, point: (i32, i32))
             break;
         }
         let hits = fire_area(state, attacker, &rules, point)?;
-        let landed: Vec<Hit> = hits.iter().map(|h| h.0).collect();
-        let (losses, after) = resolve_hits(state, &landed)?;
+        let (losses, after) = resolve_hits(state, &hits)?;
         report.shots.extend(shot_report(Striker::Attacker, (false, false), Some(point), &hits, &losses, after));
     }
     Ok(report)
@@ -795,8 +802,8 @@ pub fn ranged_attack(
         target_abilities: &ctx.target.abilities,
     });
     let keep_flag = !ctx.target.abilities.contains(&melee_abilities::UNLIMITED_RETALIATION);
-    let shot = |hit: Hit, losses: Losses, after, luck| {
-        shot_report(Striker::Attacker, (false, false), None, &[(hit, luck)], &[losses], after)
+    let shot = |hit: Hit, losses: Losses, after| {
+        shot_report(Striker::Attacker, (false, false), None, &[hit], &[losses], after)
     };
     // Where the target's shot back falls, if it shoots at areas: the attacker's middle.
     let back_at = match state.blast(target) {
@@ -815,22 +822,22 @@ pub fn ranged_attack(
     let mut report = RangedReport::default();
     let further = match plan {
         ReturnFire::Simultaneous => {
-            let (to_target, luck_t) =
+            let to_target =
                 fire(state, attacker, target, &ctx.attacker, &ctx.target, ctx.penalty, ctx.target_luck)?;
             state.set_retaliated(target, keep_flag)?;
             let back = shoot_back(state)?;
             let mut landed = vec![to_target];
-            landed.extend(back.iter().map(|h| h.0));
+            landed.extend(&back);
             let (losses, after) = resolve_hits(state, &landed)?;
-            report.shots.extend(shot(to_target, losses[0], Vec::new(), luck_t));
+            report.shots.extend(shot(to_target, losses[0], Vec::new()));
             report.shots.extend(shot_report(Striker::Defender, (true, true), back_at, &back, &losses[1..], after));
             attacks - 1
         }
         ReturnFire::None | ReturnFire::AfterFirstShot => {
-            let (hit, luck) =
+            let hit =
                 fire(state, attacker, target, &ctx.attacker, &ctx.target, ctx.penalty, ctx.target_luck)?;
             let (losses, after) = land(state, hit)?;
-            report.shots.extend(shot(hit, losses, after, luck));
+            report.shots.extend(shot(hit, losses, after));
             if plan == ReturnFire::None {
                 attacks - 1
             } else {
@@ -842,8 +849,7 @@ pub fn ranged_attack(
                 {
                     state.set_retaliated(target, keep_flag)?;
                     let back = shoot_back(state)?;
-                    let landed: Vec<Hit> = back.iter().map(|h| h.0).collect();
-                    let (losses, after) = resolve_hits(state, &landed)?;
+                    let (losses, after) = resolve_hits(state, &back)?;
                     report.shots.extend(shot_report(Striker::Defender, (true, false), back_at, &back, &losses, after));
                 }
                 // The count is taken again here, after the first shot was spent: with
@@ -857,9 +863,9 @@ pub fn ranged_attack(
         if !alive(state, attacker) || !alive(state, target) {
             break;
         }
-        let (hit, luck) = fire(state, attacker, target, &ctx.attacker, &ctx.target, ctx.penalty, ctx.target_luck)?;
+        let hit = fire(state, attacker, target, &ctx.attacker, &ctx.target, ctx.penalty, ctx.target_luck)?;
         let (losses, after) = land(state, hit)?;
-        report.shots.extend(shot(hit, losses, after, luck));
+        report.shots.extend(shot(hit, losses, after));
     }
     Ok(report)
 }

@@ -18,6 +18,7 @@ use h4_rules::abilities;
 use h4_rules::battle::action::ActionReport;
 use h4_rules::battle::after_hit::AfterHit;
 use h4_rules::battle::facing;
+use h4_rules::battle::luck::TargetLuck;
 use h4_rules::battle::melee_command::StrikeReport;
 use h4_rules::battle::move_command::{AttackOrder, MoveReport};
 use h4_rules::battle::state::{BattleState, BattleUnit, CombatEvent, Losses, UnitId, UnitKind};
@@ -148,6 +149,25 @@ pub struct Shown {
     pub tint: Option<(Tint, f32)>,
 }
 
+/// The picture beside a number that jumps up over a unit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Icon {
+    Damage,
+    /// Damage made smaller by the victim's luck, and made larger by the lack of it.
+    LuckyDamage,
+    UnluckyDamage,
+    Deaths,
+    Healing,
+    Stoned,
+}
+
+/// What a unit has just lost or got, told by numbers over it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Message {
+    pub unit: UnitId,
+    pub lines: Vec<(Icon, i32)>,
+}
+
 /// One frame of a walk.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct WalkFrame {
@@ -166,6 +186,10 @@ struct Hit {
     number: i32,
     died: bool,
     blocked: bool,
+    /// What to tell over the victim.
+    damage: i32,
+    killed: i32,
+    luck: TargetLuck,
 }
 
 /// Something that takes time. The steps of an action follow one another.
@@ -311,6 +335,8 @@ pub struct Playback {
     shown: BTreeMap<UnitId, Shown>,
     steps: VecDeque<Step>,
     running: Option<Running>,
+    /// Not yet taken by the view.
+    messages: Vec<Message>,
 }
 
 impl Playback {
@@ -338,6 +364,11 @@ impl Playback {
             }
             _ => Vec::new(),
         }
+    }
+
+    /// What there is to tell since the last call.
+    pub fn take_messages(&mut self) -> Vec<Message> {
+        std::mem::take(&mut self.messages)
     }
 
     /// Pictures of spells being played on units.
@@ -474,10 +505,10 @@ impl Playback {
                     if let (Some(shown), Ok(facing)) = (self.shown.get_mut(&blow.striker), facing) {
                         shown.facing = facing;
                     }
-                    let others = blow.others.iter().map(|o| (o.victim, &o.losses, o.blocked));
-                    let hits = std::iter::once((blow.victim, &blow.losses, blow.blocked))
+                    let others = blow.others.iter().map(|o| (o.victim, &o.losses, o.blocked, o.luck));
+                    let hits = std::iter::once((blow.victim, &blow.losses, blow.blocked, blow.luck))
                         .chain(others)
-                        .map(|(victim, losses, blocked)| Hit { blocked, ..self.hit(battle, victim, losses) })
+                        .map(|(victim, losses, blocked, luck)| Hit { blocked, luck, ..self.hit(battle, victim, losses) })
                         .collect();
                     let missile = battle.unit(blow.striker).filter(|_| action == "ranged").and_then(missiles::of_unit);
                     acts.push(Act { missile, fell_on: blow.fell_on, ..self.act(battle, clips, blow.striker, action, hits) });
@@ -485,9 +516,15 @@ impl Playback {
                 Running::Acts(Scene { acts, after, ..Default::default() })
             }
             Step::Spell { unit, spell, losses } => {
-                let hit = losses.map(|losses| self.hit(battle, unit, &losses));
+                let mut hit = losses.map(|losses| self.hit(battle, unit, &losses));
+                let stoned = spell == effect::STONE_GAZE;
+                if let Some(hit) = hit.as_mut().filter(|_| stoned) {
+                    // told at once and with a picture of its own, not when they fall (`478fb0`)
+                    self.messages.push(Message { unit, lines: vec![(Icon::Stoned, hit.killed)] });
+                    hit.killed = 0;
+                }
                 let mut scene = Scene { flashes: vec![flash(clips, unit, spell, hit)], ..Default::default() };
-                if spell == effect::STONE_GAZE {
+                if stoned {
                     scene.fades.push(Fade { unit, tint: Tint::Stone, clock: 0. });
                 }
                 Running::Acts(scene)
@@ -504,7 +541,15 @@ impl Playback {
             }
             _ => losses.count,
         };
-        Hit { victim, number, died: losses.died, blocked: false }
+        Hit {
+            victim,
+            number,
+            died: losses.died,
+            blocked: false,
+            damage: losses.damage,
+            killed: losses.killed,
+            luck: TargetLuck::Normal,
+        }
     }
 
     fn act(
@@ -658,6 +703,7 @@ impl Playback {
             if let Some(victim) = self.shown.get_mut(&hit.victim) {
                 victim.number = hit.number;
             }
+            self.messages.extend(losses_message(&hit));
             // Two that strike each other both finish their blows: no flinching in between,
             // and whoever is killed falls afterwards.
             let busy = acts.iter().any(|a| a.unit == hit.victim);
@@ -691,6 +737,11 @@ impl Playback {
                         if let Some(shown) = self.shown.get_mut(&unit) {
                             shown.number += if is_hero { healed } else { revived };
                         }
+                        // all the hit points it got, with those of whoever came back (`1f34a0`)
+                        let points = healed + revived * battle.unit(unit).map_or(0, |u| u.hit_points());
+                        if points > 0 {
+                            self.messages.push(Message { unit, lines: vec![(Icon::Healing, points)] });
+                        }
                         flashes.push(flash(clips, unit, effect::VAMPIRISM, None));
                     }
                     // These have steps of their own.
@@ -710,6 +761,17 @@ impl Playback {
         }
         self.act(battle, clips, unit, "die", Vec::new())
     }
+}
+
+/// The damage and, below it, the deaths (`1eee40`, `166010`).
+fn losses_message(hit: &Hit) -> Option<Message> {
+    let damage = match hit.luck {
+        TargetLuck::Normal => Icon::Damage,
+        TargetLuck::Lucky => Icon::LuckyDamage,
+        TargetLuck::Unlucky => Icon::UnluckyDamage,
+    };
+    let lines: Vec<_> = [(damage, hit.damage), (Icon::Deaths, hit.killed)].into_iter().filter(|line| line.1 > 0).collect();
+    (!lines.is_empty()).then_some(Message { unit: hit.victim, lines })
 }
 
 fn flash(clips: &mut dyn Clips, unit: UnitId, spell: u8, hit: Option<Hit>) -> Flash {

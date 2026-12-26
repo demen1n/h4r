@@ -26,6 +26,7 @@ use macroquad::prelude::*;
 use crate::files::BattleData;
 use crate::ground;
 use crate::labels::{Content, Label, Labels};
+use crate::messages::Messages;
 use crate::playback::{Clip, Clips, Effect, Playback, Shown, SpellClip, Tint, WalkLengths};
 use crate::orders::{unit_at, Click};
 use crate::shading::{grid_colors, GridColors, REACH};
@@ -329,6 +330,7 @@ pub struct BattleView {
     playback: Playback,
     grid_colors: GridColors,
     labels: Labels,
+    messages: Messages,
     rings: Rings,
 }
 
@@ -408,6 +410,7 @@ impl BattleView {
             playback: Playback::new(battle),
             grid_colors: grid_colors(res, battle.field())?,
             labels: Labels::load(res, colors)?,
+            messages: Messages::load(res, colors)?,
             rings: Rings::default(),
         })
     }
@@ -454,11 +457,13 @@ impl BattleView {
         // Loading a new animation can take a while: that time isn't the unit's.
         let dt = dt.min(0.1);
         self.playback.update(battle, &mut SpriteClips { sprites: &mut self.sprites, res, relief: &self.relief }, dt);
+        self.messages.update(dt);
     }
 
     /// Fill the window with the battle. `clock` is the time in seconds, for animations.
     pub fn draw(&mut self, res: &Resources, battle: &BattleState, layout: &Layout, marks: &Marks, clock: f32) {
         clear_background(BLACK);
+        let told = self.playback.take_messages();
         // The picture is raised by the whole heights and has room for that above.
         let corner = layout.to_window(vec2(0., self.relief.heights.base() as f32 - ground::ROOM as f32));
         draw_texture_ex(&self.ground, corner.x, corner.y, WHITE, DrawTextureParams {
@@ -574,6 +579,17 @@ impl BattleView {
             .collect();
         labels.sort_by_key(|label| label.selected);
         self.labels.draw(&screen, &labels, clock);
+
+        // A unit of the game's full field is a pixel of its picture.
+        let scale = layout.scale / screen.scale;
+        for message in told {
+            let Some(picture) = standing.iter().chain(&fallen).find(|p| p.unit.id == message.unit) else { continue };
+            let model = picture.unit.model_name().ok().and_then(|name| self.sprites.model(res, &name));
+            let height = model.map_or(0., |m| f32::from(m.height()));
+            let head = screen.to_units(layout.to_window(picture.feet(&self.relief) - vec2(0., height)));
+            self.messages.add(res, message, picture.unit.side, head, scale);
+        }
+        self.messages.draw(&screen);
     }
 }
 

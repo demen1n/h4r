@@ -191,7 +191,7 @@ fn skipping_shows_the_battle_as_it_is() {
 
 fn flight(name: &str, cells: i32) -> Flight {
     let missile = (0..74).filter_map(missiles::of_creature).find(|m| m.name == name).unwrap();
-    let hit = Hit { victim: UnitId(1), number: 1, died: false, blocked: false };
+    let hit = Hit { victim: UnitId(1), number: 1, died: false, blocked: false, damage: 0, killed: 0, luck: TargetLuck::Normal };
     let clip = Clip { frames: 4, fps: 10, key_frame: 0 };
     let length = cells * 16;
     Flight { missile, facing: 0, from: (0, 8, 50), to: (length, 8, 50), length, stride: 64, clip, clock: 0., hits: vec![hit] }
@@ -390,4 +390,37 @@ fn a_hypnotized_unit_has_a_sign() {
     let playback = Playback::new(&state);
     assert_eq!(playback.shown(t).unwrap().sign, Some(effect::HYPNOTIZE_SIGN));
     assert_eq!(playback.shown(a).unwrap().sign, None);
+}
+
+/// Everything told over the units until the playback is over.
+fn told(playback: &mut Playback, state: &BattleState) -> Vec<Message> {
+    let mut all = Vec::new();
+    while playback.is_playing() {
+        playback.update(state, &mut Fixture, 0.02);
+        all.extend(playback.take_messages());
+    }
+    all
+}
+
+#[test]
+fn a_blow_tells_the_damage_and_the_deaths() {
+    let (mut state, a, t) = battle(50, 50);
+    let mut playback = Playback::new(&state);
+    let mut report = melee_attack(&mut state, a, t, &MeleeContext::default()).unwrap();
+    report.strikes.truncate(1);
+    report.strikes[0].losses = Losses { damage: 25, killed: 2, count: 48, died: false };
+    report.strikes[0].luck = TargetLuck::Unlucky;
+    playback.play(&struck(report));
+    let expected = Message { unit: t, lines: vec![(Icon::UnluckyDamage, 25), (Icon::Deaths, 2)] };
+    assert_eq!(told(&mut playback, &state), [expected]);
+}
+
+#[test]
+fn the_stoned_are_told_once() {
+    let losses = Losses { damage: 0, killed: 2, count: 41, died: false };
+    let (state, mut playback, _, t) =
+        blow_with(|_, t| vec![AfterHit::Killed { unit: t, by_stone: true, losses }]);
+    let told = told(&mut playback, &state);
+    assert_eq!(told.last(), Some(&Message { unit: t, lines: vec![(Icon::Stoned, 2)] }));
+    assert_eq!(told.iter().filter(|m| m.lines[0].0 == Icon::Stoned).count(), 1);
 }
