@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 
 /// Version of the state layout. Saved games will store it, so an old save can be told
 /// apart from a new one; raise it whenever a field changes meaning or is added.
-pub const VERSION: u32 = 9;
+pub const VERSION: u32 = 10;
 
 /// Player color as in the game and its maps: 0..=5. Objects with no owner have `None`
 /// in our state (the maps store 6 for "nobody").
@@ -94,6 +94,7 @@ pub struct GameState {
     pub allowed_skills: u64,
     /// Which of the game's own heroes have come to the map.
     pub heroes_used: HeroesUsed,
+    pub artifacts_used: ArtifactsUsed,
 }
 
 /// Which of the game's own heroes (`h4_rules::standard_heroes`) have come to the map, so that
@@ -105,6 +106,16 @@ pub struct HeroesUsed {
     /// By row of the table: how many heroes have its portrait, and how many its name.
     pub portraits: Vec<u32>,
     pub names: Vec<u32>,
+}
+
+/// Which artifacts the map has given out, so that the next random one is another
+/// (`h4_rules::artifacts::ArtifactPool`). Both lists go by artifact.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArtifactsUsed {
+    pub allowed: Vec<bool>,
+    pub used: Vec<bool>,
+    /// Which edition the map is for: 0 the first game, then its expansions.
+    pub expansion: u16,
 }
 
 impl GameState {
@@ -124,6 +135,7 @@ impl GameState {
             standing: Standing::Open,
             allowed_skills: u64::MAX,
             heroes_used: HeroesUsed::default(),
+            artifacts_used: ArtifactsUsed::default(),
         }
     }
 

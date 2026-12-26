@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::town::Town;
-use crate::{Color, Pos};
+use crate::{Color, Pos, Resources};
 
 /// Terrain ids of the game's enum (`h4_formats::map::TERRAIN_NAMES`) that the rules need
 /// to tell apart. The others are only looked at by the drawing code.
@@ -146,6 +146,24 @@ pub enum Content {
     /// A library or a veterans' guild: for gold, one of the skills a hero has gets better.
     /// Bit i = skill i; `otherwise` is for a hero whom `first` can't help.
     School { first: u64, otherwise: u64 },
+    /// Creatures sit on a treasure; they are the garrison of the object.
+    Bank(Bank),
+}
+
+/// A creature bank.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Bank {
+    /// Row of the game's table (`h4_rules::banks`).
+    pub kind: usize,
+    /// What has grown of each kind of creature but isn't a whole one yet, in 1/256.
+    pub growth: Vec<i32>,
+    /// What all the guards that have ever come make the treasure worth.
+    pub value: i32,
+    /// The treasure.
+    pub materials: Resources,
+    pub artifacts: Vec<usize>,
+    /// Days until guards come to a beaten bank again.
+    pub days_to_rest: u32,
 }
 
 /// The four gems, in the game's order.

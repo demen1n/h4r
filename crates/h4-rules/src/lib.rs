@@ -32,6 +32,7 @@ pub mod abilities;
 pub mod armies;
 pub mod artifact_effects;
 pub mod artifacts;
+pub mod banks;
 pub mod battle;
 pub mod battlefield;
 pub mod combat_ai;

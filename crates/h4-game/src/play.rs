@@ -115,6 +115,8 @@ pub struct Play {
     selected: Option<ArmyId>,
     /// A battle that waits for the attacker's figure to arrive: (attacker, defender).
     pending_attack: Option<(ArmyId, ArmyId)>,
+    /// The attack on a creature bank that the player has agreed to.
+    agreed_attack: Option<(ArmyId, ArmyId)>,
     /// The same for an object to be visited: (visitor, object).
     pending_visit: Option<(ArmyId, ObjectId)>,
     /// The window over the map. Armies wait while it is open.
@@ -157,6 +159,7 @@ impl Play {
             figures: BTreeMap::new(),
             selected: None,
             pending_attack: None,
+            agreed_attack: None,
             pending_visit: None,
             window: None,
             figures_stale: false,
@@ -181,6 +184,7 @@ impl Play {
         self.rng = rng;
         self.level = level;
         (self.pending_attack, self.pending_visit, self.battle) = (None, None, None);
+        self.agreed_attack = None;
         self.window = None;
         self.rebuild_figures(actors, looks);
         self.selected = None;
@@ -324,7 +328,11 @@ impl Play {
         } else if let Some((attacker, defender)) = self.pending_attack {
             if !self.figures.get(&attacker).is_some_and(Mover::is_moving) {
                 self.pending_attack = None;
-                self.start_battle(res, attacker, defender);
+                if self.asks_before(attacker, defender) {
+                    self.window = Some(Window::Bank { army: attacker, guards: defender });
+                } else {
+                    self.start_battle(res, attacker, defender);
+                }
             }
         } else if let Some((visitor, object)) = self.pending_visit {
             if !self.figures.get(&visitor).is_some_and(Mover::is_moving) {
@@ -361,6 +369,14 @@ impl Play {
 
     pub fn is_over(&self) -> bool {
         matches!(self.state.standing, Standing::Won { .. })
+    }
+
+    /// A person is asked before attacking a creature bank, once: its guards don't show
+    /// themselves on the map.
+    fn asks_before(&self, attacker: ArmyId, defender: ArmyId) -> bool {
+        let guarded = self.state.army(defender).and_then(|a| a.garrison_of).and_then(|id| self.state.object(id));
+        let bank = guarded.is_some_and(|o| matches!(o.content, Content::Bank(_)));
+        bank && self.is_human_army(attacker) && self.agreed_attack != Some((attacker, defender))
     }
 
     /// Enter an object that nobody guards (any more).
@@ -415,6 +431,7 @@ impl Play {
                     said.push(format!("the shrine teaches {}, but nobody here can learn it", self.spell_name(spell)));
                 }
                 VisitEvent::NobodyLearns { spell: None } => said.push("nobody here has anything to learn".into()),
+                VisitEvent::BankEmpty => said.push("nobody lives here now, and nothing is left".into()),
                 VisitEvent::NeedsHero => said.push("only a hero can do that".into()),
                 VisitEvent::Nothing => said.push("nothing to do here".into()),
             }
@@ -672,6 +689,13 @@ impl Play {
                     self.tell_visit(army, vec![VisitEvent::SkillLearned { hero_slot, skill }]);
                 })
             }
+            (Window::Bank { army, guards }, WindowOrder::Attack) => {
+                self.window = None;
+                // `update` starts it, and doesn't ask again
+                self.agreed_attack = Some((army, guards));
+                self.pending_attack = self.agreed_attack;
+                Ok(())
+            }
             (Window::Chest { army, object, .. }, WindowOrder::TakeGold | WindowOrder::Learn) => {
                 self.window = None;
                 let events = objects::open_chest(&mut self.state, army, object, order == WindowOrder::Learn);
@@ -764,6 +788,7 @@ impl Play {
 
     fn start_battle(&mut self, res: &Resources, attacker: ArmyId, defender: ArmyId) {
         let enemy = self.state.army(defender).map(|a| describe(&a.army)).unwrap_or_default();
+        self.agreed_attack = None;
         let guarded = self.state.army(defender).and_then(|a| a.garrison_of);
         let (state, creatures, rng) = (&self.state, &self.tables.creatures, &mut self.rng);
         let battle = self
@@ -1029,6 +1054,8 @@ fn object_name(o: &h4_state::map::MapObject) -> String {
         Content::Chest { .. } => "treasure chest".into(),
         Content::Wagon { .. } => "medicine wagon".into(),
         Content::Gem(gem) => format!("gem, {}", gem_effect(*gem)),
+        // the end of the model's name: `creature bank.Bandit Camp`
+        Content::Bank(_) => o.model.rsplit('.').next().unwrap_or("creature bank").to_lowercase(),
         Content::Teacher { .. } => "altar of knowledge".into(),
         // which spell it is only its visitors know
         Content::Shrine { .. } => "shrine of magic".into(),

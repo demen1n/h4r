@@ -144,6 +144,7 @@ impl Order {
             "gold" => Some(WindowOrder::TakeGold),
             "hero" | "skill" => Some(WindowOrder::Choose(number(1)?)),
             "learn" => Some(WindowOrder::Learn),
+            "attack" => Some(WindowOrder::Attack),
             "wear" => Some(WindowOrder::PutOn(number(1)?)),
             "strip" => Some(WindowOrder::TakeOff(number(1)?)),
             "spells" => Some(WindowOrder::Spells),
@@ -641,6 +642,7 @@ async fn main() {
                 (KeyCode::O, WindowOrder::MarchOut),
                 (KeyCode::G, WindowOrder::TakeGold),
                 (KeyCode::E, WindowOrder::Learn),
+                (KeyCode::A, WindowOrder::Attack),
                 (KeyCode::S, WindowOrder::Spells),
                 (KeyCode::V, WindowOrder::Tavern),
             ];

@@ -2,6 +2,7 @@
 //! model, and how a random artifact is picked.
 
 use h4_formats::table::Table;
+use h4_state::ArtifactsUsed;
 
 use crate::random::GlobalRandom;
 
@@ -399,9 +400,7 @@ pub fn from_table(table: &Table) -> Result<Vec<ArtifactInfo>, String> {
 /// are "used" (already handed out). Picks avoid used ones until a kind runs out.
 pub struct ArtifactPool<'a> {
     info: &'a [ArtifactInfo],
-    allowed: Vec<bool>,
-    used: Vec<bool>,
-    map_expansion: u16,
+    left: ArtifactsUsed,
 }
 
 impl<'a> ArtifactPool<'a> {
@@ -421,7 +420,36 @@ impl<'a> ArtifactPool<'a> {
                 *u = true;
             }
         }
-        ArtifactPool { info, allowed, used, map_expansion }
+        ArtifactPool { info, left: ArtifactsUsed { allowed, used, expansion: map_expansion } }
+    }
+
+    /// Go on with the artifacts of a game under way. If it was made without them (by hand,
+    /// for a test), nothing is used yet.
+    pub fn resume(info: &'a [ArtifactInfo], left: ArtifactsUsed) -> ArtifactPool<'a> {
+        if left.used.len() != info.len() || left.allowed.len() != info.len() {
+            return ArtifactPool::new(info, None, left.expansion);
+        }
+        ArtifactPool { info, left }
+    }
+
+    pub fn into_used(self) -> ArtifactsUsed {
+        self.left
+    }
+
+    /// An artifact nobody has got may be given again.
+    pub fn release(&mut self, artifact: usize) {
+        if let Some(used) = self.left.used.get_mut(artifact) {
+            *used = false;
+        }
+    }
+
+    /// Index into [`LEVELS`].
+    pub fn level(&self, artifact: usize) -> Option<usize> {
+        self.info.get(artifact).map(|i| i.level)
+    }
+
+    pub fn is_potion(&self, artifact: usize) -> bool {
+        self.info.get(artifact).is_some_and(|i| i.slot == POTION_SLOT)
     }
 
     /// A random artifact of a level (rva `4d9920`), for `random_artifact`.
@@ -450,19 +478,19 @@ impl<'a> ArtifactPool<'a> {
     /// parchment); if still none, every one. Then one roll picks among the unused and
     /// marks it used.
     fn pick(&mut self, candidates: &[usize], rng: &mut GlobalRandom) -> Option<usize> {
-        let fits = |p: &Self, c: usize| expansion(c) <= p.map_expansion;
-        let free = |p: &Self| candidates.iter().filter(|&&c| !p.used[c] && fits(p, c)).count();
+        let fits = |p: &Self, c: usize| expansion(c) <= p.left.expansion;
+        let free = |p: &Self| candidates.iter().filter(|&&c| !p.left.used[c] && fits(p, c)).count();
         if free(self) == 0 {
             for &c in candidates {
-                if !SPELL_CARRIERS.contains(&c) && self.allowed[c] && fits(self, c) {
-                    self.used[c] = false;
+                if !SPELL_CARRIERS.contains(&c) && self.left.allowed[c] && fits(self, c) {
+                    self.left.used[c] = false;
                 }
             }
         }
         if free(self) == 0 {
             for &c in candidates {
                 if !SPELL_CARRIERS.contains(&c) && fits(self, c) {
-                    self.used[c] = false;
+                    self.left.used[c] = false;
                 }
             }
         }
@@ -472,9 +500,9 @@ impl<'a> ArtifactPool<'a> {
         }
         let mut k = rng.next() as usize % n;
         for &c in candidates {
-            if !self.used[c] && fits(self, c) {
+            if !self.left.used[c] && fits(self, c) {
                 if k == 0 {
-                    self.used[c] = true;
+                    self.left.used[c] = true;
                     return Some(c);
                 }
                 k -= 1;

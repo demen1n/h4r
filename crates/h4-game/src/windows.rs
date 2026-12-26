@@ -54,6 +54,8 @@ pub enum Window {
     Altar { army: ArmyId, object: ObjectId, skill: u8 },
     /// Which heroes pay for a lesson in a library or a veterans' guild.
     School { army: ArmyId, object: ObjectId },
+    /// The guards of a creature bank (the army `guards`): attack them?
+    Bank { army: ArmyId, guards: ArmyId },
     /// Which hero in the town drinks from its mana vortex.
     Vortex { town: ObjectId },
     Chest { army: ArmyId, object: ObjectId, gold: i32, experience: i32 },
@@ -105,6 +107,7 @@ pub enum WindowOrder {
     /// offered skills, or this bookmark of a spell book, or a class in the tavern.
     Choose(usize),
     Learn,
+    Attack,
     Close,
 }
 
@@ -216,6 +219,7 @@ impl WindowArt {
                 let title = format!("A lesson costs {SCHOOL_FEE} gold: who learns?");
                 self.show_heroes(pupils(scene, army, object), &title, scene, ui, corner)
             }
+            Window::Bank { guards, .. } => self.show_guards(guards, scene, ui, corner),
             Window::Vortex { town } => {
                 let title = "Twice the spell points: which hero?";
                 let armies = scene.state.object(town).and_then(|o| o.owner);
@@ -226,6 +230,32 @@ impl WindowArt {
         };
         ui.cover(ui.screen.top_band(ui.screen.size.y));
         order
+    }
+
+    /// Who guards a creature bank, and whether to attack them.
+    fn show_guards(&mut self, guards: ArmyId, scene: &Scene, ui: &mut Ui, corner: Vec2) -> Option<WindowOrder> {
+        let area = Rect::new(corner.x, corner.y + 190., 800., 210.);
+        ui.screen.fill(area, PANEL);
+        let line = Rect::new(area.x, area.y + 12., area.w, 40.);
+        scene.fonts.title.draw_centered(&ui.screen, "They guard their treasure. Attack?", line, Ink::light(YELLOW));
+        let army = scene.state.army(guards)?;
+        let stacks: Vec<_> = army.army.slots.iter().flatten().filter_map(|s| match s {
+            Slot::Creatures(s) => Some(s),
+            Slot::Hero(_) => None,
+        }).collect();
+        let left = area.x + (area.w - stacks.len() as f32 * 170.) / 2.;
+        for (i, stack) in stacks.into_iter().enumerate() {
+            let at = vec2(left + i as f32 * 170., area.y + 62.);
+            self.portraits.draw_creature(scene.res, &ui.screen, stack.creature, PortraitSize::Small, at + vec2(85., 34.));
+            let name = scene.tables.creatures.get(stack.creature).map_or("?", |c| c.name.as_str());
+            let line = Rect::new(at.x, at.y + 70., 170., 22.);
+            scene.fonts.text.draw_centered(&ui.screen, &format!("{name}: {}", stack.count), line, Ink::light(WHITE));
+        }
+        let button = |x: f32| Rect::new(area.x + x, area.y + area.h - 36., 140., 26.);
+        if text_button(ui, scene, "attack", button(250.), "Attack (A)") {
+            return Some(WindowOrder::Attack);
+        }
+        text_button(ui, scene, "leave", button(410.), "Leave (Esc)").then_some(WindowOrder::Close)
     }
 
     /// These heroes; a click chooses one.

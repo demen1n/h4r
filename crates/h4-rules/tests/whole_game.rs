@@ -226,6 +226,8 @@ impl Game<'_> {
             Content::Teacher { .. } | Content::Shrine { .. } | Content::School { .. } => {
                 !teachers::pupils(&self.state, army, o.id, tables).is_empty()
             }
+            // an emptied one has nobody to beat
+            Content::Bank(_) => self.state.garrison(o.id).is_some(),
             _ => true,
         });
         let objects = objects.map(|o| (o.doors[0].inside, self.state.garrison(o.id).map_or(0, |g| strength(&g.army, tables))));
