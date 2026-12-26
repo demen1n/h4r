@@ -138,6 +138,14 @@ pub enum Content {
     Wagon { potions: Vec<usize> },
     /// A gem that makes one hero better for good.
     Gem(Gem),
+    /// An altar that teaches one hero this primary skill or the next step of what belongs to
+    /// it, and is gone then.
+    Teacher { skill: u8 },
+    /// Teaches this spell to every hero who has the skill for it.
+    Shrine { spell: u8 },
+    /// A library or a veterans' guild: for gold, one of the skills a hero has gets better.
+    /// Bit i = skill i; `otherwise` is for a hero whom `first` can't help.
+    School { first: u64, otherwise: u64 },
 }
 
 /// The four gems, in the game's order.

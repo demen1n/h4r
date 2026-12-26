@@ -6,9 +6,10 @@
 //! ([`crate::movement::MoveEvent::Entered`]). If somebody hostile guards it, there is a
 //! battle first; the winner calls [`visit`] again.
 //!
-//! Not here yet: everything else one can visit (schools, shrines, fountains, banks...).
+//! Those that teach are in [`crate::teachers`]. Not here yet: everything else one can visit
+//! (fountains, banks, towers...).
 
-use h4_state::army::{Army, ArmyId, Slot};
+use h4_state::army::{Army, ArmyId, Skill, Slot};
 use h4_state::map::{Content, Gem, ObjectId};
 use h4_state::{Color, GameState, Resources};
 
@@ -20,6 +21,7 @@ use crate::placement::{weekly_gift, windmill_gift};
 use crate::random::GlobalRandom;
 use crate::special_buildings::{self, Gift};
 use crate::tables::Tables;
+use crate::teachers;
 use crate::towns::{self, TownError};
 
 /// What a mine gives its owner every day, by material (VA `0x98cbb8`).
@@ -49,6 +51,17 @@ pub enum VisitEvent {
     TownGave { army: ArmyId, slot: usize, gift: Gift },
     /// A town or a dwelling of the player: its window can be opened.
     Opened { object: ObjectId },
+    /// An altar: [`teachers::use_altar`] with the hero the player chooses.
+    AltarChoice { object: ObjectId },
+    /// A library or a veterans' guild: [`teachers::attend_school`] with each hero the player
+    /// pays for.
+    SchoolChoice { object: ObjectId },
+    /// A hero knows a skill, or knows it better.
+    SkillLearned { hero_slot: usize, skill: Skill },
+    /// A shrine taught a hero its spell.
+    SpellLearned { hero_slot: usize, spell: u8 },
+    /// There is a teacher but nobody here it could teach. A shrine still tells its spell.
+    NobodyLearns { spell: Option<u8> },
     /// Only a hero can take this.
     NeedsHero,
     /// An ally's, or nothing to do here.
@@ -128,6 +141,12 @@ fn enter(state: &mut GameState, army: ArmyId, object: ObjectId, tables: &Tables,
                 [only] => use_gem(state, army, object, only),
                 _ => vec![VisitEvent::GemChoice { object, gem }],
             }
+        }
+        Content::Teacher { .. } | Content::Shrine { .. } | Content::School { .. } => {
+            if hero.is_none() {
+                return vec![VisitEvent::NeedsHero];
+            }
+            teachers::visit(state, army, object, tables)
         }
         Content::Mine { .. } | Content::Town(_) | Content::Dwelling { .. } | Content::Weekly { .. } => {
             if owner == Some(color) {

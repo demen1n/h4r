@@ -28,6 +28,7 @@ use h4_rules::skills;
 use h4_rules::spells::SpellTable;
 use h4_rules::standing;
 use h4_rules::tables::Tables;
+use h4_rules::teachers;
 use h4_rules::{towns, turns};
 use h4_state::army::{Army, ArmyId, Slot};
 use h4_state::map::{Content, ObjectId};
@@ -136,8 +137,25 @@ impl Game<'_> {
 
     fn visit(&mut self, army: ArmyId, object: ObjectId) {
         for event in objects::visit(&mut self.state, army, object, &self.files.tables, &mut self.rng) {
-            if let VisitEvent::ChestChoice { object, .. } = event {
-                objects::open_chest(&mut self.state, army, object, false);
+            let tables = &self.files.tables;
+            match event {
+                VisitEvent::ChestChoice { object, .. } => {
+                    objects::open_chest(&mut self.state, army, object, false);
+                }
+                VisitEvent::AltarChoice { object } => {
+                    let pupil = teachers::pupils(&self.state, army, object, tables)[0];
+                    teachers::use_altar(&mut self.state, army, object, pupil, &mut self.rng).unwrap();
+                    self.done[4] += 1;
+                }
+                VisitEvent::SchoolChoice { object } => {
+                    for pupil in teachers::pupils(&self.state, army, object, tables) {
+                        // without the gold they go on as they are
+                        if teachers::attend_school(&mut self.state, army, object, pupil, tables, &mut self.rng).is_ok() {
+                            self.done[4] += 1;
+                        }
+                    }
+                }
+                _ => {}
             }
             self.done[3] += 1;
         }
@@ -195,7 +213,21 @@ impl Game<'_> {
         let tables = &self.files.tables;
         let has_hero = self.state.army(army).is_some_and(|a| a.army.heroes().any(|h| !h.dead));
         let objects = self.state.objects.iter().filter(|o| !o.doors.is_empty() && o.owner != color);
-        let objects = objects.filter(|o| has_hero || !matches!(o.content, Content::Artifact { .. } | Content::Weekly { .. }));
+        // what only heroes can take
+        let objects = objects.filter(|o| {
+            let for_heroes =
+                matches!(o.content, Content::Artifact { .. } | Content::Weekly { .. } | Content::Gem(_) | Content::Wagon { .. });
+            has_hero || !for_heroes
+        });
+        // places that teach stay there: only those that have something for this army
+        let gold = self.state.player(self.color()).map_or(0, |p| p.resources[0]);
+        let objects = objects.filter(|o| match o.content {
+            Content::School { .. } if gold < teachers::SCHOOL_FEE => false,
+            Content::Teacher { .. } | Content::Shrine { .. } | Content::School { .. } => {
+                !teachers::pupils(&self.state, army, o.id, tables).is_empty()
+            }
+            _ => true,
+        });
         let objects = objects.map(|o| (o.doors[0].inside, self.state.garrison(o.id).map_or(0, |g| strength(&g.army, tables))));
         let armies = self.state.armies.iter().filter(|a| a.owner != color && a.garrison_of.is_none());
         objects.chain(armies.map(|a| (a.at, strength(&a.army, tables)))).collect()

@@ -14,6 +14,7 @@ use h4_rules::special_buildings::{self, Gift};
 use h4_rules::standard_heroes::StandardHeroes;
 use h4_rules::tables::Tables;
 use h4_rules::tavern;
+use h4_rules::teachers::{self, LessonError};
 use h4_rules::turns::{end_turn, TurnEvent};
 use h4_rules::towns::{self, building, TownError, POPULATION_UNIT};
 use h4_state::army::{Army, ArmyId, Hero, Slot, Stack};
@@ -663,4 +664,65 @@ fn some_buildings_work_from_afar() {
     assert_eq!((resistance(&g), special_buildings::necromancy_bonus(&g, 0)), (19, 20));
     assert_eq!(special_buildings::necromancy_bonus(&g, 1), 0);
     assert!(special_buildings::has_grail(&g, 0, HAVEN) && !special_buildings::has_grail(&g, 1, HAVEN));
+}
+
+#[test]
+fn an_altar_teaches_one_hero_and_is_gone() {
+    let (mut g, mut rng) = (game(), GlobalRandom::new(1));
+    let id = put(&mut g, None, Content::Teacher { skill: 1 });
+    let army = come(&mut g, with_hero());
+    assert_eq!(objects::visit(&mut g, army, id, &tables(), &mut rng), [VisitEvent::AltarChoice { object: id }]);
+    let slot = teachers::pupils(&g, army, id, &tables())[0];
+    let before = hero_of(&g, army).skills.clone();
+    let learned = teachers::use_altar(&mut g, army, id, slot, &mut rng).unwrap();
+    assert_ne!(hero_of(&g, army).skills, before);
+    assert_eq!(hero_of(&g, army).skills.get(&learned.skill), Some(&learned.mastery));
+    assert!(g.object(id).is_none());
+
+    // creatures alone learn nothing, and neither do the dead
+    let id = put(&mut g, None, Content::Teacher { skill: 1 });
+    if let Some(Slot::Hero(hero)) = &mut g.army_mut(army).unwrap().army.slots[slot] {
+        hero.dead = true;
+    }
+    assert_eq!(objects::visit(&mut g, army, id, &tables(), &mut rng), [VisitEvent::NeedsHero]);
+    assert_eq!(teachers::use_altar(&mut g, army, id, slot, &mut rng), Err(LessonError::NotAPupil));
+}
+
+#[test]
+fn a_shrine_teaches_those_who_have_the_skill() {
+    let (mut g, mut rng) = (game(), GlobalRandom::new(1));
+    let spell = h4_rules::magic::SpellInfo { level: 2, school: Some(0), teachable: true, ..Default::default() };
+    let tables = Tables { spells: vec![spell], ..tables() };
+    let id = put(&mut g, None, Content::Shrine { spell: 0 });
+    let army = come(&mut g, with_hero());
+    let nobody = [VisitEvent::NobodyLearns { spell: Some(0) }];
+    let slot = g.army(army).unwrap().army.slots.iter().position(|s| matches!(s, Some(Slot::Hero(_)))).unwrap();
+    // the second level needs advanced life magic
+    for (mastery, expected) in [(0, &nobody[..]), (1, &[VisitEvent::SpellLearned { hero_slot: slot, spell: 0 }]), (1, &nobody)] {
+        if let Some(Slot::Hero(hero)) = &mut g.army_mut(army).unwrap().army.slots[slot] {
+            hero.skills.insert(4, mastery);
+        }
+        assert_eq!(objects::visit(&mut g, army, id, &tables, &mut rng), expected);
+    }
+    assert!(g.object(id).is_some());
+}
+
+#[test]
+fn a_school_takes_gold_and_teaches_a_hero_once() {
+    let (mut g, mut rng) = (game(), GlobalRandom::new(1));
+    let id = put(&mut g, None, teachers::school("war_institute", None).unwrap());
+    let army = come(&mut g, with_hero());
+    let slot = g.army(army).unwrap().army.slots.iter().position(|s| matches!(s, Some(Slot::Hero(_)))).unwrap();
+    if let Some(Slot::Hero(hero)) = &mut g.army_mut(army).unwrap().army.slots[slot] {
+        hero.skills = [(1, 0)].into();
+    }
+    assert_eq!(objects::visit(&mut g, army, id, &tables(), &mut rng), [VisitEvent::SchoolChoice { object: id }]);
+    // 1000 gold isn't enough
+    assert_eq!(teachers::attend_school(&mut g, army, id, slot, &tables(), &mut rng), Err(LessonError::TooExpensive));
+    g.player_mut(0).unwrap().resources[0] = 5000;
+    let learned = teachers::attend_school(&mut g, army, id, slot, &tables(), &mut rng).unwrap();
+    assert_eq!((learned.skill, learned.mastery), (1, 1));
+    assert_eq!(gold(&g, 0), 5000 - teachers::SCHOOL_FEE);
+    assert_eq!(teachers::attend_school(&mut g, army, id, slot, &tables(), &mut rng), Err(LessonError::NotAPupil));
+    assert_eq!(objects::visit(&mut g, army, id, &tables(), &mut rng), [VisitEvent::NobodyLearns { spell: None }]);
 }

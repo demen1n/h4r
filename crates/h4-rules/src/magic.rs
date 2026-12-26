@@ -88,12 +88,13 @@ pub fn from_table(table: &Table) -> Result<Vec<SpellInfo>, String> {
 const OWN_SPELLS: [usize; LEVELS] = [3, 3, 2, 2, 1];
 const NEXT_SPELLS: [usize; LEVELS] = [2, 2, 2, 1, 1];
 
-/// Draws the guilds of a map, one after another: a spell that is in fewer guilds comes first.
+/// Draws the guilds and shrines of a map, one after another: a spell that is in fewer of them
+/// comes first.
 pub struct GuildDraw<'a> {
     spells: &'a [SpellInfo],
     /// What the map allows; `None` is everything.
     allowed: Option<&'a SpellSet>,
-    /// In how many guilds of the map each spell is.
+    /// In how many guilds and shrines of the map each spell is.
     used: Vec<u32>,
 }
 
@@ -163,6 +164,30 @@ impl<'a> GuildDraw<'a> {
                 left -= 1;
             }
         }
+    }
+
+    /// The spell of a shrine (`6aec0`): from what the shrine and the map allow; if there is
+    /// nothing, from what the map allows, and then any. `None` if the school has no spell of
+    /// this level (1..=5) at all.
+    pub fn draw_shrine(
+        &mut self,
+        school: usize,
+        level: usize,
+        stored: Option<&SpellSet>,
+        rng: &mut GlobalRandom,
+    ) -> Option<u8> {
+        let teachable: Vec<usize> = (0..self.spells.len())
+            .filter(|&s| self.spells[s].teachable && self.spells[s].level == level && self.spells[s].school == Some(school))
+            .collect();
+        let on_map: Vec<usize> =
+            teachable.iter().copied().filter(|&s| self.allowed.is_none_or(|a| a.contains(s))).collect();
+        let in_shrine: Vec<usize> = on_map.iter().copied().filter(|&s| stored.is_none_or(|a| a.contains(s))).collect();
+        let candidates = [in_shrine, on_map, teachable].into_iter().find(|c| !c.is_empty())?;
+        let least = candidates.iter().map(|&s| self.used[s]).min()?;
+        let rarest: Vec<usize> = candidates.into_iter().filter(|&s| self.used[s] == least).collect();
+        let spell = rarest[rng.next() as usize % rarest.len()];
+        self.used[spell] += 1;
+        u8::try_from(spell).ok()
     }
 
     fn take(&mut self, guild: &mut Vec<usize>, spell: usize) {
@@ -471,5 +496,24 @@ mod tests {
         assert_eq!(hero.spell_points, 45);
         new_day(&mut hero);
         assert_eq!(hero.spell_points, 45, "what is above the most stays");
+    }
+
+    /// Shrines share the count of used spells with each other, and leave their own list only
+    /// if nothing of it fits.
+    #[test]
+    fn shrines_take_the_rarest_spell_they_may_teach() {
+        let spell = |level| SpellInfo { level, school: Some(2), teachable: true, ..SpellInfo::default() };
+        let spells = [spell(1), spell(1), spell(2), spell(1)];
+        let mut rng = GlobalRandom::new(1);
+        let on_map = SpellSet(vec![0b0111]);
+        let mut draw = GuildDraw::new(&spells, Some(&on_map));
+        let mut two: Vec<_> = (0..2).map(|_| draw.draw_shrine(2, 1, None, &mut rng)).collect();
+        two.sort();
+        assert_eq!(two, [Some(0), Some(1)]);
+        // this shrine has only a spell that the map forbids: back to those of the map
+        let own = SpellSet(vec![0b1000]);
+        assert!(matches!(draw.draw_shrine(2, 1, Some(&own), &mut rng), Some(0 | 1)));
+        assert_eq!(draw.draw_shrine(2, 5, None, &mut rng), None);
+        assert_eq!(draw.draw_shrine(5, 1, None, &mut rng), None);
     }
 }

@@ -34,6 +34,7 @@ use h4_rules::standing::{self, StandingEvent};
 use h4_rules::tables::Tables;
 use h4_rules::turns::{self, TurnEvent};
 use h4_rules::tavern;
+use h4_rules::teachers;
 use h4_rules::towns::building::{ARENA, GROVE, TRAINING_GROUNDS};
 use h4_rules::towns::{self, TownError};
 use h4_state::army::{ArmyId, Hero, Slot, Stack, SLOTS};
@@ -398,6 +399,22 @@ impl Play {
                 VisitEvent::Opened { object } => {
                     self.window = Some(Window::Troops { object: Some(object), other: None, army: Some(army) });
                 }
+                VisitEvent::AltarChoice { object } => {
+                    if let Some(&Content::Teacher { skill }) = self.state.object(object).map(|o| &o.content) {
+                        self.window = Some(Window::Altar { army, object, skill });
+                    }
+                }
+                VisitEvent::SchoolChoice { object } => self.window = Some(Window::School { army, object }),
+                VisitEvent::SkillLearned { hero_slot, skill } => {
+                    said.push(format!("{} learns: {}", self.hero_name(army, hero_slot), self.tables.skills.name(skill)));
+                }
+                VisitEvent::SpellLearned { hero_slot, spell } => {
+                    said.push(format!("{} learns {}", self.hero_name(army, hero_slot), self.spell_name(spell)));
+                }
+                VisitEvent::NobodyLearns { spell: Some(spell) } => {
+                    said.push(format!("the shrine teaches {}, but nobody here can learn it", self.spell_name(spell)));
+                }
+                VisitEvent::NobodyLearns { spell: None } => said.push("nobody here has anything to learn".into()),
                 VisitEvent::NeedsHero => said.push("only a hero can do that".into()),
                 VisitEvent::Nothing => said.push("nothing to do here".into()),
             }
@@ -638,6 +655,23 @@ impl Play {
                 self.tell_visit(army, events);
                 Ok(())
             }
+            (Window::Altar { army, object, .. }, WindowOrder::Choose(hero_slot)) => {
+                let learned = teachers::use_altar(&mut self.state, army, object, hero_slot, &mut self.rng);
+                learned.map_err(|e| e.to_string()).map(|skill| {
+                    self.window = None;
+                    self.tell_visit(army, vec![VisitEvent::SkillLearned { hero_slot, skill }]);
+                })
+            }
+            (Window::School { army, object }, WindowOrder::Choose(hero_slot)) => {
+                let learned = teachers::attend_school(&mut self.state, army, object, hero_slot, &self.tables, &mut self.rng);
+                learned.map_err(|e| e.to_string()).map(|skill| {
+                    // the other heroes may want a lesson too
+                    if teachers::pupils(&self.state, army, object, &self.tables).is_empty() {
+                        self.window = None;
+                    }
+                    self.tell_visit(army, vec![VisitEvent::SkillLearned { hero_slot, skill }]);
+                })
+            }
             (Window::Chest { army, object, .. }, WindowOrder::TakeGold | WindowOrder::Learn) => {
                 self.window = None;
                 let events = objects::open_chest(&mut self.state, army, object, order == WindowOrder::Learn);
@@ -678,12 +712,20 @@ impl Play {
         self.state.garrison(object).map(|g| g.id)
     }
 
-    /// What a town gave to whom, for the message line.
-    fn gift_text(&self, army: ArmyId, slot: usize, gift: &Gift) -> String {
-        let hero = match self.state.army(army).and_then(|a| a.army.slots[slot].as_ref()) {
+    fn hero_name(&self, army: ArmyId, slot: usize) -> &str {
+        match self.state.army(army).and_then(|a| a.army.slots[slot].as_ref()) {
             Some(Slot::Hero(hero)) => hero.name.as_str(),
             _ => "a hero",
-        };
+        }
+    }
+
+    fn spell_name(&self, spell: u8) -> &str {
+        self.tables.spells.get(usize::from(spell)).map_or("?", |s| s.name.as_str())
+    }
+
+    /// What a town gave to whom, for the message line.
+    fn gift_text(&self, army: ArmyId, slot: usize, gift: &Gift) -> String {
+        let hero = self.hero_name(army, slot);
         let spells = match gift {
             Gift::Spells(spells) => spells,
             Gift::Building(GROVE) => return format!("{hero}: +3 spell points"),
@@ -691,8 +733,7 @@ impl Play {
             Gift::Building(TRAINING_GROUNDS) => return format!("{hero}: +3 attack"),
             Gift::Building(_) => return format!("{hero}: +1000 experience"),
         };
-        let names: Vec<&str> =
-            spells.iter().filter_map(|&s| self.tables.spells.get(usize::from(s))).map(|s| s.name.as_str()).collect();
+        let names: Vec<&str> = spells.iter().map(|&s| self.spell_name(s)).collect();
         format!("{hero} learns {}", names.join(", "))
     }
 
@@ -988,6 +1029,11 @@ fn object_name(o: &h4_state::map::MapObject) -> String {
         Content::Chest { .. } => "treasure chest".into(),
         Content::Wagon { .. } => "medicine wagon".into(),
         Content::Gem(gem) => format!("gem, {}", gem_effect(*gem)),
+        Content::Teacher { .. } => "altar of knowledge".into(),
+        // which spell it is only its visitors know
+        Content::Shrine { .. } => "shrine of magic".into(),
+        Content::School { .. } if o.model.ends_with("Library") => "library".into(),
+        Content::School { .. } => "veterans' guild".into(),
         Content::Artifact { artifact } => (*artifacts::KEYWORDS.get(*artifact).unwrap_or(&"artifact")).into(),
     }
 }
