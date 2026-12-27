@@ -1,5 +1,6 @@
 //! The playback with made-up animations: no game data, no window.
 
+use h4_rules::battle::area_spells::{Burst, SpellTarget};
 use h4_rules::battle::casting::CastReport;
 use h4_rules::battle::melee_command::{melee_attack, ranged_attack, MeleeContext, MeleeReport, RangedContext};
 use h4_rules::battle::state::UnitPosition;
@@ -435,7 +436,7 @@ fn a_spell_works_when_it_is_cast() {
     state.add_damage(t, 25, false).unwrap();
     let losses = state.apply_damage(t).unwrap();
     let after = vec![AfterHit::Damage { unit: t, effect: effect::LIGHTNING, losses }, AfterHit::Resisted { unit: a }];
-    playback.play(&ActionReport::Cast(CastReport { caster: a, spell: effect::LIGHTNING, cost: 2, target: Some(t), after }));
+    playback.play(&ActionReport::Cast(CastReport { caster: a, spell: effect::LIGHTNING, cost: 2, target: SpellTarget::Unit(t), walked: None, bursts: Vec::new(), after }));
     playback.update(&state, &mut Fixture, 0.15);
     assert_eq!(playback.shown(a).unwrap().action, Some(("cast_spell", 2)));
     assert!(playback.spells().is_empty());
@@ -445,5 +446,49 @@ fn a_spell_works_when_it_is_cast() {
     assert_eq!(playback.shown(t).unwrap().number, 50);
     let messages = told(&mut playback, &state);
     assert_eq!(messages, [Message { unit: t, lines: vec![(Icon::Damage, 25), (Icon::Deaths, 2)] }]);
+    assert_eq!(playback.shown(t).unwrap().number, 48);
+}
+
+#[test]
+fn bursts_are_seen_where_a_spell_is_cast() {
+    let (state, a, _) = battle(50, 50);
+    let models = |spell, bursts| {
+        let mut playback = Playback::new(&state);
+        let target = SpellTarget::Cell((50, 50));
+        playback.play(&ActionReport::Cast(CastReport { caster: a, spell, cost: 5, target, walked: None, bursts, after: Vec::new() }));
+        playback.update(&state, &mut Fixture, 0.15);
+        assert!(playback.effects().is_empty(), "not before the caster has raised his hand");
+        playback.update(&state, &mut Fixture, 0.2);
+        let shown = playback.effects();
+        while playback.is_playing() {
+            playback.update(&state, &mut Fixture, 0.1);
+        }
+        shown
+    };
+    let at = (50 * 16 + 8, 50 * 16 + 8);
+    let explosion = models(0x2b, vec![Burst { at, ring: None }]);
+    assert_eq!(explosion.iter().map(|e| (e.model.as_str(), e.at)).collect::<Vec<_>>(), [("spells.Fireball", (50.5, 50.5))]);
+    // Flames all around, each as far from the middle.
+    let ring = models(0x29, vec![Burst { at, ring: Some(24) }]);
+    assert_eq!(ring.len(), 7);
+    for flame in ring {
+        let (x, y) = (flame.at.0 - 50.5, flame.at.1 - 50.5);
+        assert!(((x * x + y * y).sqrt() - 2.5).abs() < 0.1);
+    }
+}
+
+#[test]
+fn an_explosion_hurts_at_once() {
+    let (mut state, a, t) = battle(50, 50);
+    let mut playback = Playback::new(&state);
+    state.add_damage(t, 25, false).unwrap();
+    let losses = state.apply_damage(t).unwrap();
+    let after = vec![AfterHit::Damage { unit: t, effect: 0x2b, losses }];
+    let bursts = vec![Burst { at: (808, 808), ring: None }];
+    let target = SpellTarget::Cell((50, 50));
+    playback.play(&ActionReport::Cast(CastReport { caster: a, spell: 0x2b, cost: 5, target, walked: None, bursts, after }));
+    playback.update(&state, &mut Fixture, 0.15);
+    playback.update(&state, &mut Fixture, 0.2);
+    assert!(playback.spells().is_empty(), "no picture over the unit");
     assert_eq!(playback.shown(t).unwrap().number, 48);
 }

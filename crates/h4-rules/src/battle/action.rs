@@ -11,6 +11,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use super::area_shot::cell_center;
+use super::area_spells::SpellTarget;
 use super::casting::{Aim, CastReport, SpellOption};
 use super::fire_field::ShotRules;
 use super::initiative::InitiativeStats;
@@ -43,8 +44,8 @@ pub enum Action {
     Shoot { target: UnitId },
     /// Shoot at the area around a cell ([`Options::shoots_areas`]).
     ShootArea { at: (i32, i32) },
-    /// Cast a spell ([`Options::spells`]). `target` for those that are aimed at one unit.
-    Cast { spell: u8, target: Option<UnitId> },
+    /// Cast a spell ([`Options::spells`]). What the target has to be depends on its [`Aim`].
+    Cast { spell: u8, target: SpellTarget },
 }
 
 /// What came of an [`Action`].
@@ -311,7 +312,13 @@ pub fn options(battle: &BattleState) -> Result<Options, String> {
         .as_ref()
         .is_some_and(|round| round.entries.iter().any(|e| e.unit == unit && !e.waiting));
     let movement = mover.movement;
-    Ok(Options { unit, movement, can_wait, shots, shoots_areas, spells: battle.castable(unit)?, strikes, paths, mover })
+    let mut spells = battle.castable(unit)?;
+    for spell in spells.iter_mut().filter(|s| s.aim == Aim::Front) {
+        // Only an enemy within reach of this turn's movement (`467700`).
+        spell.targets.retain(|&id| strikes.iter().any(|s| s.target == id && s.now));
+    }
+    spells.retain(|s| !s.targets.is_empty());
+    Ok(Options { unit, movement, can_wait, shots, shoots_areas, spells, strikes, paths, mover })
 }
 
 /// Where an area shot meant for a unit falls.
@@ -364,10 +371,32 @@ fn perform_unchecked(battle: &mut BattleState, options: &Options, action: Action
         }
         Action::Cast { spell, target } => {
             let option = options.spells.iter().find(|s| s.spell == spell).ok_or("the unit can't cast this spell now")?;
-            if option.aim == Aim::Unit && !target.is_some_and(|t| option.targets.contains(&t)) {
+            let can_be_there = match (option.aim, target) {
+                (Aim::Unit, SpellTarget::Unit(id)) => option.targets.contains(&id),
+                (Aim::All | Aim::Caster, SpellTarget::Nobody) => true,
+                // What `aim_spell` has made of a cell; asked again, it gives the same.
+                (Aim::Around { .. } | Aim::Ring, SpellTarget::Cell(cell)) => {
+                    battle.aim_spell(unit, spell, cell) == Some(target)
+                }
+                (Aim::Ring, SpellTarget::Unit(id)) => battle.can_ring(unit, spell, id),
+                (Aim::Front, SpellTarget::Near { target, stand_at }) => {
+                    let place = |s: &&StrikeOption| s.target == target && s.stand_at == stand_at && s.now;
+                    option.targets.contains(&target) && options.strikes.iter().any(|s| place(&s))
+                }
+                _ => false,
+            };
+            if !can_be_there {
                 return Err("the spell can't be aimed there".into());
             }
-            ActionReport::Cast(battle.cast(unit, spell, target)?)
+            let walked = match target {
+                SpellTarget::Near { stand_at, .. }
+                    if battle.unit(unit).and_then(|u| u.position).is_some_and(|p| p.at != stand_at) =>
+                {
+                    Some(move_unit_on(battle, &options.paths, unit, stand_at, &rules)?)
+                }
+                _ => None,
+            };
+            ActionReport::Cast(CastReport { walked, ..battle.cast(unit, spell, target)? })
         }
         Action::Shoot { target } if options.shoots_areas => {
             let at = aim_at_unit(battle, unit, target).ok_or("this target can't be shot")?;

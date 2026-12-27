@@ -14,6 +14,7 @@ use h4_battle_view::orders::{
 use h4_battle_view::view::{BattleView, Layout, Marks};
 use h4_formats::archive::Resources;
 use h4_rules::battle::action::{options, perform, Action, ActionReport, Options};
+use h4_rules::battle::area_spells::SpellTarget;
 use h4_rules::battle::casting::{Aim, SpellOption};
 use h4_rules::battle::state::{BattleState, UnitId, UnitKind};
 use h4_rules::magic::{most_points, SpellInfo};
@@ -53,7 +54,7 @@ pub enum BattleOrder {
     ToggleBook,
     /// A page of the open book: the bookmark and the pair of pages.
     TurnBook(usize, usize),
-    /// Cast this spell: at once, or on the unit clicked next.
+    /// Cast this spell: at once, or where the player clicks next.
     ChooseSpell(u8),
     /// Close the screen of a finished battle.
     Leave,
@@ -221,17 +222,19 @@ impl BattleScreen {
         let who = name(&battle.battle, options.unit);
         let action = match order {
             BattleOrder::ChooseSpell(spell) => match options.spells.iter().find(|s| s.spell == spell) {
-                Some(option) if option.aim == Aim::Unit => {
+                Some(option) if matches!(option.aim, Aim::All | Aim::Caster) => {
+                    Ok(Action::Cast { spell, target: SpellTarget::Nobody })
+                }
+                Some(option) => {
                     self.forget_spell();
                     self.aimed = Some(option.clone());
                     self.options = Some(options); // now it needs a target
                     return;
                 }
-                Some(_) => Ok(Action::Cast { spell, target: None }),
                 None => Err(format!("{} can't be cast now", spell_name(spell))),
             },
             BattleOrder::Click(click) => match &self.aimed {
-                Some(spell) => cast_at(&battle.battle, spell, click.cell),
+                Some(spell) => cast_at(&battle.battle, &options, spell, click),
                 None => action_at(&battle.battle, &options, click),
             },
             BattleOrder::Wait => Ok(Action::Wait),
@@ -335,7 +338,7 @@ impl BattleScreen {
         let layout = self.layout(screen);
         let click = self.click_under_mouse(ui, state).filter(|_| self.book.is_none());
         let under_mouse = self.options.as_ref().and_then(|options| match &self.aimed {
-            Some(spell) => Some(cast_preview(state, spell, click?.cell)),
+            Some(spell) => Some(cast_preview(state, options, spell, click?)),
             None => preview(state, options, click?),
         });
         let place = under_mouse.as_ref().and_then(|p| p.place);

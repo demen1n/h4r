@@ -14,6 +14,7 @@ use h4_state::army::{ArmyId, Hero, MapArmy, Slot, SLOTS};
 use h4_state::Color;
 use serde::{Deserialize, Serialize};
 
+use super::area_spells::SpellTarget;
 use super::initiative::{
     defending_defense, morale_result, InitiativeStats, RoundInitiative, UnitInitiative,
 };
@@ -34,7 +35,7 @@ use crate::random::{CombatDice, CombatRandom};
 use crate::spells::SpellTable;
 
 /// Version of our JSON fixture, not the original game's saved-battle format.
-pub const SNAPSHOT_VERSION: u32 = 14;
+pub const SNAPSHOT_VERSION: u32 = 15;
 
 /// Stable within one battle. Also the occupant ID in the collision grid and the
 /// ID passed to combat dice. IDs are never vector indices or adventure army IDs.
@@ -401,12 +402,12 @@ pub enum CombatEvent {
         effect: u8,
         unit: UnitId,
     },
-    /// A spell was cast and paid for. `target` is `None` if it works on more than one unit.
+    /// A spell was cast and paid for.
     SpellCast {
         unit: UnitId,
         spell: u8,
         cost: i32,
-        target: Option<UnitId>,
+        target: SpellTarget,
     },
     /// Spell points somebody got from another's spell.
     SpellPointsTaken {
@@ -1859,7 +1860,7 @@ impl BattleState {
                 | CombatEvent::SpellPointsTaken { unit, .. }
                 | CombatEvent::Healed { unit, .. } => ids.contains(unit),
                 CombatEvent::SpellCast { unit, target, .. } => {
-                    ids.contains(unit) && target.is_none_or(|t| ids.contains(&t))
+                    ids.contains(unit) && target.unit().is_none_or(|t| ids.contains(&t))
                 }
                 CombatEvent::RoundStarted { order, .. } => order.iter().all(|id| ids.contains(id)),
                 CombatEvent::InitiativeStarted { state } => {

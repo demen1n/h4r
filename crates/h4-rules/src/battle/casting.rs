@@ -4,12 +4,15 @@
 //! In the exe every group of spells is a class of its own. The ordinary ones differ in little,
 //! so here a spell is a line of [`rules_of`]: what it does to one unit ([`Works`]), on whom
 //! ([`Aim`]), and for a mass spell which single spell it repeats. Spells that aren't in that
-//! list (summoning, areas, resurrection...) can't be cast yet: [`BattleState::castable`]
-//! leaves them out.
+//! list (summoning, resurrection...) can't be cast yet: [`BattleState::castable`] leaves
+//! them out. How spells work on a place is in [`super::area_spells`].
 
 use super::after_hit::AfterHit;
+use super::area_shot::cell_center;
+use super::area_spells::{half, Burst, SpellTarget};
 use super::facing;
 use super::fire_field::{position_in_sixteenths, BattleFire};
+use super::move_command::MoveReport;
 use super::path_prepare::angle;
 use super::shooting::{footprint_center, trace_line_of_fire, LineOfFire};
 use super::state::{BattleState, BattleUnit, CombatEvent, UnitId, UnitKind};
@@ -38,11 +41,21 @@ pub enum Aim {
     All,
     /// Only the one who casts it.
     Caster,
+    /// A cell: everybody whose edge is nearer to its middle than this, in 1/16 of a cell.
+    Around { radius: i32 },
+    /// Around a unit, which isn't hurt itself, or around a cell.
+    Ring,
+    /// Everybody ahead of the caster, who first walks up to an enemy as if to strike it.
+    Front,
 }
+
+/// The size of a fireball and of the clouds (`318110`), and of an inferno (`318660`).
+const SMALL: Aim = Aim::Around { radius: 0x40 };
+const LARGE: Aim = Aim::Around { radius: 0x70 };
 
 /// What a spell does to a unit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Works {
+pub(super) enum Works {
     /// Leaves an effect, if it gets past the resistance (`2145c0`).
     Effect,
     /// Damage, less by the resistance (`21ae60`, `21a310`).
@@ -59,21 +72,24 @@ enum Works {
     Exorcism,
     /// Damage, half of which goes to the caster (`38eff0`).
     Drain,
+    /// Damage that goes on to the next unit, and the next ([`BattleState::chain`]).
+    Chain,
 }
 
 /// How a spell is cast.
-struct Rules {
-    aim: Aim,
-    works: Works,
+pub(super) struct Rules {
+    pub(super) aim: Aim,
+    pub(super) works: Works,
     /// The spell whose conditions each unit has to meet and whose effect stays on it: a mass
     /// spell is a single one cast on many (pairs at VA `0x98bf08`).
-    single: u8,
-    /// A magic mirror sends it back. It doesn't if the spell isn't aimed at anybody.
-    mirrored: bool,
+    pub(super) single: u8,
+    /// A magic mirror sends it back. It doesn't if the spell isn't aimed at anybody. Spells
+    /// aimed at places have reflections of their own.
+    pub(super) mirrored: bool,
 }
 
 /// `None` for a spell these rules don't have yet.
-fn rules_of(id: u8) -> Option<Rules> {
+pub(super) fn rules_of(id: u8) -> Option<Rules> {
     let on = |aim, works, single| Some(Rules { aim, works, single, mirrored: aim == Aim::Unit });
     let mass = |works, single| Some(Rules { aim: Aim::All, works, single, mirrored: true });
     match id {
@@ -135,6 +151,21 @@ fn rules_of(id: u8) -> Option<Rules> {
         0x1a | 0x27 | spell::HOLY_WORD | 0x3f | 0x41 | effect::LIGHTNING | 0x47 | 0x48 => {
             on(Aim::Unit, Works::Damage, id)
         }
+        // armageddon: nobody is spared, and nobody aims it
+        0x04 => on(Aim::All, Works::Damage, id),
+        // fireball, kreegan fire
+        0x2b | 0x43 => on(SMALL, Works::Damage, id),
+        // inferno
+        0x42 => on(LARGE, Works::Damage, id),
+        // cloud of confusion
+        0x13 => on(SMALL, Works::Effect, effect::CONFUSION),
+        effect::DESPAIR | effect::CHOKING_GAS => on(SMALL, Works::Effect, id),
+        // fire ring
+        0x29 => on(Aim::Ring, Works::Damage, id),
+        // burning hands
+        0x0e => on(Aim::Front, Works::Damage, id),
+        // chain lightning
+        0x11 => on(Aim::Unit, Works::Chain, id),
         effect::POISON => on(Aim::Unit, Works::Sickness, id),
         effect::PLAGUE => on(Aim::All, Works::Sickness, id),
         effect::LIFE_DRAIN => on(Aim::All, Works::Drain, id),
@@ -190,8 +221,9 @@ pub struct SpellOption {
     /// Its strength: damage, hit points healed, creatures killed. 0 if it has none.
     pub power: i32,
     pub aim: Aim,
-    /// Whom it can be aimed at; for [`Aim::All`] everybody it is going to work on. Never
-    /// empty.
+    /// Whom it can be aimed at; for [`Aim::All`] everybody it is going to work on. For spells
+    /// aimed at a place, the enemies it works on: whether it gets to them is
+    /// [`BattleState::aim_spell`]'s to say. Never empty.
     pub targets: Vec<UnitId>,
 }
 
@@ -201,8 +233,11 @@ pub struct CastReport {
     pub caster: UnitId,
     pub spell: u8,
     pub cost: i32,
-    /// For [`Aim::Unit`].
-    pub target: Option<UnitId>,
+    pub target: SpellTarget,
+    /// The way to the enemy, for [`Aim::Front`].
+    pub walked: Option<MoveReport>,
+    /// Where it burst, if it is aimed at a place, and then where mirrors sent it.
+    pub bursts: Vec<Burst>,
     /// What it did, in order.
     pub after: Vec<AfterHit>,
 }
@@ -280,6 +315,11 @@ impl BattleState {
                 Aim::Unit => self.can_aim_spell(caster, spell, target),
                 Aim::All => self.can_be_affected(Some(caster), rules.single, target),
                 Aim::Caster => target == caster && self.can_be_affected(Some(caster), spell, caster),
+                Aim::Front => self.can_aim_spell(caster, spell, target),
+                Aim::Around { .. } | Aim::Ring => {
+                    let side = |id| self.unit(id).map(|u| u.controller());
+                    side(caster) != side(target) && self.can_be_affected(Some(caster), spell, target)
+                }
             };
             let targets: Vec<UnitId> = self.units().iter().map(|u| u.id).filter(|&id| works_on(id)).collect();
             if !targets.is_empty() {
@@ -311,7 +351,7 @@ impl BattleState {
     }
 
     /// Nothing that stops a shot stands between two units, and nobody else either (`170690`).
-    fn sees(&self, from: &BattleUnit, to: &BattleUnit) -> bool {
+    pub(super) fn sees(&self, from: &BattleUnit, to: &BattleUnit) -> bool {
         if from.id == to.id {
             return true;
         }
@@ -322,10 +362,10 @@ impl BattleState {
         line != LineOfFire::Blocked && hit == Some(to.id)
     }
 
-    /// The caster pays for a spell (`211ec0`) and casts it (`214510`, `38d1f0`). `target` only
-    /// for [`Aim::Unit`]. Whether it may do so is [`BattleState::castable`]; the caller has
-    /// asked.
-    pub(super) fn cast(&mut self, caster: UnitId, spell: u8, target: Option<UnitId>) -> Result<CastReport, String> {
+    /// The caster pays for a spell (`211ec0`) and casts it (`214510`, `38d1f0`). Whether it may
+    /// do so is [`BattleState::castable`] and [`BattleState::aim_spell`]; the caller has asked,
+    /// and has walked to the enemy if the spell needs that.
+    pub(super) fn cast(&mut self, caster: UnitId, spell: u8, target: SpellTarget) -> Result<CastReport, String> {
         let rules = rules_of(spell).ok_or("this spell can't be cast yet")?;
         let (cost, power) = (self.spell_cost(caster, spell), self.spell_power(caster, spell));
         let unit = self.unit_mut(caster)?;
@@ -334,30 +374,32 @@ impl BattleState {
         }
         unit.body.spell_points -= cost;
         let targets = match rules.aim {
-            Aim::Unit => vec![target.ok_or("the spell needs a target")?],
+            Aim::Unit => vec![target.unit().ok_or("the spell needs a target")?],
             Aim::All => self.units().iter().map(|u| u.id).collect(),
             Aim::Caster => vec![caster],
+            // These have a list of their own.
+            Aim::Around { .. } | Aim::Ring | Aim::Front => Vec::new(),
         };
-        let target = target.filter(|_| rules.aim == Aim::Unit);
         self.log(CombatEvent::SpellCast { unit: caster, spell, cost, target });
-        if let Some(target) = target.filter(|&t| t != caster) {
-            self.turn_to_cast(caster, target)?;
-        }
+        self.turn_to_cast(caster, target)?;
 
         let mut after = Vec::new();
+        let bursts = match rules.aim {
+            Aim::Around { .. } | Aim::Ring | Aim::Front => {
+                self.cast_around(caster, spell, &rules, power, target, &mut after)?
+            }
+            Aim::Unit | Aim::All | Aim::Caster => Vec::new(),
+        };
         let mut drained = 0;
         for target in targets {
             if rules.aim == Aim::All && !self.can_be_affected(Some(caster), rules.single, target) {
                 continue;
             }
-            // Damage can kill the owner of a mirror, which works all the same.
-            let mirror = |state: &BattleState| state.unit(target).is_some_and(|u| u.has_magic_mirror());
-            let had_mirror = rules.works == Works::Damage && mirror(self);
             let worked = self.cast_on(caster, target, &rules, power, &mut after)?;
             if rules.works == Works::Drain {
                 drained += worked.unwrap_or(0) / 2;
             }
-            if rules.mirrored && worked.is_some() && (had_mirror || mirror(self)) {
+            if rules.mirrored && worked.is_some() && self.unit(target).is_some_and(|u| u.has_magic_mirror()) {
                 self.reflect(caster, target, spell, &rules, power, &mut after)?;
             }
         }
@@ -365,18 +407,24 @@ impl BattleState {
             self.take_life(caster, drained, &mut after)?;
         }
         self.pay_others(caster, cost, &mut after)?;
-        Ok(CastReport { caster, spell, cost, target, after })
+        Ok(CastReport { caster, spell, cost, target, walked: None, bursts, after })
     }
 
-    /// The caster turns to the target, only in the four straight directions (`174a90`).
-    fn turn_to_cast(&mut self, caster: UnitId, target: UnitId) -> Result<(), String> {
+    /// The caster turns to the target, only in the four straight directions (`174a90`,
+    /// `174810`).
+    fn turn_to_cast(&mut self, caster: UnitId, target: SpellTarget) -> Result<(), String> {
         let place = |id: UnitId| self.unit(id).and_then(middle).ok_or("the unit is not on the field");
-        let (from, to) = (place(caster)?, place(target)?);
+        let from = place(caster)?;
+        let to = match target {
+            SpellTarget::Unit(unit) | SpellTarget::Near { target: unit, .. } if unit != caster => place(unit)?,
+            SpellTarget::Cell(cell) => cell_center(cell),
+            _ => return Ok(()),
+        };
         self.turn(caster, facing::quarter(angle((to.0 - from.0, to.1 - from.1))))
     }
 
     /// The spell works on one unit. `None` if it did nothing, otherwise the damage it did.
-    fn cast_on(
+    pub(super) fn cast_on(
         &mut self,
         caster: UnitId,
         target: UnitId,
@@ -398,17 +446,8 @@ impl BattleState {
                 }
                 after.push(AfterHit::Effect { unit: target, effect: id });
             }
-            Works::Damage | Works::Drain => {
-                let damage = self.harm(caster, target, id, power);
-                if damage == 0 {
-                    after.push(resisted);
-                    return Ok(None);
-                }
-                let accepted = self.add_damage(target, damage, false)?;
-                let losses = self.apply_damage(target)?;
-                after.push(AfterHit::Damage { unit: target, effect: id, losses });
-                return Ok(Some(accepted));
-            }
+            Works::Damage | Works::Drain => return self.hurt(caster, target, id, power, after),
+            Works::Chain => self.chain(caster, target, id, power, after)?,
             Works::Sickness => {
                 let strength = self.harm(caster, target, id, power);
                 if strength == 0 {
@@ -444,6 +483,30 @@ impl BattleState {
         Ok(Some(0))
     }
 
+    /// A spell takes hit points from a unit. `None` if it resisted all of it or is dead
+    /// already, otherwise what it really lost.
+    pub(super) fn hurt(
+        &mut self,
+        caster: UnitId,
+        target: UnitId,
+        spell: u8,
+        power: i32,
+        after: &mut Vec<AfterHit>,
+    ) -> Result<Option<i32>, String> {
+        if !self.unit(target).is_some_and(|u| u.alive()) {
+            return Ok(None);
+        }
+        let damage = self.harm(caster, target, spell, power);
+        if damage == 0 {
+            after.push(AfterHit::Resisted { unit: target });
+            return Ok(None);
+        }
+        let accepted = self.add_damage(target, damage, false)?;
+        let losses = self.apply_damage(target)?;
+        after.push(AfterHit::Damage { unit: target, effect: spell, losses });
+        Ok(Some(accepted))
+    }
+
     /// Damage of a spell after the target's resistance (`ce00`).
     fn harm(&self, caster: UnitId, target: UnitId, spell: u8, damage: i32) -> i32 {
         let (Some(from), Some(to)) = (self.unit(caster), self.unit(target)) else { return 0 };
@@ -457,8 +520,9 @@ impl BattleState {
         damage_through(to, resistance, damage)
     }
 
-    /// A magic mirror sends a curse or damage back with the same strength (`2146f0`,
+    /// A magic mirror sends a curse or damage back with half the strength (`2146f0`, `365780`,
     /// `2148e0`), as if its owner had cast the spell: the caster may resist it like anybody.
+    /// The owner has to survive the spell first.
     fn reflect(
         &mut self,
         caster: UnitId,
@@ -472,10 +536,11 @@ impl BattleState {
         let comes_back = self.spells().has(spell, flag::CURSE | flag::DAMAGE)
             && from.controller() != to.controller()
             && from.alive()
+            && to.alive()
             && !from.has_effect(rules.single)
             && self.can_be_affected(None, rules.single, caster);
         if comes_back {
-            self.cast_on(mirror, caster, rules, power, after)?;
+            self.cast_on(mirror, caster, rules, half(power), after)?;
         }
         Ok(())
     }
@@ -519,7 +584,7 @@ impl BattleState {
 }
 
 /// The middle of a unit, in 1/16 of a cell.
-fn middle(unit: &BattleUnit) -> Option<(i32, i32)> {
+pub(super) fn middle(unit: &BattleUnit) -> Option<(i32, i32)> {
     let position = unit.position?;
     Some(footprint_center(position_in_sixteenths(position), i32::from(position.size)))
 }

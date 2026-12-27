@@ -4,6 +4,7 @@
 //! heroes' `32e1b0`, and the missiles that are lobbed, `3a2b30`.
 
 use crate::battle::state::{BattleUnit, UnitKind};
+use crate::effects::effect;
 use crate::heroes::BASE_CLASSES;
 
 /// A kind of missile.
@@ -28,6 +29,33 @@ pub struct Impact {
 const DUST: Impact = Impact { model: "missile.Boulder_Puff", actions: &["cast_spell"] };
 /// The parts of the explosion are kept as those of a walk (`1d38c0`).
 const EXPLOSION: Impact = Impact { model: "spells.Fireball", actions: &["prewalk", "walk", "postwalk"] };
+
+/// A cloud has only one part (`317c60` looks for the first one of an explosion, then for this).
+const CLOUD: Impact = Impact { model: "spells.cloud of confusion", actions: &["walk"] };
+const GAS: Impact = Impact { model: "spells.choking gas", actions: &["walk"] };
+/// One flame of a fire ring (`314af0`).
+const FLAME: Impact = Impact { model: "spells.Fire Ring", actions: &["cast_spell"] };
+
+/// What is seen where a spell bursts: around a cell, or in many places of a ring.
+pub fn burst_of_spell(spell: u8) -> Option<Impact> {
+    match spell {
+        // fireball, inferno, kreegan fire
+        0x2b | 0x42 | 0x43 => Some(EXPLOSION),
+        // cloud of confusion; despair looks the same
+        0x13 | effect::DESPAIR => Some(CLOUD),
+        effect::CHOKING_GAS => Some(GAS),
+        // fire ring
+        0x29 => Some(FLAME),
+        _ => None,
+    }
+}
+
+/// Whether the damage of a spell has no picture over whoever it hits (`3181d0`, `314880`,
+/// `466870`): the spell is seen on the field instead.
+pub fn hits_without_picture(spell: u8) -> bool {
+    // burning hands and armageddon have pictures of their own, not shown yet
+    matches!(spell, 0x04 | 0x0e | 0x29 | 0x2b | 0x42 | 0x43)
+}
 
 const fn straight(name: &'static str) -> Missile {
     Missile { name, lobbed: false, impact: None }

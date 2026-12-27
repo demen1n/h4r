@@ -4,7 +4,8 @@
 use h4_rules::battle::after_hit::AfterHit;
 use h4_rules::battle::action::{Action, ActionReport, Options, StrikeOption};
 use h4_rules::battle::area_shot::cell_center;
-use h4_rules::battle::casting::SpellOption;
+use h4_rules::battle::area_spells::SpellTarget;
+use h4_rules::battle::casting::{Aim, SpellOption};
 use h4_rules::battle::attack_angles::angle_difference;
 use h4_rules::battle::melee::Striker;
 use h4_rules::battle::melee_command::StrikeReport;
@@ -161,16 +162,10 @@ pub fn preview(battle: &BattleState, options: &Options, click: Click) -> Option<
         }
         Action::ShootArea { at } => {
             let hit = battle.caught_in(battle.blast(options.unit)?, cell_center(at));
-            let own = battle.unit(options.unit)?.controller();
-            let friends = hit.iter().filter(|&&id| battle.unit(id).is_some_and(|u| u.controller() == own)).count();
-            let whom = match hit[..] {
-                [only] => name(battle, only),
-                _ => format!("{} units", hit.len()),
-            };
-            let careful = if friends > 0 { format!(", {friends} of ours") } else { String::new() };
+            let text = format!("shoot here: {}", whom(battle, options.unit, &hit));
             // The place shown is the cell the shot falls on.
             let pointer = Pointer::Shoot { penalty: battle.aim_penalty(options.unit, at)? };
-            Some(Preview { place: Some((at, 1)), targets: hit, pointer, text: format!("shoot here: {whom}{careful}") })
+            Some(Preview { place: Some((at, 1)), targets: hit, pointer, text })
         }
         Action::Shoot { target } => {
             let shot = options.shots.iter().find(|s| s.target == target)?;
@@ -184,22 +179,62 @@ pub fn preview(battle: &BattleState, options: &Options, click: Click) -> Option<
     }
 }
 
-/// Casting the chosen spell on whoever stands in a cell.
-pub fn cast_at(battle: &BattleState, option: &SpellOption, cell: (i32, i32)) -> Result<Action, String> {
-    let target = unit_at(battle, cell).filter(|t| option.targets.contains(t));
+/// What the chosen spell is aimed at when a cell is clicked.
+fn spell_target(battle: &BattleState, options: &Options, option: &SpellOption, click: Click) -> Option<SpellTarget> {
+    let on_unit = || unit_at(battle, click.cell).filter(|t| option.targets.contains(t));
+    match option.aim {
+        Aim::Unit => on_unit().map(SpellTarget::Unit),
+        Aim::All | Aim::Caster => Some(SpellTarget::Nobody),
+        Aim::Around { .. } | Aim::Ring => battle.aim_spell(options.unit, option.spell, click.cell),
+        Aim::Front => {
+            let target = on_unit()?;
+            // The mouse chooses the side as for a blow, but the place has to be near enough.
+            let place = strike_place(battle, options, target, click).filter(|place| place.now)?;
+            Some(SpellTarget::Near { target, stand_at: place.stand_at })
+        }
+    }
+}
+
+/// Casting the chosen spell where the click is.
+pub fn cast_at(battle: &BattleState, options: &Options, option: &SpellOption, click: Click) -> Result<Action, String> {
+    let target = spell_target(battle, options, option, click);
     let target = target.ok_or_else(|| format!("{} can't be cast here", spell_name(option.spell)))?;
-    Ok(Action::Cast { spell: option.spell, target: Some(target) })
+    Ok(Action::Cast { spell: option.spell, target })
 }
 
 /// What a click would do with a chosen spell.
-pub fn cast_preview(battle: &BattleState, option: &SpellOption, cell: (i32, i32)) -> Preview {
-    let target = unit_at(battle, cell).filter(|t| option.targets.contains(t));
-    let whom = target.map_or("choose a target".to_string(), |t| name(battle, t));
+pub fn cast_preview(battle: &BattleState, options: &Options, option: &SpellOption, click: Click) -> Preview {
+    let target = spell_target(battle, options, option, click);
+    let size = battle.unit(options.unit).and_then(|u| u.position).map_or(1, |p| p.size);
+    let (targets, place) = match target {
+        None | Some(SpellTarget::Nobody) => (Vec::new(), None),
+        Some(SpellTarget::Unit(id)) if option.aim == Aim::Unit => (vec![id], None),
+        Some(target) => {
+            let place = match target {
+                SpellTarget::Cell(at) => Some((at, 1)),
+                SpellTarget::Near { stand_at, .. } => Some((stand_at, size)),
+                SpellTarget::Unit(_) | SpellTarget::Nobody => None,
+            };
+            (battle.spell_catches(options.unit, option.spell, target), place)
+        }
+    };
+    let whom = if target.is_some() { whom(battle, options.unit, &targets) } else { "choose a target".into() };
     Preview {
-        place: None,
-        targets: target.into_iter().collect(),
+        place,
+        targets,
         pointer: if target.is_some() { Pointer::Cast } else { Pointer::NoCast },
         text: format!("cast {}: {whom}", spell_name(option.spell)),
+    }
+}
+
+/// Whom something is going to hit, with a warning if some of them are ours.
+fn whom(battle: &BattleState, who: UnitId, hit: &[UnitId]) -> String {
+    let side = |id| battle.unit(id).map(|u| u.controller());
+    let friends = hit.iter().filter(|&&id| side(id) == side(who)).count();
+    match hit {
+        [only] => name(battle, *only),
+        _ if friends > 0 => format!("{} units, {friends} of ours", hit.len()),
+        _ => format!("{} units", hit.len()),
     }
 }
 
@@ -227,7 +262,8 @@ pub fn describe(battle: &BattleState, report: &ActionReport) -> String {
         }
         ActionReport::Cast(report) => {
             let what: Vec<_> = report.after.iter().map(|a| spell_result(battle, a)).collect();
-            format!("casts {}: {}", spell_name(report.spell), what.join(", "))
+            let comes = if report.walked.is_some() { "comes closer and " } else { "" };
+            format!("{comes}casts {}: {}", spell_name(report.spell), what.join(", "))
         }
         ActionReport::Shot(report) => {
             report.shots.iter().map(|s| strike(&s.strike, "shoots")).collect::<Vec<_>>().join("; ")
@@ -421,6 +457,28 @@ mod tests {
         assert_eq!(action_at(&battle, &options, Click::on(cell)), Ok(Action::Shoot { target }));
         let strike = action_at(&battle, &options, Click { melee: true, ..Click::on(cell) });
         assert!(matches!(strike, Ok(Action::Strike { target: t, .. }) if t == target), "{strike:?}");
+    }
+
+    #[test]
+    fn a_spell_is_aimed_by_its_kind() {
+        let battle = duel("pikeman");
+        let options = options(&battle).unwrap();
+        let (target, corner) = enemy(&battle, &options);
+        let on_enemy = Click::on((corner.0 + 1, corner.1 + 1));
+        let option = |aim| SpellOption { spell: 0x47, cost: 2, power: 30, aim, targets: vec![target] };
+        let cast = |aim, click| match cast_at(&battle, &options, &option(aim), click) {
+            Ok(Action::Cast { target, .. }) => Some(target),
+            _ => None,
+        };
+        assert_eq!(cast(Aim::Unit, on_enemy), Some(SpellTarget::Unit(target)));
+        assert_eq!(cast(Aim::Unit, Click::on((50, 50))), None);
+        // One that needs an enemy next to the caster chooses the place like a blow.
+        let blow = action_at(&battle, &options, on_enemy).unwrap();
+        let Action::Strike { stand_at, .. } = blow else { panic!("not a strike") };
+        let near = options.strikes.iter().any(|s| s.stand_at == stand_at && s.now);
+        assert_eq!(cast(Aim::Front, on_enemy), near.then_some(SpellTarget::Near { target, stand_at }));
+        let shown = cast_preview(&battle, &options, &option(Aim::Unit), Click::on((50, 50)));
+        assert_eq!(shown.pointer, Pointer::NoCast);
     }
 
     #[test]

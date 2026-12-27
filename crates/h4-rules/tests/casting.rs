@@ -3,6 +3,7 @@
 
 use h4_rules::battle::action::{next_turn, options, perform, Action, ActionReport};
 use h4_rules::battle::after_hit::AfterHit;
+use h4_rules::battle::area_spells::SpellTarget;
 use h4_rules::battle::casting::{Aim, CastReport};
 use h4_rules::battle::outcome::Left;
 use h4_rules::battle::state::{BattleState, CombatEvent, UnitId, UnitPosition};
@@ -55,7 +56,17 @@ fn table() -> SpellTable {
         row("magic mirror", 3, 5, CHAOS, BLESSING, none),
         row("pain mirror", 5, 12, ORDER, BLESSING | flag::ENEMIES, none),
         row("fortune", 2, 3, 4, BLESSING, none),
-        row("fireball", 3, 5, CHAOS, DAMAGE, (40, 4, 1)),
+        row("fireball", 3, 5, CHAOS, DAMAGE | flag::LINE_OF_SIGHT, (40, 4, 1)),
+        row("inferno", 4, 8, CHAOS, DAMAGE | flag::LINE_OF_SIGHT, (40, 4, 1)),
+        row("fire ring", 3, 5, CHAOS, DAMAGE | flag::LINE_OF_SIGHT, (40, 4, 1)),
+        row("armageddon", 5, 12, CHAOS, DAMAGE, (40, 4, 1)),
+        row("burning hands", 1, 2, CHAOS, DAMAGE, (20, 2, 1)),
+        row("chain lightning", 5, 12, CHAOS, DAMAGE | flag::LINE_OF_SIGHT, (80, 8, 1)),
+        row("lightning", 3, 5, CHAOS, DAMAGE | flag::LINE_OF_SIGHT, (70, 7, 1)),
+        row("cloud of confusion", 4, 8, CHAOS, CURSE | flag::RESISTIBLE, none),
+        row("confusion", 2, 3, CHAOS, CURSE | flag::RESISTIBLE, none),
+        row("choking gas", 1, 2, DEATH, CURSE | flag::FRIENDS | flag::RESISTIBLE, none),
+        row("quicksand", 3, 5, CHAOS, DAMAGE, none),
     ])
 }
 
@@ -108,6 +119,14 @@ fn mage(known: &[&str], more_skills: &[(u8, u8)]) -> Hero {
 
 /// The two armies in two rows facing each other, on the turn of `first`.
 fn battle(ours: Vec<Slot>, theirs: Vec<Slot>, first: usize) -> (BattleState, Vec<UnitId>) {
+    let mine = ours.len();
+    let rows = (0..mine).map(|i| (60, 45 + 5 * i as i32)).chain((0..theirs.len()).map(|i| (45, 45 + 5 * i as i32)));
+    let places: Vec<_> = rows.collect();
+    battle_at(ours, theirs, first, &places)
+}
+
+/// The same with everybody where we want: ours, then theirs.
+fn battle_at(ours: Vec<Slot>, theirs: Vec<Slot>, first: usize, places: &[(i32, i32)]) -> (BattleState, Vec<UnitId>) {
     let army = |id, slots: Vec<Slot>| {
         let mut army = Army::default();
         army.slots.iter_mut().zip(slots).for_each(|(place, slot)| *place = Some(slot));
@@ -121,13 +140,11 @@ fn battle(ours: Vec<Slot>, theirs: Vec<Slot>, first: usize) -> (BattleState, Vec
             garrison_of: None,
         }
     };
-    let mine = ours.len();
     let field = BattlefieldGrid::standard(CellSurface::default());
     let mut state = BattleState::from_armies(&army(1, ours), &army(2, theirs), &creatures(), field, 5).unwrap();
     state.set_spells(table());
     let ids: Vec<_> = state.units().iter().map(|u| u.id).collect();
-    for (i, &id) in ids.iter().enumerate() {
-        let at = if i < mine { (60, 45 + 5 * i as i32) } else { (45, 45 + 5 * (i - mine) as i32) };
+    for (&id, &at) in ids.iter().zip(places) {
         state.deploy(id, UnitPosition { at, size: 3 }).unwrap();
     }
     while next_turn(&mut state).unwrap() != Some(ids[first]) {
@@ -137,6 +154,10 @@ fn battle(ours: Vec<Slot>, theirs: Vec<Slot>, first: usize) -> (BattleState, Vec
 }
 
 fn cast(state: &mut BattleState, name: &str, target: Option<UnitId>) -> Result<CastReport, String> {
+    cast_at(state, name, target.map_or(SpellTarget::Nobody, SpellTarget::Unit))
+}
+
+fn cast_at(state: &mut BattleState, name: &str, target: SpellTarget) -> Result<CastReport, String> {
     let options = options(state)?;
     let ActionReport::Cast(report) = perform(state, &options, Action::Cast { spell: spell(name), target })? else {
         panic!("a spell");
@@ -178,7 +199,7 @@ fn a_hero_hurts_an_enemy_by_level_and_skills() {
 
 #[test]
 fn a_spell_needs_skill_points_and_rules() {
-    let known = ["magic arrow", "implosion", "bless", "fireball"];
+    let known = ["magic arrow", "implosion", "bless", "quicksand"];
     let mut hero = mage(&known, &[(7, 0), (4, 4)]);
     hero.spell_points = 2;
     let (state, u) = battle(vec![Slot::Hero(hero)], vec![stack("orc", 9)], 0);
@@ -193,7 +214,7 @@ fn a_spell_needs_skill_points_and_rules() {
     assert!(can(&state).is_empty());
 
     let (state, _) = battle(vec![Slot::Hero(mage(&known, &[]))], vec![stack("orc", 9)], 0);
-    assert!(!can(&state).contains(&spell("fireball")), "no rules for areas yet");
+    assert!(!can(&state).contains(&spell("quicksand")), "no rules for it yet");
 }
 
 #[test]
@@ -363,10 +384,190 @@ fn the_computer_casts_what_helps() {
     let hero = mage(&["implosion", "curse"], &[]);
     let (state, u) = battle(vec![Slot::Hero(hero)], vec![stack("orc", 90), stack("orc", 9)], 0);
     let decision = decide(&state).unwrap();
-    assert!(matches!(decision.action, Action::Cast { spell: s, target: Some(_) } if s == spell("implosion")));
+    assert!(matches!(decision.action, Action::Cast { spell: s, target: SpellTarget::Unit(_) } if s == spell("implosion")));
 
     // A friend in good health needs no healing, and there is nothing else to cast.
     let (state, _) = battle(vec![Slot::Hero(mage(&["heal"], &[]))], vec![stack("orc", 9)], 0);
     assert!(!matches!(decide(&state).unwrap().action, Action::Cast { .. }));
     assert_eq!(state.unit(u[0]).unwrap().body.spell_points, 40);
+}
+
+/// The middle cell of a unit.
+fn cell_of(state: &BattleState, unit: UnitId) -> (i32, i32) {
+    let at = state.unit(unit).unwrap().position.unwrap().at;
+    (at.0 + 1, at.1 + 1)
+}
+
+/// What every unit has lost since `before`.
+fn lost(before: &BattleState, after: &BattleState) -> Vec<i32> {
+    before.units().iter().map(|u| hits(before, u.id) - hits(after, u.id)).collect()
+}
+
+fn orcs(stacks: usize) -> Vec<Slot> {
+    vec![stack("orc", 90); stacks]
+}
+
+/// 40 and 4 for each of ten levels; the hero of [`mage`] has no other skills.
+const FIRE: i32 = 80;
+
+#[test]
+fn a_fireball_hits_everybody_near_the_cell() {
+    let hero = Slot::Hero(mage(&["fireball", "inferno"], &[]));
+    let (start, u) = battle(vec![hero], orcs(5), 0);
+    let middle = cell_of(&start, u[3]);
+
+    // The neighbours stand 5 cells away and are 3 wide: their edges are 3 and a half away.
+    let mut state = start.clone();
+    let report = cast_at(&mut state, "fireball", SpellTarget::Cell(middle)).unwrap();
+    assert_eq!(lost(&start, &state), [0, 0, FIRE, FIRE, FIRE, 0]);
+    assert_eq!(report.bursts.len(), 1);
+    assert_eq!(points(&state, u[0]), 35);
+
+    // An inferno reaches 7 cells. The place is just before the row, so that nobody hides it.
+    let mut state = start.clone();
+    let between = (middle.0 + 2, middle.1 + 2);
+    cast_at(&mut state, "inferno", SpellTarget::Cell(between)).unwrap();
+    assert_eq!(lost(&start, &state), [0, 0, FIRE, FIRE, FIRE, FIRE]);
+}
+
+#[test]
+fn a_fireball_needs_an_enemy_there_but_spares_no_friend() {
+    let ours = || vec![Slot::Hero(mage(&["fireball"], &[])), stack("orc", 90)];
+    let (mut state, u) = battle(ours(), orcs(1), 0);
+    let near_ours = cell_of(&state, u[1]);
+    assert_eq!(state.aim_spell(u[0], spell("fireball"), near_ours), None);
+    assert!(cast_at(&mut state, "fireball", SpellTarget::Cell(near_ours)).is_err());
+    assert!(cast(&mut state, "fireball", Some(u[2])).is_err(), "it is aimed at cells");
+
+    let (mut state, _) = battle_at(ours(), orcs(1), 0, &[(60, 45), (60, 50), (55, 50)]);
+    let before = state.clone();
+    cast_at(&mut state, "fireball", SpellTarget::Cell(near_ours)).unwrap();
+    // The hero stands in it as well.
+    assert_eq!(lost(&before, &state), [FIRE, FIRE, FIRE]);
+}
+
+#[test]
+fn a_mirror_bursts_a_fireball_around_the_caster() {
+    let ours = vec![Slot::Hero(mage(&["fireball"], &[])), stack("orc", 90)];
+    let (mut state, u) = battle(ours, orcs(1), 0);
+    state.add_effect(u[2], effect::MAGIC_MIRROR, 0).unwrap();
+    let before = state.clone();
+    let target = SpellTarget::Cell(cell_of(&state, u[2]));
+    let report = cast_at(&mut state, "fireball", target).unwrap();
+    // Half as strong, and whoever stands near the caster gets it too.
+    assert_eq!(lost(&before, &state), [FIRE / 2, FIRE / 2, FIRE]);
+    assert_eq!(report.bursts.len(), 2);
+
+    // The dead send nothing back.
+    let (mut state, u) = battle(vec![Slot::Hero(mage(&["fireball"], &[]))], vec![stack("orc", 1), stack("orc", 90)], 0);
+    state.add_effect(u[1], effect::MAGIC_MIRROR, 0).unwrap();
+    let target = SpellTarget::Cell(cell_of(&state, u[1]));
+    let before = hits(&state, u[0]);
+    cast_at(&mut state, "fireball", target).unwrap();
+    assert_eq!(hits(&state, u[0]), before);
+}
+
+#[test]
+fn a_mirror_sends_half_of_the_damage_back() {
+    let (mut state, u) = battle(vec![Slot::Hero(mage(&["magic arrow"], &[]))], orcs(1), 0);
+    state.add_effect(u[1], effect::MAGIC_MIRROR, 0).unwrap();
+    let before = state.clone();
+    cast(&mut state, "magic arrow", Some(u[1])).unwrap();
+    assert_eq!(lost(&before, &state), [30, 60]);
+}
+
+#[test]
+fn a_fire_ring_spares_who_stands_in_it() {
+    let (start, u) = battle(vec![Slot::Hero(mage(&["fire ring"], &[]))], orcs(4), 0);
+    let mut state = start.clone();
+    cast(&mut state, "fire ring", Some(u[2])).unwrap();
+    assert_eq!(lost(&start, &state), [0, FIRE, 0, FIRE, 0]);
+    // The mouse on a unit means the unit, on an empty cell the cell.
+    let aimed = |cell| start.aim_spell(u[0], spell("fire ring"), cell);
+    assert_eq!(aimed(cell_of(&start, u[2])), Some(SpellTarget::Unit(u[2])));
+    let (x, y) = cell_of(&start, u[2]);
+    assert_eq!(aimed((x + 3, y)), Some(SpellTarget::Cell((x + 3, y))));
+    // Nobody is near the hero.
+    assert!(cast(&mut start.clone(), "fire ring", Some(u[0])).is_err());
+}
+
+#[test]
+fn chain_lightning_grows_weaker() {
+    let (start, u) = battle(vec![Slot::Hero(mage(&["chain lightning"], &[]))], orcs(6), 0);
+    let mut state = start.clone();
+    let report = cast(&mut state, "chain lightning", Some(u[1])).unwrap();
+    // From the end of the row to the next one each time, five in all.
+    assert_eq!(lost(&start, &state), [0, 160, 80, 40, 20, 10, 0]);
+    assert_eq!(report.after.len(), 5);
+
+    // The nearest one can be a friend, and the caster too; two equally near ones are left to
+    // chance, but nobody is hit twice.
+    let ours = vec![Slot::Hero(mage(&["chain lightning"], &[])), stack("orc", 90)];
+    let (start, u) = battle(ours, orcs(1), 0);
+    let mut state = start.clone();
+    cast(&mut state, "chain lightning", Some(u[2])).unwrap();
+    let mut all = lost(&start, &state);
+    all.sort();
+    assert_eq!(all, [40, 80, 160]);
+}
+
+#[test]
+fn chain_lightning_in_a_mirror_starts_from_the_caster() {
+    let (mut state, u) = battle(vec![Slot::Hero(mage(&["chain lightning"], &[]))], orcs(1), 0);
+    state.add_effect(u[1], effect::MAGIC_MIRROR, 0).unwrap();
+    let before = state.clone();
+    cast(&mut state, "chain lightning", Some(u[1])).unwrap();
+    // There: 160 and 80. Back: 80 to the hero, then 40.
+    let expected = [hits(&before, u[0]).min(80 + 80), 160 + 40];
+    assert_eq!(lost(&before, &state), expected);
+}
+
+#[test]
+fn sparks_need_an_enemy_within_reach() {
+    let hero = || Slot::Hero(mage(&["burning hands"], &[]));
+    let (state, _) = battle(vec![hero()], orcs(1), 0);
+    let far = options(&state).unwrap().strikes.iter().all(|s| !s.now);
+    assert_eq!(targets(&state, "burning hands").is_empty(), far);
+
+    // Two enemies side by side before the hero, one far behind him.
+    let places = [(60, 45), (60, 50), (50, 45), (50, 49), (70, 45)];
+    let (mut state, u) = battle_at(vec![hero(), stack("orc", 90)], orcs(3), 0, &places);
+    let choice = options(&state).unwrap();
+    // Straight before the first of them.
+    let place = choice.strikes.iter().filter(|s| s.target == u[2] && s.now).max_by_key(|s| s.stand_at.0).unwrap();
+    let before = state.clone();
+    let report = cast_at(&mut state, "burning hands", SpellTarget::Near { target: u[2], stand_at: place.stand_at }).unwrap();
+    assert_eq!(report.walked.unwrap().to, place.stand_at);
+    assert_eq!(state.unit(u[0]).unwrap().position.unwrap().at, place.stand_at);
+    // 20 and 2 for each level
+    assert_eq!(lost(&before, &state), [0, 0, 40, 40, 0]);
+}
+
+#[test]
+fn armageddon_spares_nobody() {
+    let ours = vec![Slot::Hero(mage(&["armageddon"], &[])), stack("orc", 90)];
+    let (start, u) = battle(ours, orcs(2), 0);
+    let mut state = start.clone();
+    cast(&mut state, "armageddon", None).unwrap();
+    let all = hits(&start, u[0]).min(FIRE);
+    assert_eq!(lost(&start, &state), [all, FIRE, FIRE, FIRE]);
+}
+
+#[test]
+fn clouds_leave_effects() {
+    let ours = vec![Slot::Hero(mage(&["cloud of confusion", "choking gas"], &[]))];
+    let (start, u) = battle(ours, orcs(3), 0);
+    let target = SpellTarget::Cell(cell_of(&start, u[2]));
+    for (name, id) in [("cloud of confusion", effect::CONFUSION), ("choking gas", effect::CHOKING_GAS)] {
+        let mut state = start.clone();
+        cast_at(&mut state, name, target).unwrap();
+        assert!(u[1..].iter().all(|&unit| state.unit(unit).unwrap().has_effect(id)), "{name}");
+    }
+}
+
+#[test]
+fn the_computer_throws_a_fireball_where_there_are_more() {
+    let (state, u) = battle(vec![Slot::Hero(mage(&["fireball"], &[]))], orcs(3), 0);
+    let Action::Cast { target, .. } = decide(&state).unwrap().action else { panic!("a spell") };
+    assert_eq!(state.spell_catches(u[0], spell("fireball"), target).len(), 3);
 }
