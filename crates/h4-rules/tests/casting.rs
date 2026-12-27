@@ -214,7 +214,7 @@ fn a_spell_needs_skill_points_and_rules() {
     assert!(can(&state).is_empty());
 
     let (state, _) = battle(vec![Slot::Hero(mage(&known, &[]))], vec![stack("orc", 9)], 0);
-    assert!(!can(&state).contains(&spell("quicksand")), "no rules for it yet");
+    assert!(!can(&state).contains(&spell("sacrifice")), "no rules for it yet");
 }
 
 #[test]
@@ -560,7 +560,7 @@ fn clouds_leave_effects() {
     let target = SpellTarget::Cell(cell_of(&start, u[2]));
     for (name, id) in [("cloud of confusion", effect::CONFUSION), ("choking gas", effect::CHOKING_GAS)] {
         let mut state = start.clone();
-        cast_at(&mut state, name, target).unwrap();
+        cast_at(&mut state, name, target.clone()).unwrap();
         assert!(u[1..].iter().all(|&unit| state.unit(unit).unwrap().has_effect(id)), "{name}");
     }
 }
@@ -569,5 +569,5 @@ fn clouds_leave_effects() {
 fn the_computer_throws_a_fireball_where_there_are_more() {
     let (state, u) = battle(vec![Slot::Hero(mage(&["fireball"], &[]))], orcs(3), 0);
     let Action::Cast { target, .. } = decide(&state).unwrap().action else { panic!("a spell") };
-    assert_eq!(state.spell_catches(u[0], spell("fireball"), target).len(), 3);
+    assert_eq!(state.spell_catches(u[0], spell("fireball"), &target).len(), 3);
 }

@@ -19,6 +19,7 @@ use h4_rules::battle::scenery::Scenery as PlacedScenery;
 use h4_rules::battle::state::{BattleState, BattleUnit, CombatEvent, UnitId, UnitKind};
 use h4_rules::battlefield::{CombatFootprint, FLAG_NO_GRID};
 use h4_rules::effects::effect;
+use h4_rules::missiles::{Impact, SAND};
 use h4_rules::spells;
 use h4_ui::Screen;
 use macroquad::prelude::*;
@@ -316,6 +317,8 @@ pub struct Marks {
     pub targets: Vec<UnitId>,
     /// A place to stand, as a footprint corner and size: where a click would lead.
     pub place: Option<((i32, i32), u8)>,
+    /// Cells drawn for a spell.
+    pub stroke: Vec<(i32, i32)>,
     /// Show the cells, also under scenery.
     pub grid: bool,
     /// Cells to show as within reach (`Options::reach`).
@@ -375,6 +378,8 @@ impl UnitPicture<'_> {
 
 /// A picture closer than this to the edges of another one is still hidden behind it.
 const COVER_MARGIN: f32 = 15.;
+/// The colour of cells drawn for a spell.
+const STROKE: Color = Color::new(1., 0.8, 0.3, 0.6);
 /// How much is left of the color of a unit that stands in the way: 8 of 15.
 const SEE_THROUGH: f32 = 8. / 15.;
 
@@ -507,6 +512,20 @@ impl BattleView {
         }
         for &(x, y) in &marks.reach {
             self.relief.fill_cell(layout, x, y, REACH);
+        }
+
+        // Far to near, like everything: the patches cover one another.
+        let mut sand = self.playback.sand().to_vec();
+        sand.sort_by_key(|&(x, y)| (x + y, x));
+        for (x, y) in sand {
+            let at = (x as f32 + 0.5, y as f32 + 0.5);
+            let Impact { model, actions } = SAND;
+            let height = self.relief.lift(at.0, at.1);
+            let patch = Effect { model: model.into(), action: actions[0], facing: 0, frame: usize::MAX, at, height };
+            draw_effect(res, &mut self.sprites, &patch, layout);
+        }
+        for &(x, y) in &marks.stroke {
+            self.relief.fill_cell(layout, x, y, STROKE);
         }
 
         let (standing, fallen): (Vec<_>, Vec<_>) = battle

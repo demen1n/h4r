@@ -308,7 +308,11 @@ impl BattleState {
         let is_creature = target.creature().is_some();
         let power = caster.map(|c| self.spell_power(c, spell));
         match rules_of(spell).map(|r| r.works) {
-            Some(Works::Raise) => is_creature && target.fallen() > 0 && target.position.is_some(),
+            Some(Works::Raise) => {
+                let protected = target.has_effect(effect::SACRED_GROUND)
+                    && !target.abilities().contains(&abilities::SPELL_VULNERABILITY);
+                is_creature && target.fallen() > 0 && target.position.is_some() && !protected
+            }
             // A dead stack needs its place back.
             Some(Works::Resurrect) => {
                 target.fallen() > 0 && target.position.is_some_and(|p| target.alive() || self.can_deploy(target.id, p))
@@ -344,7 +348,7 @@ impl BattleState {
             let (spell, target) = (effect::REBIRTH, SpellTarget::Nobody);
             let (cost, power) = (self.spell_cost(id, spell), self.spell_power(id, spell));
             self.unit_mut(id)?.body.spell_points -= cost;
-            self.log(CombatEvent::SpellCast { unit: id, spell, cost, target });
+            self.log(CombatEvent::SpellCast { unit: id, spell, cost, target: target.clone() });
             let mut after = Vec::new();
             self.resurrect(id, spell, power, &mut after)?;
             reports.push(CastReport { caster: id, spell, cost, target, walked: None, bursts: Vec::new(), after });

@@ -76,6 +76,10 @@ pub enum AfterHit {
     Appeared { unit: UnitId, spell: u8 },
     /// The spell used up the last bodies of a stack: nothing is left of it on the field.
     Vanished { unit: UnitId },
+    /// A spell put it elsewhere: footprint corners. Pushed there, or simply gone and there.
+    Carried { unit: UnitId, from: (i32, i32), to: (i32, i32), pushed: bool },
+    /// There is quicksand on the field now where the spell was aimed.
+    Quicksand,
 }
 
 /// What has to wait until the whole list of hits is through.

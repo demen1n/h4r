@@ -4,9 +4,10 @@
 //! In the exe every group of spells is a class of its own. The ordinary ones differ in little,
 //! so here a spell is a line of [`rules_of`]: what it does to one unit ([`Works`]), on whom
 //! ([`Aim`]), and for a mass spell which single spell it repeats. Spells that aren't in that
-//! list (teleport, quicksand...) can't be cast yet: [`BattleState::castable`] leaves
-//! them out. How spells work on a place is in [`super::area_spells`], and how they bring new
-//! units or raise the dead in [`super::summoning`].
+//! list (sanctuary, martyr...) can't be cast yet: [`BattleState::castable`] leaves
+//! them out. How spells work on a place is in [`super::area_spells`], how they bring new
+//! units or raise the dead in [`super::summoning`], and how they move units and change the
+//! ground in [`super::moving_spells`].
 
 use super::after_hit::AfterHit;
 use super::area_shot::cell_center;
@@ -48,6 +49,12 @@ pub enum Aim {
     Ring,
     /// Everybody ahead of the caster, who first walks up to an enemy as if to strike it.
     Front,
+    /// One unit and a direction to push it in.
+    Push,
+    /// One unit and a place for it.
+    Teleport,
+    /// A stroke over free cells, as many of them as the spell is strong.
+    Draw,
 }
 
 /// The size of a fireball and of the clouds (`318110`), and of an inferno (`318660`).
@@ -85,6 +92,10 @@ pub(super) enum Works {
     Resurrect,
     /// Damage to the summoned, whole creatures of them.
     Banish,
+    /// Puts a unit elsewhere.
+    Carry,
+    /// Makes quicksand.
+    Sand,
 }
 
 impl Works {
@@ -162,7 +173,11 @@ pub(super) fn rules_of(id: u8) -> Option<Rules> {
         | effect::VAMPIRIC_TOUCH
         | effect::WEAKNESS => on(Aim::Unit, Works::Effect, id),
         effect::CELESTIAL_ARMOR => on(Aim::Caster, Works::Effect, id),
-        effect::DIVINE_PROTECTION | effect::EVIL_HOUR | effect::MANA_FLARE | effect::PRAYER => {
+        effect::DIVINE_PROTECTION
+        | effect::EVIL_HOUR
+        | effect::MANA_FLARE
+        | effect::PRAYER
+        | effect::SACRED_GROUND => {
             on(Aim::All, Works::Effect, id)
         }
         // disintegrate, fire bolt, holy word, ice bolt, implosion, lightning, magic arrow, magic fist
@@ -199,6 +214,9 @@ pub(super) fn rules_of(id: u8) -> Option<Rules> {
         | effect::RAISE_VAMPIRES => on(Aim::Unit, Works::Raise, id),
         effect::RESURRECTION => on(Aim::Unit, Works::Resurrect, id),
         effect::REBIRTH => on(Aim::Caster, Works::Resurrect, id),
+        spell::DISPLACEMENT => on(Aim::Push, Works::Carry, id),
+        spell::TELEPORT => on(Aim::Teleport, Works::Carry, id),
+        spell::QUICKSAND => on(Aim::Draw, Works::Sand, id),
         // banish
         0x05 => on(Aim::Unit, Works::Banish, id),
         // `summon elf` .. `summon wolf` and `summon_waspwort`, but the boat is no creature and
@@ -254,7 +272,7 @@ pub struct SpellOption {
     pub aim: Aim,
     /// Whom it can be aimed at; for [`Aim::All`] everybody it is going to work on. For spells
     /// aimed at a place, the enemies it works on: whether it gets to them is
-    /// [`BattleState::aim_spell`]'s to say. Never empty.
+    /// [`BattleState::aim_spell`]'s to say. For a drawn one, the caster. Never empty.
     pub targets: Vec<UnitId>,
 }
 
@@ -360,7 +378,8 @@ impl BattleState {
             }
             let works_on = |target: UnitId| match rules.aim {
                 Aim::Caster if rules.works == Works::Summon => target == caster,
-                Aim::Unit => self.can_aim_spell(caster, spell, target),
+                Aim::Unit | Aim::Push | Aim::Teleport => self.can_aim_spell(caster, spell, target),
+                Aim::Draw => target == caster,
                 Aim::All => self.can_be_affected(Some(caster), rules.single, target),
                 Aim::Caster => target == caster && self.can_be_affected(Some(caster), spell, caster),
                 Aim::Front => self.can_aim_spell(caster, spell, target),
@@ -430,14 +449,24 @@ impl BattleState {
             Aim::Caster => vec![caster],
             // These have a list of their own.
             Aim::Around { .. } | Aim::Ring | Aim::Front => Vec::new(),
+            Aim::Push | Aim::Teleport | Aim::Draw => Vec::new(),
         };
-        self.log(CombatEvent::SpellCast { unit: caster, spell, cost, target });
-        self.turn_to_cast(caster, target)?;
+        self.log(CombatEvent::SpellCast { unit: caster, spell, cost, target: target.clone() });
+        self.turn_to_cast(caster, &target)?;
 
         let mut after = Vec::new();
         let bursts = match rules.aim {
             Aim::Around { .. } | Aim::Ring | Aim::Front => {
-                self.cast_around(caster, spell, &rules, power, target, &mut after)?
+                self.cast_around(caster, spell, &rules, power, &target, &mut after)?
+            }
+            Aim::Push | Aim::Teleport => {
+                self.carry(caster, spell, &target, &mut after)?;
+                Vec::new()
+            }
+            Aim::Draw => {
+                self.lay_sand(&target)?;
+                after.push(AfterHit::Quicksand);
+                Vec::new()
             }
             Aim::Unit | Aim::All | Aim::Caster => Vec::new(),
         };
@@ -463,13 +492,17 @@ impl BattleState {
 
     /// The caster turns to the target, only in the four straight directions (`174a90`,
     /// `174810`).
-    fn turn_to_cast(&mut self, caster: UnitId, target: SpellTarget) -> Result<(), String> {
+    fn turn_to_cast(&mut self, caster: UnitId, target: &SpellTarget) -> Result<(), String> {
         let place = |id: UnitId| self.unit(id).and_then(middle).ok_or("the unit is not on the field");
         let from = place(caster)?;
         let to = match target {
-            SpellTarget::Unit(unit) | SpellTarget::Near { target: unit, .. } if unit != caster => place(unit)?,
-            SpellTarget::Cell(cell) => cell_center(cell),
-            _ => return Ok(()),
+            SpellTarget::Cell(cell) => cell_center(*cell),
+            // to where the stroke ends (`3f1f90`)
+            SpellTarget::Sand(cells) => cell_center(*cells.last().ok_or("an empty stroke")?),
+            _ => match target.unit() {
+                Some(unit) if unit != caster => place(unit)?,
+                _ => return Ok(()),
+            },
         };
         self.turn(caster, facing::quarter(angle((to.0 - from.0, to.1 - from.1))))
     }
@@ -533,6 +566,8 @@ impl BattleState {
                 let damage = self.harm(caster, target, id, power) / hit_points * hit_points;
                 return self.lose(target, id, damage, after);
             }
+            // These have a way of their own (`super::moving_spells`).
+            Works::Carry | Works::Sand => return Err("this spell doesn't work on a unit by itself".into()),
             Works::Exorcism => {
                 let curses = self.unit(target).map_or(Vec::new(), |u| self.curses_to_lift(u));
                 curses.into_iter().try_for_each(|curse| self.remove_effect(target, curse))?;
@@ -595,17 +630,21 @@ impl BattleState {
         power: i32,
         after: &mut Vec<AfterHit>,
     ) -> Result<(), String> {
-        let (Some(from), Some(to)) = (self.unit(caster), self.unit(mirror)) else { return Ok(()) };
-        let comes_back = self.spells().has(spell, flag::CURSE | flag::DAMAGE)
-            && from.controller() != to.controller()
-            && from.alive()
-            && to.alive()
-            && !from.has_effect(rules.single)
-            && self.can_be_affected(None, rules.single, caster);
-        if comes_back {
+        if self.spells().has(spell, flag::CURSE | flag::DAMAGE) && self.mirror_answers(caster, mirror, rules.single) {
             self.cast_on(mirror, caster, rules, half(power), after)?;
         }
         Ok(())
+    }
+
+    /// Whether a mirror's owner sends a curse back to the caster: both live, on different
+    /// sides, and the spell can work on the caster.
+    pub(super) fn mirror_answers(&self, caster: UnitId, mirror: UnitId, single: u8) -> bool {
+        let (Some(from), Some(to)) = (self.unit(caster), self.unit(mirror)) else { return false };
+        from.controller() != to.controller()
+            && from.alive()
+            && to.alive()
+            && !from.has_effect(single)
+            && self.can_be_affected(None, single, caster)
     }
 
     /// The life drained from others closes the caster's wounds; the rest protects it for a

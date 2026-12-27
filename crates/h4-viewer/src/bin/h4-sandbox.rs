@@ -18,7 +18,8 @@
 //! - `H4_OBSTACLES=0` — no automatic obstacles;
 //! - `H4_ORDERS="50,40;w;d;52,61"` — orders for the active unit, one after another: a
 //!   cell (x,y) is a click, `x,y,melee` a click with Shift, `w` waits, `d` defends,
-//!   `cast summon wolf` or `cast resurrection at 50,40` casts a spell; `H4_SCREENSHOT=out.png` saves a frame
+//!   `cast summon wolf` or `cast resurrection at 50,40` casts a spell, one that needs more
+//!   clicks has them all: `cast teleport at 50,40 to 30,50`; `H4_SCREENSHOT=out.png` saves a frame
 //!   after the last order and quits (for checks without a person); `H4_SCREENSHOT_AT=0.8`
 //!   takes it that many seconds into the last order's animation.
 //!
@@ -42,7 +43,7 @@
 
 use h4_battle_view::files::BattleData;
 use h4_battle_view::cursors::Cursors;
-use h4_battle_view::orders::{action_at, cast_at, describe, idle_pointer, name, preview, spell_name, turn_news, Click, Pointer};
+use h4_battle_view::orders::{action_at, describe, idle_pointer, name, preview, spell_name, turn_news, Aimed, Click, Pointer};
 use h4_battle_view::view::{BattleView, Layout, Marks};
 use h4_formats::archive::{data_dir, Resources};
 use h4_formats::table::Table;
@@ -210,15 +211,20 @@ fn click(battle: &mut BattleState, click: Click) -> Result<Performed, String> {
     perform(battle, &options, action)
 }
 
-/// Carry out `cast SPELL` or `cast SPELL at X,Y`.
+/// Carry out `cast SPELL`, `cast SPELL at X,Y` or `cast SPELL at X,Y to X,Y to ...`.
 fn cast(battle: &mut BattleState, order: &str) -> Result<Performed, String> {
-    let (wanted, cell) = order.split_once(" at ").unwrap_or((order, "0,0"));
-    let click = Click::parse(cell).ok_or_else(|| format!("not a cell: {cell:?}"))?;
+    let (wanted, cells) = order.split_once(" at ").unwrap_or((order, "0,0"));
     let options = options(battle)?;
     let spell = options.spells.iter().find(|s| spell_name(s.spell) == wanted);
     let spell = spell.ok_or_else(|| format!("{wanted} can't be cast now"))?;
-    let action = cast_at(battle, &options, spell, click)?;
-    perform(battle, &options, action)
+    let mut aimed = Aimed::new(spell.clone());
+    for cell in cells.split(" to ") {
+        let click = Click::parse(cell).ok_or_else(|| format!("not a cell: {cell:?}"))?;
+        if let Some(action) = aimed.click(battle, &options, click)? {
+            return perform(battle, &options, action);
+        }
+    }
+    Err(format!("{wanted} needs another place"))
 }
 
 /// Let the AI act for the active unit.
@@ -412,7 +418,9 @@ async fn main() {
         let place = under_mouse.as_ref().and_then(|p| p.place);
         let reach = if grid && by_hand.is_some() { reach.clone() } else { Vec::new() };
         let targets = under_mouse.as_ref().map(|p| p.targets.clone()).unwrap_or_default();
-        view.draw(&res, &battle, &layout, &Marks { active: marked, targets, grid, place, reach }, clock);
+        // Spells are cast here only by scripted orders, so nothing is ever drawn.
+        let marks = Marks { active: marked, targets, grid, place, reach, stroke: Vec::new() };
+        view.draw(&res, &battle, &layout, &marks, clock);
         // Text.
         let headline = match (&over, active) {
             _ if playing => "Space: skip the animation".into(),

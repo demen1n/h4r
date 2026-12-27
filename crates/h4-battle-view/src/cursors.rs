@@ -8,7 +8,8 @@ use macroquad::prelude::*;
 use crate::orders::Pointer;
 
 /// The strike pictures from the angle of the blow, 22.5 degrees each: clockwise, as the
-/// attacker's angle grows (`15ebb0`, `16f7a0`).
+/// attacker's angle grows (`15ebb0`, `16f7a0`). The arrows of a push are named the same
+/// (`460be0`).
 const STRIKES: [&str; 16] = [
     "northeast",
     "east_northeast",
@@ -38,6 +39,9 @@ pub struct Cursors {
     cast: Layers,
     no_cast: Layers,
     strikes: Vec<Layers>,
+    arrows: Vec<Layers>,
+    teleport: Layers,
+    sand: Layers,
 }
 
 impl Cursors {
@@ -52,6 +56,9 @@ impl Cursors {
             cast: load("cast_spell")?,
             no_cast: load("no_cast")?,
             strikes: STRIKES.iter().map(|side| load(&format!("melee.{side}"))).collect::<Result<_, _>>()?,
+            arrows: STRIKES.iter().map(|side| load(&format!("arrow.{side}"))).collect::<Result<_, _>>()?,
+            teleport: load("teleport")?,
+            sand: load("quicksand")?,
         })
     }
 
@@ -70,6 +77,9 @@ impl Cursors {
             Pointer::Shoot { penalty } => (&self.shoot, penalty.to_string()),
             Pointer::Cast => (&self.cast, "Layer 1".to_string()),
             Pointer::NoCast => (&self.no_cast, "Layer 1".to_string()),
+            Pointer::Push { angle } => (&self.arrows[strike_picture(angle)], "1".to_string()),
+            Pointer::Teleport => (&self.teleport, "1".to_string()),
+            Pointer::Sand => (&self.sand, "1".to_string()),
             Pointer::Strike { angle, turns } => (&self.strikes[strike_picture(angle)], turns.to_string()),
         };
         // The point of the picture that points; the plain arrow has none, it is its corner.

@@ -4,7 +4,7 @@ use h4_rules::battle::area_spells::{Burst, SpellTarget};
 use h4_rules::battle::casting::CastReport;
 use h4_rules::battle::melee_command::{melee_attack, ranged_attack, MeleeContext, MeleeReport, RangedContext};
 use h4_rules::battle::state::UnitPosition;
-use h4_rules::battlefield::{BattlefieldGrid, CellSurface};
+use h4_rules::battlefield::{BattlefieldGrid, CellOccupant, CellSurface, CombatFootprint, PlacedObstacle};
 use h4_rules::creatures::CreatureStats;
 use h4_state::army::{Army, ArmyId, MapArmy, Stack, SLOTS};
 use h4_state::Pos;
@@ -51,6 +51,16 @@ fn battle(attackers: i32, defenders: i32) -> (BattleState, UnitId, UnitId) {
 
 /// Two stacks of one creature: the attackers at (48, 48), the defenders at `there`.
 fn battle_of(creature: usize, attackers: i32, defenders: i32, there: (i32, i32)) -> (BattleState, UnitId, UnitId) {
+    battle_on(BattlefieldGrid::standard(CellSurface::default()), creature, attackers, defenders, there)
+}
+
+fn battle_on(
+    field: BattlefieldGrid,
+    creature: usize,
+    attackers: i32,
+    defenders: i32,
+    there: (i32, i32),
+) -> (BattleState, UnitId, UnitId) {
     let stats = vec![CreatureStats {
         keyword: "fixture".into(),
         name: "Fixture creature".into(),
@@ -77,7 +87,6 @@ fn battle_of(creature: usize, attackers: i32, defenders: i32, there: (i32, i32))
         movement_left: [0.; SLOTS],
         growth_remainder: [0; SLOTS], garrison_of: None,
     };
-    let field = BattlefieldGrid::standard(CellSurface::default());
     let mut state = BattleState::from_armies(&army(10, attackers), &army(20, defenders), &stats, field, 4321).unwrap();
     let ids: Vec<_> = state.units().iter().map(|u| u.id).collect();
     state.deploy(ids[0], UnitPosition { at: (48, 48), size: 1 }).unwrap();
@@ -531,6 +540,56 @@ fn a_newcomer_is_seen_when_the_spell_is_cast_and_the_dead_stand_up() {
     playback.play(&cast(vec![AfterHit::Vanished { unit: t }]));
     playback.update(&state, &mut Fixture, 0.21);
     assert!(playback.shown(t).is_none());
+}
+
+#[test]
+fn a_pushed_unit_slides_and_a_teleported_one_is_there_at_once() {
+    let (state, a, t) = battle(50, 50);
+    let corners = |pushed| {
+        let mut playback = Playback::new(&state);
+        let (from, to) = ((49, 48), (57, 48));
+        let (spell, target) = (0x1c, SpellTarget::Push { unit: t, direction: (10, 0) });
+        let after = vec![AfterHit::Carried { unit: t, from, to, pushed }];
+        playback.play(&ActionReport::Cast(CastReport { caster: a, spell, cost: 2, target, walked: None, bursts: Vec::new(), after }));
+        playback.update(&state, &mut Fixture, 0.21); // the spell is cast
+        let hand = playback.effects().iter().map(|e| (e.at, e.facing)).collect::<Vec<_>>();
+        let at_once = playback.shown(t).unwrap().corner;
+        if pushed {
+            assert!(at_once.0 < 57.);
+            playback.update(&state, &mut Fixture, 0.3);
+        }
+        (hand, playback.shown(t).unwrap().corner)
+    };
+    // The hand is at the edge from which it pushes, toward larger x.
+    let size = f32::from(state.unit(t).unwrap().position.unwrap().size);
+    let (hand, corner) = corners(true);
+    assert_eq!(hand, [((49., 48. + size / 2.), 4)]);
+    assert!(corner.0 > 49. && corner.0 < 57., "{corner:?}");
+    assert_eq!(corners(false), (vec![], (57., 48.)));
+}
+
+#[test]
+fn quicksand_opens_cell_by_cell_and_then_stays() {
+    let (before, a, _) = battle(50, 50);
+    let mut playback = Playback::new(&before);
+    // The same battle on a field that already has the sand.
+    let cells = vec![(40, 40), (40, 41)];
+    let mut field = BattlefieldGrid::standard(CellSurface::default());
+    for (id, &at) in (1000..).zip(&cells) {
+        let occupant = CellOccupant { id, skip_blocking: true, half_movement: true, ..Default::default() };
+        field.add_obstacle(PlacedObstacle { at, footprint: CombatFootprint { size: 1 }, occupant }).unwrap();
+    }
+    let (state, ..) = battle_on(field, 1, 50, 50, (49, 48));
+    let target = SpellTarget::Sand(cells.clone());
+    let after = vec![AfterHit::Quicksand];
+    playback.play(&ActionReport::Cast(CastReport { caster: a, spell: 0x7b, cost: 3, target, walked: None, bursts: Vec::new(), after }));
+    playback.update(&state, &mut Fixture, 0.21);
+    assert_eq!(playback.effects().iter().map(|e| e.at).collect::<Vec<_>>(), [(40.5, 40.5), (40.5, 41.5)]);
+    assert!(playback.sand().is_empty());
+    while playback.is_playing() {
+        playback.update(&state, &mut Fixture, 0.1);
+    }
+    assert_eq!(playback.sand(), cells);
 }
 
 #[test]

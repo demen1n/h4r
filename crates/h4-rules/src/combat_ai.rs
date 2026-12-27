@@ -45,7 +45,7 @@ pub enum Rank {
 }
 
 /// An action the AI thought about.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Considered {
     pub action: Action,
     pub rank: Rank,
@@ -99,13 +99,13 @@ pub fn decide_with(battle: &BattleState, options: &Options) -> Result<Decision, 
         }
     }
     for action in attacks {
-        let score = try_out(battle, options, action, unit.controller())?;
+        let score = try_out(battle, options, &action, unit.controller())?;
         considered.push(Considered { action, rank: Rank::Attack, score });
     }
     for spell in &options.spells {
         for target in places_to_try(battle, options, spell) {
             let action = Action::Cast { spell: spell.spell, target };
-            let score = try_out(battle, options, action, unit.controller())?;
+            let score = try_out(battle, options, &action, unit.controller())?;
             // A useless spell isn't worth the turn; attacks are made even at a loss.
             if score > 0. {
                 considered.push(Considered { action, rank: Rank::Attack, score });
@@ -131,8 +131,8 @@ pub fn decide_with(battle: &BattleState, options: &Options) -> Result<Decision, 
     // then the next best will do.
     let action = considered
         .iter()
-        .map(|c| c.action)
-        .find(|&action| perform(&mut battle.clone(), options, action).is_ok())
+        .map(|c| c.action.clone())
+        .find(|action| perform(&mut battle.clone(), options, action.clone()).is_ok())
         .ok_or("the unit can't even defend")?;
     Ok(Decision { unit: options.unit, action, considered })
 }
@@ -143,6 +143,8 @@ fn places_to_try(battle: &BattleState, options: &Options, spell: &SpellOption) -
     match spell.aim {
         Aim::Unit => spell.targets.iter().map(|&t| SpellTarget::Unit(t)).collect(),
         Aim::All | Aim::Caster => vec![SpellTarget::Nobody],
+        // They change where units stand and walk, and this AI only sees losses.
+        Aim::Push | Aim::Teleport | Aim::Draw => Vec::new(),
         Aim::Front => {
             let places = options.strikes.iter().filter(|s| s.now && spell.targets.contains(&s.target));
             places.map(|s| SpellTarget::Near { target: s.target, stand_at: s.stand_at }).collect()
@@ -193,12 +195,12 @@ fn shooters_win(battle: &BattleState, side: Side) -> bool {
 
 /// The average gain of an attack over a few trials. The options only offer attacks that
 /// can be made, so an error here is a mistake in the rules and is passed on, not hidden.
-fn try_out(battle: &BattleState, options: &Options, action: Action, side: Side) -> Result<f64, String> {
+fn try_out(battle: &BattleState, options: &Options, action: &Action, side: Side) -> Result<f64, String> {
     let before = balance(battle, side);
     let mut gain = 0.;
     for trial in 0..TRIALS {
         let mut copy = battle.with_other_dice(trial);
-        let report = perform(&mut copy, options, action)?;
+        let report = perform(&mut copy, options, action.clone())?;
         gain += balance(&copy, side) - before;
         if let ActionReport::Cast(report) = report.report {
             gain += report.after.iter().map(|after| promise(battle, after, side)).sum::<f64>();
@@ -211,6 +213,10 @@ fn try_out(battle: &BattleState, options: &Options, action: Action, side: Side) 
 fn promise(battle: &BattleState, after: &AfterHit, side: Side) -> f64 {
     let AfterHit::Effect { unit, effect } = *after else { return 0. };
     let Some(target) = battle.unit(unit) else { return 0. };
+    // It only matters to those who raise the dead, and is no blessing for an army.
+    if effect == effect::SACRED_GROUND {
+        return 0.;
+    }
     let is = |flags| battle.spells().has(effect, flags);
     let good = f64::from(u8::from(is(flag::BLESSING))) - f64::from(u8::from(is(flag::CURSE)));
     let ours = if target.controller() == side { 1. } else { -1. };

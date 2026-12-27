@@ -36,7 +36,13 @@ const GAS: Impact = Impact { model: "spells.choking gas", actions: &["walk"] };
 /// One flame of a fire ring (`314af0`).
 const FLAME: Impact = Impact { model: "spells.Fire Ring", actions: &["cast_spell"] };
 
-/// What is seen where a spell bursts: around a cell, or in many places of a ring.
+/// One cell of quicksand opening; the last picture stays (`3f2270`).
+pub const SAND: Impact = Impact { model: "spells.quicksand", actions: &["cast_spell"] };
+/// The hand of displacement (`4607b0`).
+const HAND: Impact = Impact { model: "spells.displacement", actions: &["cast_spell"] };
+
+/// What is seen where a spell bursts: around a cell, or in many places of a ring; for
+/// quicksand in each cell, for displacement behind whoever is pushed.
 pub fn burst_of_spell(spell: u8) -> Option<Impact> {
     match spell {
         // fireball, inferno, kreegan fire
@@ -46,6 +52,8 @@ pub fn burst_of_spell(spell: u8) -> Option<Impact> {
         effect::CHOKING_GAS => Some(GAS),
         // fire ring
         0x29 => Some(FLAME),
+        0x1c => Some(HAND),
+        0x7b => Some(SAND),
         _ => None,
     }
 }

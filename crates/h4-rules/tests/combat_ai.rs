@@ -80,8 +80,8 @@ fn unit(battle: &BattleState, side: Side, slot: usize) -> UnitId {
 }
 
 fn target(decision: &Decision) -> UnitId {
-    match decision.action {
-        Action::Strike { target, .. } | Action::Shoot { target } => target,
+    match &decision.action {
+        Action::Strike { target, .. } | Action::Shoot { target } => *target,
         other => panic!("not an attack: {other:?}"),
     }
 }
@@ -178,7 +178,7 @@ fn a_wrong_order_changes_nothing() {
         Action::Strike { target: enemy, stand_at: (50, 50) },
         Action::MoveTo { at: (-5, 400) },
     ] {
-        assert!(perform(&mut b, &choices, action).is_err(), "{action:?}");
+        assert!(perform(&mut b, &choices, action.clone()).is_err(), "{action:?}");
         assert_eq!(b, before);
     }
     // options of a turn that is over

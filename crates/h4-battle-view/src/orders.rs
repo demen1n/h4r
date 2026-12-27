@@ -2,7 +2,9 @@
 //! action did, in words. No drawing here.
 
 use h4_rules::battle::after_hit::AfterHit;
-use h4_rules::battle::action::{Action, ActionReport, Options, Performed, StrikeOption};
+use h4_rules::battle::action::{
+    place_covering, teleport_paths, Action, ActionReport, Options, Performed, StrikeOption,
+};
 use h4_rules::battle::area_shot::cell_center;
 use h4_rules::battle::area_spells::SpellTarget;
 use h4_rules::battle::casting::{Aim, SpellOption};
@@ -10,6 +12,8 @@ use h4_rules::battle::attack_angles::angle_difference;
 use h4_rules::battle::melee::Striker;
 use h4_rules::battle::melee_command::StrikeReport;
 use h4_rules::battle::move_command::AttackOrder;
+use h4_rules::battle::moving_spells::push_direction;
+use h4_rules::battle::path::PathSearch;
 use h4_rules::battle::state::{BattleState, BattleUnit, CombatEvent, UnitId, UnitKind, UnitPosition};
 use h4_rules::battlefield::CombatFootprint;
 use h4_rules::heroes::BASE_CLASSES;
@@ -69,20 +73,22 @@ impl Click {
 /// direction from the mouse to the target's middle, so pointing at a side of the target
 /// chooses that side.
 fn strike_place<'a>(battle: &BattleState, options: &'a Options, target: UnitId, click: Click) -> Option<&'a StrikeOption> {
-    let from_middle = match click.from_middle {
-        Some(offset) => offset,
-        None => {
-            // A scripted click has only the cell: take its middle, on flat ground.
-            let p = battle.unit(target)?.position?;
-            let half = (i32::from(p.size) - 1) as f32 / 2.;
-            let (x, y) = ((click.cell.0 - p.at.0) as f32 - half, (click.cell.1 - p.at.1) as f32 - half);
-            ((16. * (y - x)) as i32, (8. * (x + y)) as i32)
-        }
-    };
-    let wanted = pointed_angle(from_middle);
+    let wanted = pointed_angle(from_middle(battle, target, click)?);
     let places = options.strikes.iter().filter(|s| s.target == target);
     // the first of equals, as in the game
     places.min_by_key(|place| angle_difference(wanted, place.angle))
+}
+
+/// How far right of and below the middle of a unit a click is.
+fn from_middle(battle: &BattleState, unit: UnitId, click: Click) -> Option<(i32, i32)> {
+    if click.from_middle.is_some() {
+        return click.from_middle;
+    }
+    // A scripted click has only the cell: take its middle, on flat ground.
+    let p = battle.unit(unit)?.position?;
+    let half = (i32::from(p.size) - 1) as f32 / 2.;
+    let (x, y) = ((click.cell.0 - p.at.0) as f32 - half, (click.cell.1 - p.at.1) as f32 - half);
+    Some(((16. * (y - x)) as i32, (8. * (x + y)) as i32))
 }
 
 /// The angle of the blow for a mouse this far right of and below the target's middle. The
@@ -136,6 +142,12 @@ pub enum Pointer {
     /// The chosen spell can be aimed here, or not.
     Cast,
     NoCast,
+    /// A unit is going to be pushed: the angle at which the mouse points at it.
+    Push { angle: i32 },
+    /// The place for a teleported unit.
+    Teleport,
+    /// Quicksand is being drawn.
+    Sand,
     /// The direction of the blow in degrees, and in how many turns it can fall.
     Strike { angle: i32, turns: i32 },
 }
@@ -151,6 +163,8 @@ pub struct Preview {
     pub place: Option<((i32, i32), u8)>,
     /// Whom it would hit.
     pub targets: Vec<UnitId>,
+    /// The cells drawn for the spell so far.
+    pub stroke: Vec<(i32, i32)>,
     pub pointer: Pointer,
     pub text: String,
 }
@@ -163,40 +177,131 @@ pub fn preview(battle: &BattleState, options: &Options, click: Click) -> Option<
             let turns = options.turns_to(battle, at);
             let pointer = if options.flies() { Pointer::Fly { turns } } else { Pointer::Walk { turns } };
             let text = if turns > 1 { "walk toward this place" } else { "walk here" };
-            Some(Preview { place: Some((at, size)), targets: Vec::new(), pointer, text: text.into() })
+            Some(Preview { place: Some((at, size)), targets: Vec::new(), stroke: Vec::new(), pointer, text: text.into() })
         }
         Action::Strike { target, stand_at } => {
             let place = options.strikes.iter().find(|s| s.target == target && s.stand_at == stand_at)?;
             let verb = if place.now { "strike" } else { "come closer to" };
             let text = format!("{verb} {}", name(battle, target));
             let pointer = Pointer::Strike { angle: place.angle, turns: options.turns_to(battle, stand_at) };
-            Some(Preview { place: Some((stand_at, size)), targets: vec![target], pointer, text })
+            Some(Preview { place: Some((stand_at, size)), targets: vec![target], stroke: Vec::new(), pointer, text })
         }
         Action::ShootArea { at } => {
             let hit = battle.caught_in(battle.blast(options.unit)?, cell_center(at));
             let text = format!("shoot here: {}", whom(battle, options.unit, &hit));
             // The place shown is the cell the shot falls on.
             let pointer = Pointer::Shoot { penalty: battle.aim_penalty(options.unit, at)? };
-            Some(Preview { place: Some((at, 1)), targets: hit, pointer, text })
+            Some(Preview { place: Some((at, 1)), targets: hit, stroke: Vec::new(), pointer, text })
         }
         Action::Shoot { target } => {
             let shot = options.shots.iter().find(|s| s.target == target)?;
             let penalty = if shot.penalty > 1 { format!(", damage / {}", shot.penalty) } else { String::new() };
             let text = format!("shoot {}{penalty}", name(battle, target));
             let pointer = Pointer::Shoot { penalty: shot.penalty };
-            Some(Preview { place: None, targets: vec![target], pointer, text })
+            Some(Preview { place: None, targets: vec![target], stroke: Vec::new(), pointer, text })
         }
         // A click never means these.
         Action::Wait | Action::Defend | Action::Cast { .. } => None,
     }
 }
 
-/// What the chosen spell is aimed at when a cell is clicked.
+/// A spell the player has chosen and what they have pointed at for it so far. Most spells
+/// need one click; a teleport needs the unit and then the place, and quicksand is drawn.
+pub struct Aimed {
+    pub option: SpellOption,
+    /// Who is going to be teleported, and the places it fits in.
+    traveller: Option<(UnitId, PathSearch)>,
+    stroke: Vec<(i32, i32)>,
+}
+
+impl Aimed {
+    pub fn new(option: SpellOption) -> Aimed {
+        Aimed { option, traveller: None, stroke: Vec::new() }
+    }
+
+    /// Whether the mouse draws now, without further clicks.
+    pub fn is_drawing(&self) -> bool {
+        !self.stroke.is_empty()
+    }
+
+    /// A click on the field. `None` if the spell needs more to be pointed at.
+    pub fn click(&mut self, battle: &BattleState, options: &Options, click: Click) -> Result<Option<Action>, String> {
+        match self.option.aim {
+            Aim::Teleport => {
+                if let Some((unit, paths)) = &self.traveller {
+                    let to = place_covering(paths, click.cell).ok_or("there is no room for the unit")?;
+                    return Ok(Some(self.cast(SpellTarget::Teleport { unit: *unit, to })));
+                }
+                let unit = target_at(battle, click.cell, &self.option.targets).ok_or("nobody to teleport here")?;
+                self.traveller = Some((unit, teleport_paths(battle, unit)?));
+                Ok(None)
+            }
+            Aim::Draw => {
+                let action = self.draw(battle, click);
+                if self.stroke.is_empty() {
+                    return Err("quicksand can't be here".into());
+                }
+                Ok(action)
+            }
+            _ => cast_at(battle, options, &self.option, click).map(Some),
+        }
+    }
+
+    /// The mouse has gone to a cell: a stroke of quicksand goes after it. Returns the action
+    /// when all the sand is used up.
+    pub fn draw(&mut self, battle: &BattleState, click: Click) -> Option<Action> {
+        battle.field().cell(click.cell.0, click.cell.1)?;
+        let is_whole = battle.draw_sand(&mut self.stroke, click.cell, self.option.power);
+        is_whole.then(|| self.cast(SpellTarget::Sand(self.stroke.clone())))
+    }
+
+    fn cast(&self, target: SpellTarget) -> Action {
+        Action::Cast { spell: self.option.spell, target }
+    }
+
+    /// What a click would do.
+    pub fn preview(&self, battle: &BattleState, options: &Options, click: Click) -> Preview {
+        let show = |place, targets, pointer, text: String| Preview {
+            place,
+            targets,
+            stroke: self.stroke.clone(),
+            pointer,
+            text: format!("cast {}: {text}", spell_name(self.option.spell)),
+        };
+        match (self.option.aim, &self.traveller) {
+            (Aim::Teleport, Some((unit, paths))) => {
+                let size = battle.unit(*unit).and_then(|u| u.position).map_or(1, |p| p.size);
+                let place = place_covering(paths, click.cell).map(|at| (at, size));
+                let pointer = if place.is_some() { Pointer::Teleport } else { Pointer::NoCast };
+                show(place, vec![*unit], pointer, format!("choose a place for {}", name(battle, *unit)))
+            }
+            (Aim::Teleport, None) => match target_at(battle, click.cell, &self.option.targets) {
+                Some(unit) => show(None, vec![unit], Pointer::Cast, name(battle, unit)),
+                None => show(None, Vec::new(), Pointer::NoCast, "choose a target".into()),
+            },
+            (Aim::Draw, _) => {
+                let can_begin = self.is_drawing() || battle.takes_sand(click.cell);
+                let pointer = if can_begin { Pointer::Sand } else { Pointer::NoCast };
+                show(None, Vec::new(), pointer, format!("{} of {} cells", self.stroke.len(), self.option.power))
+            }
+            _ => cast_preview(battle, options, &self.option, click),
+        }
+    }
+}
+
+/// What the chosen spell is aimed at when a cell is clicked. `None` also for spells that take
+/// more than a click ([`Aimed`]).
 fn spell_target(battle: &BattleState, options: &Options, option: &SpellOption, click: Click) -> Option<SpellTarget> {
     let on_unit = || target_at(battle, click.cell, &option.targets);
     match option.aim {
         Aim::Unit => on_unit().map(SpellTarget::Unit),
         Aim::All | Aim::Caster => Some(SpellTarget::Nobody),
+        Aim::Push => {
+            let unit = on_unit()?;
+            let direction = push_direction(pointed_angle(from_middle(battle, unit, click)?));
+            battle.push_place(unit, direction).map(|_| SpellTarget::Push { unit, direction })
+        }
+        Aim::Teleport | Aim::Draw => None,
         Aim::Around { .. } | Aim::Ring => battle.aim_spell(options.unit, option.spell, click.cell),
         Aim::Front => {
             let target = on_unit()?;
@@ -218,23 +323,35 @@ pub fn cast_at(battle: &BattleState, options: &Options, option: &SpellOption, cl
 pub fn cast_preview(battle: &BattleState, options: &Options, option: &SpellOption, click: Click) -> Preview {
     let target = spell_target(battle, options, option, click);
     let size = battle.unit(options.unit).and_then(|u| u.position).map_or(1, |p| p.size);
-    let (targets, place) = match target {
+    let (targets, place) = match &target {
         None | Some(SpellTarget::Nobody) => (Vec::new(), None),
-        Some(SpellTarget::Unit(id)) if option.aim == Aim::Unit => (vec![id], None),
+        Some(SpellTarget::Push { unit, direction }) => {
+            let size = battle.unit(*unit).and_then(|u| u.position).map_or(1, |p| p.size);
+            (vec![*unit], battle.push_place(*unit, *direction).map(|at| (at, size)))
+        }
+        Some(SpellTarget::Unit(id)) if option.aim == Aim::Unit => (vec![*id], None),
         Some(target) => {
-            let place = match target {
+            let place = match *target {
                 SpellTarget::Cell(at) => Some((at, 1)),
                 SpellTarget::Near { stand_at, .. } => Some((stand_at, size)),
-                SpellTarget::Unit(_) | SpellTarget::Nobody => None,
+                _ => None,
             };
             (battle.spell_catches(options.unit, option.spell, target), place)
         }
     };
     let whom = if target.is_some() { whom(battle, options.unit, &targets) } else { "choose a target".into() };
+    let pointer = match target {
+        None => Pointer::NoCast,
+        Some(SpellTarget::Push { unit, .. }) => {
+            Pointer::Push { angle: from_middle(battle, unit, click).map_or(0, pointed_angle) }
+        }
+        Some(_) => Pointer::Cast,
+    };
     Preview {
         place,
         targets,
-        pointer: if target.is_some() { Pointer::Cast } else { Pointer::NoCast },
+        stroke: Vec::new(),
+        pointer,
         text: format!("cast {}: {whom}", spell_name(option.spell)),
     }
 }
@@ -337,6 +454,8 @@ fn spell_result(battle: &BattleState, after: &AfterHit) -> String {
         AfterHit::Resisted { unit } => format!("{} resists", name(battle, *unit)),
         AfterHit::Appeared { unit, .. } => format!("{} appears", name(battle, *unit)),
         AfterHit::Vanished { .. } => "no bodies are left".into(),
+        AfterHit::Carried { unit, to, .. } => format!("{} is now at {to:?}", name(battle, *unit)),
+        AfterHit::Quicksand => "the ground gives way".into(),
     }
 }
 
@@ -352,7 +471,9 @@ fn after_hit(s: &StrikeReport, after: &AfterHit) -> String {
         AfterHit::Resisted { .. } => "resisted".into(),
         AfterHit::Killed { losses, .. } => format!("{} devoured", losses.killed),
         AfterHit::Healed { revived, healed, .. } => format!("drinks: {revived} back, {healed} hit points healed"),
-        AfterHit::Appeared { .. } | AfterHit::Vanished { .. } => String::new(), // no blow does these
+        // no blow does these
+        AfterHit::Appeared { .. } | AfterHit::Vanished { .. } => String::new(),
+        AfterHit::Carried { .. } | AfterHit::Quicksand => String::new(),
     }
 }
 
@@ -511,6 +632,44 @@ mod tests {
         assert_eq!(cast(Aim::Front, on_enemy), near.then_some(SpellTarget::Near { target, stand_at }));
         let shown = cast_preview(&battle, &options, &option(Aim::Unit), Click::on((50, 50)));
         assert_eq!(shown.pointer, Pointer::NoCast);
+    }
+
+    #[test]
+    fn a_spell_that_needs_more_than_a_click_waits_for_it() {
+        let battle = duel("pikeman");
+        let options = options(&battle).unwrap();
+        let (target, corner) = enemy(&battle, &options);
+        let on_enemy = Click::on((corner.0 + 1, corner.1 + 1));
+        let aim = |aim, power| Aimed::new(SpellOption { spell: 0x47, cost: 2, power, aim, targets: vec![target] });
+        let target_of = |action| match action {
+            Some(Action::Cast { target, .. }) => target,
+            other => panic!("not a spell: {other:?}"),
+        };
+
+        // A push goes away from the side that was pointed at.
+        let above = Click { from_middle: Some((0, -40)), ..on_enemy };
+        let push = aim(Aim::Push, 0).click(&battle, &options, above).unwrap();
+        assert_eq!(target_of(push), SpellTarget::Push { unit: target, direction: (7, 7) });
+        assert_eq!(aim(Aim::Push, 0).preview(&battle, &options, above).pointer, Pointer::Push { angle: 135 });
+
+        // First the unit, then its place.
+        let mut teleport = aim(Aim::Teleport, 0);
+        assert!(teleport.click(&battle, &options, Click::on((50, 50))).is_err());
+        assert_eq!(teleport.click(&battle, &options, on_enemy), Ok(None));
+        let shown = teleport.preview(&battle, &options, Click::on((50, 50)));
+        let place = shown.place.unwrap().0;
+        let gone = teleport.click(&battle, &options, Click::on((50, 50))).unwrap();
+        assert_eq!(target_of(gone), SpellTarget::Teleport { unit: target, to: place });
+
+        // Quicksand follows the mouse after one click, but not off the field.
+        let mut sand = aim(Aim::Draw, 6);
+        assert!(sand.click(&battle, &options, on_enemy).is_err() && !sand.is_drawing());
+        assert_eq!(sand.click(&battle, &options, Click::on((50, 50))), Ok(None));
+        assert!(sand.is_drawing() && sand.draw(&battle, Click::on((0, 0))).is_none());
+        assert!(sand.draw(&battle, Click::on((50, 52))).is_none());
+        assert_eq!(sand.preview(&battle, &options, Click::on((50, 52))).stroke, [(50, 50), (50, 51), (50, 52)]);
+        let SpellTarget::Sand(cells) = target_of(sand.draw(&battle, Click::on((58, 52)))) else { panic!("not sand") };
+        assert_eq!((cells.len(), cells[5]), (6, (53, 52)));
     }
 
     #[test]

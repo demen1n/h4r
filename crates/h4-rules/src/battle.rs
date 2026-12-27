@@ -36,6 +36,7 @@ pub mod scenery;
 pub mod shooting;
 pub mod start;
 pub mod state;
+pub mod moving_spells;
 pub mod summoning;
 pub mod terrain_costs;
 pub mod threats;

@@ -71,7 +71,7 @@ fn main() -> Result<(), String> {
             let started = Instant::now();
             let options = options(&battle.battle)?;
             let decision = decide_with(&battle.battle, &options)?;
-            let report = perform(&mut battle.battle, &options, decision.action)?;
+            let report = perform(&mut battle.battle, &options, decision.action.clone())?;
             turns.push(started.elapsed());
             format!("{decision:?} {report:?}").hash(&mut fingerprint);
         }

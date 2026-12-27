@@ -22,7 +22,7 @@ use super::move_command::{
 use super::move_points::MoveModifiers;
 use super::path::{flags, PathSearch};
 use super::retaliation::can_shoot;
-use super::state::{BattleState, MoraleSources, UnitId, UnitKind};
+use super::state::{BattleState, MoraleSources, UnitId, UnitKind, UnitPosition};
 use super::terrain_costs::{as_entry_costs, terrain_costs, TerrainCostInput};
 use super::zone_of_control::{zones_for, ZoneTraits};
 use crate::abilities;
@@ -30,7 +30,7 @@ use crate::artifact_effects::{self, Does};
 use crate::effects::effect;
 
 /// One order to the active unit.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
     /// Act later in this round.
     Wait,
@@ -121,9 +121,7 @@ impl Options {
     /// Where the unit goes when a cell is pointed at (`227140`): the cheapest place from
     /// which it covers the cell. `None` if there is none or it already stands there.
     pub fn place_covering(&self, cell: (i32, i32)) -> Option<(i32, i32)> {
-        let map = &self.paths.map;
-        let place = map.cell(cell).filter(|cell| cell.flags & flags::COVERED != 0)?.origin;
-        map.cell(place).filter(|place| place.cost > 0).map(|_| place)
+        place_covering(&self.paths, cell)
     }
 
     /// The cells the unit can cover in this turn, wherever within its movement it goes
@@ -332,6 +330,21 @@ pub fn options(battle: &BattleState) -> Result<Options, String> {
     Ok(Options { unit, movement, can_wait, shots, shoots_areas, spells, strikes, paths, mover })
 }
 
+/// Where a unit can be teleported to (`47f0d0`): the path search as if it could teleport by
+/// itself, so any place it fits in, however far. Bound units go nowhere.
+pub fn teleport_paths(battle: &BattleState, unit: UnitId) -> Result<PathSearch, String> {
+    let mover = PreparedMover::new(battle, unit)?;
+    let rules = MoveRules { teleports: true, ..mover.rules() };
+    search_for(battle, unit, &rules, zones(battle, unit)?)
+}
+
+/// The place a unit goes to when a cell is pointed at: the cheapest one from which it covers
+/// the cell. `None` if there is none or it stands there already.
+pub fn place_covering(paths: &PathSearch, cell: (i32, i32)) -> Option<(i32, i32)> {
+    let place = paths.map.cell(cell).filter(|cell| cell.flags & flags::COVERED != 0)?.origin;
+    paths.map.cell(place).filter(|place| place.cost > 0).map(|_| place)
+}
+
 /// Where an area shot meant for a unit falls.
 fn aim_at_unit(battle: &BattleState, shooter: UnitId, target: UnitId) -> Option<(i32, i32)> {
     let position = battle.unit(target)?.position?;
@@ -383,18 +396,29 @@ fn perform_unchecked(battle: &mut BattleState, options: &Options, action: Action
         }
         Action::Cast { spell, target } => {
             let option = options.spells.iter().find(|s| s.spell == spell).ok_or("the unit can't cast this spell now")?;
-            let can_be_there = match (option.aim, target) {
+            let can_be_there = match (option.aim, target.clone()) {
                 (Aim::Unit, SpellTarget::Unit(id)) => option.targets.contains(&id),
                 (Aim::All | Aim::Caster, SpellTarget::Nobody) => true,
                 // What `aim_spell` has made of a cell; asked again, it gives the same.
                 (Aim::Around { .. } | Aim::Ring, SpellTarget::Cell(cell)) => {
-                    battle.aim_spell(unit, spell, cell) == Some(target)
+                    battle.aim_spell(unit, spell, cell).as_ref() == Some(&target)
                 }
                 (Aim::Ring, SpellTarget::Unit(id)) => battle.can_ring(unit, spell, id),
                 (Aim::Front, SpellTarget::Near { target, stand_at }) => {
                     let place = |s: &&StrikeOption| s.target == target && s.stand_at == stand_at && s.now;
                     option.targets.contains(&target) && options.strikes.iter().any(|s| place(&s))
                 }
+                (Aim::Push, SpellTarget::Push { unit, direction }) => {
+                    option.targets.contains(&unit) && battle.can_push(unit, direction)
+                }
+                (Aim::Teleport, SpellTarget::Teleport { unit, to }) => {
+                    // The search also goes over places that are taken.
+                    let is_free = |place| battle.can_deploy(unit, UnitPosition { at: to, ..place });
+                    option.targets.contains(&unit)
+                        && battle.unit(unit).and_then(|u| u.position).is_some_and(is_free)
+                        && teleport_paths(battle, unit)?.map.cell(to).is_some_and(|c| c.flags & flags::REACHED != 0)
+                }
+                (Aim::Draw, SpellTarget::Sand(cells)) => battle.is_stroke(&cells, option.power),
                 _ => false,
             };
             if !can_be_there {

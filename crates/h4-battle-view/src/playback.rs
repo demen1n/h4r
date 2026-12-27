@@ -19,12 +19,15 @@ use std::f32::consts::TAU;
 
 use h4_rules::abilities;
 use h4_rules::battle::action::ActionReport;
+use h4_rules::battle::area_shot::cell_center;
+use h4_rules::battle::area_spells::SpellTarget;
 use h4_rules::battle::after_hit::AfterHit;
 use h4_rules::battle::casting::CastReport;
 use h4_rules::battle::facing;
 use h4_rules::battle::luck::TargetLuck;
 use h4_rules::battle::melee_command::StrikeReport;
 use h4_rules::battle::move_command::{AttackOrder, MoveReport};
+use h4_rules::battle::path::DIRECTIONS;
 use h4_rules::battle::state::{BattleState, BattleUnit, CombatEvent, Losses, UnitId, UnitKind, UnitPosition};
 use h4_rules::effects::effect;
 use h4_rules::missiles::{self, Missile};
@@ -205,7 +208,7 @@ enum Step {
     /// One blow, or two that fall together.
     Blows(Vec<StrikeReport>, &'static str),
     /// A unit casts a spell, and what comes of it.
-    Cast { caster: UnitId, after: Vec<AfterHit>, impacts: Vec<(missiles::Impact, (i32, i32))> },
+    Cast { caster: UnitId, after: Vec<AfterHit>, impacts: Vec<FieldPicture> },
     /// The picture of a spell on a unit; if it takes something from the unit, that is seen
     /// at the end.
     Spell { unit: UnitId, spell: u8, losses: Option<Losses> },
@@ -231,7 +234,7 @@ struct Act {
     /// What a spell does, until it is cast.
     magic: Vec<AfterHit>,
     /// What is seen on the field when it is cast, and where, in 1/16 of a cell.
-    bursts: Vec<(missiles::Impact, (i32, i32))>,
+    bursts: Vec<FieldPicture>,
 }
 
 /// A missile on its way. Points are x and y in 1/16 of a cell and the height in pixels.
@@ -291,6 +294,27 @@ struct Impact {
     rest: VecDeque<(&'static str, Clip)>,
 }
 
+/// Something that is going to be seen on the field.
+#[derive(Debug, Clone, Copy)]
+struct FieldPicture {
+    picture: missiles::Impact,
+    /// In 1/16 of a cell.
+    at: (i32, i32),
+    facing: u8,
+}
+
+/// A unit that is pushed along the ground.
+#[derive(Debug)]
+struct Slide {
+    unit: UnitId,
+    from: (i32, i32),
+    to: (i32, i32),
+    clock: f32,
+}
+
+/// How long a push takes, in seconds: our guess.
+const SLIDE_SECONDS: f32 = 0.6;
+
 /// The picture of a spell being played on a unit.
 #[derive(Debug)]
 struct Flash {
@@ -324,6 +348,7 @@ struct Scene {
     impacts: Vec<Impact>,
     flashes: Vec<Flash>,
     fades: Vec<Fade>,
+    slides: Vec<Slide>,
     /// What the blows do besides, until all of them have landed.
     after: Vec<AfterHit>,
     die_later: Vec<UnitId>,
@@ -338,6 +363,7 @@ impl Scene {
             && self.impacts.is_empty()
             && self.flashes.is_empty()
             && self.fades.is_empty()
+            && self.slides.is_empty()
             && self.after.is_empty()
     }
 }
@@ -353,6 +379,8 @@ pub struct Playback {
     shown: BTreeMap<UnitId, Shown>,
     steps: VecDeque<Step>,
     running: Option<Running>,
+    /// Cells with quicksand that is already there to be seen.
+    sand: Vec<(i32, i32)>,
     /// Not yet taken by the view.
     messages: Vec<Message>,
 }
@@ -384,6 +412,11 @@ impl Playback {
         }
     }
 
+    /// Quicksand on the field, without what is still appearing.
+    pub fn sand(&self) -> &[(i32, i32)] {
+        &self.sand
+    }
+
     /// What there is to tell since the last call.
     pub fn take_messages(&mut self) -> Vec<Message> {
         std::mem::take(&mut self.messages)
@@ -405,6 +438,7 @@ impl Playback {
         self.steps.clear();
         self.running = None;
         self.shown = battle.units().iter().filter_map(|u| Some((u.id, standing(u)?))).collect();
+        self.sand = battle.quicksand();
     }
 
     /// Play what an action did.
@@ -423,7 +457,7 @@ impl Playback {
                 let price = |after: &AfterHit| matches!(after, AfterHit::Damage { effect: effect::SPELL_SHACKLE, .. });
                 let (prices, after) = report.after.iter().copied().partition(price);
                 self.steps.extend(report.walked.clone().map(Step::Walk));
-                self.steps.push_back(Step::Cast { caster: report.caster, after, impacts: impacts_of(report) });
+                self.steps.push_back(Step::Cast { caster: report.caster, after, impacts: self.impacts_of(report) });
                 let prices: Vec<_> = prices;
                 self.steps.extend(prices.into_iter().filter_map(|price| match price {
                     AfterHit::Damage { unit, effect, losses } => Some(Step::Spell { unit, spell: effect, losses: Some(losses) }),
@@ -484,6 +518,7 @@ impl Playback {
                 AfterHit::Effect { .. } | AfterHit::Healed { .. } | AfterHit::Resisted { .. } => None,
                 // no blow does these
                 AfterHit::Appeared { .. } | AfterHit::Vanished { .. } => None,
+                AfterHit::Carried { .. } | AfterHit::Quicksand => None,
             }));
         }
     }
@@ -678,7 +713,7 @@ impl Playback {
     }
 
     fn update_scene(&mut self, battle: &BattleState, clips: &mut dyn Clips, scene: &mut Scene, dt: f32) {
-        let Scene { acts, flights, impacts, flashes, fades, after, die_later, rising } = scene;
+        let Scene { acts, flights, impacts, flashes, fades, slides, after, die_later, rising } = scene;
         let mut landed = Vec::new();
         fades.retain_mut(|fade| {
             fade.clock += dt;
@@ -692,6 +727,15 @@ impl Playback {
                 }
             }
             goes_on
+        });
+        slides.retain_mut(|slide| {
+            slide.clock += dt;
+            let share = (slide.clock / SLIDE_SECONDS).min(1.);
+            let between = |a: i32, b: i32| a as f32 + (b - a) as f32 * share;
+            if let Some(shown) = self.shown.get_mut(&slide.unit) {
+                shown.corner = (between(slide.from.0, slide.to.0), between(slide.from.1, slide.to.1));
+            }
+            share < 1.
         });
         for flash in flashes.iter_mut() {
             flash.clock += dt;
@@ -721,7 +765,7 @@ impl Playback {
                 continue;
             }
             landed.append(&mut flight.hits);
-            impacts.extend(flight.missile.impact.and_then(|what| impact(clips, what, flight.to)));
+            impacts.extend(flight.missile.impact.and_then(|what| impact(clips, what, flight.to, 0)));
         }
         flights.retain(|f| !f.arrived());
         for act in acts.iter_mut() {
@@ -730,9 +774,9 @@ impl Playback {
             let last = act.clip.frames.saturating_sub(1);
             // The blow lands on its frame, on the last one at the latest.
             if frame >= act.clip.key_frame.min(last) {
-                for (what, (x, y)) in std::mem::take(&mut act.bursts) {
+                for FieldPicture { picture, at: (x, y), facing } in std::mem::take(&mut act.bursts) {
                     let ground = clips.ground((x as f32 / 16., y as f32 / 16.)) as i32;
-                    impacts.extend(impact(clips, what, (x, y, ground)));
+                    impacts.extend(impact(clips, picture, (x, y, ground), facing));
                 }
                 // A spell works on everybody at the same time.
                 for magic in std::mem::take(&mut act.magic) {
@@ -822,6 +866,16 @@ impl Playback {
                         self.shown.remove(&unit);
                     }
                     AfterHit::Resisted { .. } => {}
+                    AfterHit::Carried { unit, from, to, pushed: true } => {
+                        slides.push(Slide { unit, from, to, clock: 0. });
+                    }
+                    AfterHit::Carried { unit, to, pushed: false, .. } => {
+                        if let Some(shown) = self.shown.get_mut(&unit) {
+                            shown.corner = (to.0 as f32, to.1 as f32);
+                        }
+                    }
+                    // It is seen growing where the spell bursts.
+                    AfterHit::Quicksand => {}
                 }
             }
         }
@@ -853,6 +907,42 @@ impl Playback {
         }
     }
 
+    /// What to show for a spell aimed at a place. A ring is made of flames 2 cells wide standing
+    /// side by side (`314af0`).
+    fn impacts_of(&self, report: &CastReport) -> Vec<FieldPicture> {
+        const FLAME: f32 = 32.;
+        let Some(picture) = missiles::burst_of_spell(report.spell) else { return Vec::new() };
+        let straight = |at| FieldPicture { picture, at, facing: 0 };
+        let mut impacts = Vec::new();
+        if let SpellTarget::Sand(cells) = &report.target {
+            impacts.extend(cells.iter().map(|&cell| straight(cell_center(cell))));
+        }
+        // A hand pushes the unit, from the edge it leaves behind (`4607b0`).
+        impacts.extend(report.after.iter().filter_map(|after| match *after {
+            AfterHit::Carried { unit, from, to, pushed: true } => {
+                let half = i32::from(self.shown.get(&unit)?.size) * 8;
+                let facing = facing::straight((from.0 * 16, from.1 * 16), (to.0 * 16, to.1 * 16));
+                let (dx, dy) = DIRECTIONS[usize::from(facing % 8)];
+                let at = (from.0 * 16 + half - dx * half, from.1 * 16 + half - dy * half);
+                Some(FieldPicture { picture, at, facing })
+            }
+            _ => None,
+        }));
+        for burst in &report.bursts {
+            let Some(half) = burst.ring else {
+                impacts.push(straight(burst.at));
+                continue;
+            };
+            let radius = half as f32 + FLAME / 2.;
+            let flames = (TAU * radius / FLAME) as i32;
+            for i in 0..flames {
+                let (sin, cos) = (TAU * i as f32 / flames as f32).sin_cos();
+                impacts.push(straight((burst.at.0 + (radius * sin) as i32, burst.at.1 + (radius * cos) as i32)));
+            }
+        }
+        impacts
+    }
+
     fn fall(&mut self, battle: &BattleState, clips: &mut dyn Clips, unit: UnitId) -> Act {
         if let Some(shown) = self.shown.get_mut(&unit) {
             shown.alive = false;
@@ -873,35 +963,19 @@ fn losses_message(hit: &Hit) -> Option<Message> {
 }
 
 /// The first part of what is seen where something burst. `None` if there are no pictures.
-fn impact(clips: &mut dyn Clips, what: missiles::Impact, (x, y, height): (i32, i32, i32)) -> Option<Impact> {
+fn impact(
+    clips: &mut dyn Clips,
+    what: missiles::Impact,
+    (x, y, height): (i32, i32, i32),
+    facing: u8,
+) -> Option<Impact> {
     let missiles::Impact { model, actions } = what;
     let mut parts: VecDeque<_> =
-        actions.iter().filter_map(|&action| Some((action, clips.effect_clip(model, action, 0)?))).collect();
+        actions.iter().filter_map(|&action| Some((action, clips.effect_clip(model, action, facing)?))).collect();
     let (action, clip) = parts.pop_front()?;
     let at = (x as f32 / 16., y as f32 / 16.);
-    let effect = Effect { model: model.into(), action, facing: 0, frame: 0, at, height: height as f32 };
+    let effect = Effect { model: model.into(), action, facing, frame: 0, at, height: height as f32 };
     Some(Impact { effect, clip, clock: 0., rest: parts })
-}
-
-/// What to show for a spell aimed at a place. A ring is made of flames 2 cells wide standing
-/// side by side (`314af0`).
-fn impacts_of(report: &CastReport) -> Vec<(missiles::Impact, (i32, i32))> {
-    const FLAME: f32 = 32.;
-    let Some(picture) = missiles::burst_of_spell(report.spell) else { return Vec::new() };
-    let mut impacts = Vec::new();
-    for burst in &report.bursts {
-        let Some(half) = burst.ring else {
-            impacts.push((picture, burst.at));
-            continue;
-        };
-        let radius = half as f32 + FLAME / 2.;
-        let flames = (TAU * radius / FLAME) as i32;
-        for i in 0..flames {
-            let (sin, cos) = (TAU * i as f32 / flames as f32).sin_cos();
-            impacts.push((picture, (burst.at.0 + (radius * sin) as i32, burst.at.1 + (radius * cos) as i32)));
-        }
-    }
-    impacts
 }
 
 fn flash(clips: &mut dyn Clips, unit: UnitId, spell: u8, hit: Option<Hit>) -> Flash {
