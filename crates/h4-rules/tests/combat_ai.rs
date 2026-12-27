@@ -76,7 +76,7 @@ fn until_turn_of(battle: &mut BattleState, id: UnitId) {
 }
 
 fn unit(battle: &BattleState, side: Side, slot: usize) -> UnitId {
-    battle.units().iter().find(|u| u.side == side && u.slot == slot).unwrap().id
+    battle.units().iter().find(|u| u.side == side && u.slot == Some(slot)).unwrap().id
 }
 
 fn target(decision: &Decision) -> UnitId {
@@ -127,7 +127,7 @@ fn out_of_reach_it_waits_once_and_then_comes_closer() {
     assert!(!choices.can_wait);
     let decision = decide(&b).unwrap();
     assert_eq!(decision.considered[0].rank, Rank::Approach);
-    let report = perform(&mut b, &choices, decision.action).unwrap();
+    let report = perform(&mut b, &choices, decision.action).unwrap().report;
     assert!(matches!(report, ActionReport::Struck(AttackOrder::Approached(_))), "{report:?}");
     assert!(b.unit(me).unwrap().position.unwrap().at.0 < 80);
 }
@@ -208,7 +208,7 @@ fn a_dragon_looks_for_the_place_to_burn_two_from() {
     until_turn_of(&mut b, me);
     let choices = options(&b).unwrap();
     let decision = decide(&b).unwrap();
-    let ActionReport::Struck(AttackOrder::Attacked { melee, .. }) = perform(&mut b, &choices, decision.action).unwrap()
+    let ActionReport::Struck(AttackOrder::Attacked { melee, .. }) = perform(&mut b, &choices, decision.action).unwrap().report
     else {
         panic!("it can reach them")
     };

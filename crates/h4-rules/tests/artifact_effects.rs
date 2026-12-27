@@ -245,7 +245,7 @@ fn a_burning_sword_burns() {
     let choice = options(&state).unwrap();
     let strike = choice.strikes.first().expect("they stand side by side");
     let action = Action::Strike { target: strike.target, stand_at: strike.stand_at };
-    let report = perform(&mut state, &choice, action).unwrap();
+    let report = perform(&mut state, &choice, action).unwrap().report;
     let ActionReport::Struck(AttackOrder::Attacked { melee, .. }) = report else { panic!("a strike") };
     let burnt = melee.strikes.iter().flat_map(|s| &s.after).find_map(|a| match a {
         AfterHit::Damage { unit, effect: effect::FIREBREATHING, losses } => Some((*unit, losses.damage)),

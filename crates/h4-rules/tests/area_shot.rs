@@ -62,7 +62,7 @@ fn battle(attackers: &[(&str, (i32, i32))], defenders: &[(&str, (i32, i32))]) ->
 
 fn order(state: &mut BattleState, action: Action) -> Result<RangedReport, String> {
     let options = options(state)?;
-    match perform(state, &options, action)? {
+    match perform(state, &options, action)?.report {
         ActionReport::Shot(report) => Ok(report),
         other => panic!("not a shot: {other:?}"),
     }

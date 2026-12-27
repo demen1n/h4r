@@ -200,7 +200,7 @@ fn try_out(battle: &BattleState, options: &Options, action: Action, side: Side) 
         let mut copy = battle.with_other_dice(trial);
         let report = perform(&mut copy, options, action)?;
         gain += balance(&copy, side) - before;
-        if let ActionReport::Cast(report) = report {
+        if let ActionReport::Cast(report) = report.report {
             gain += report.after.iter().map(|after| promise(battle, after, side)).sum::<f64>();
         }
     }

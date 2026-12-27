@@ -170,7 +170,7 @@ fn losses(battle: &BattleState, side: Side) -> Vec<(&BattleUnit, i32)> {
     let mut lost: Vec<_> = battle
         .units()
         .iter()
-        .filter(|u| u.side == side)
+        .filter(|u| u.side == side && !u.summoned())
         .map(|u| (u, u.body.initial_count - u.body.count))
         .filter(|(_, lost)| *lost > 0)
         .collect();
@@ -181,6 +181,6 @@ fn losses(battle: &BattleState, side: Side) -> Vec<(&BattleUnit, i32)> {
 /// Who stands for an army in the window: its first hero, or its first stack, the same as
 /// on the map.
 fn leader(battle: &BattleState, side: Side) -> Option<&BattleUnit> {
-    let units = || battle.units().iter().filter(|u| u.side == side);
+    let units = || battle.units().iter().filter(|u| u.side == side && !u.summoned());
     units().filter(|u| matches!(u.kind, UnitKind::Hero { .. })).min_by_key(|u| u.slot).or(units().min_by_key(|u| u.slot))
 }

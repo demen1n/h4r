@@ -4,8 +4,9 @@
 //! In the exe every group of spells is a class of its own. The ordinary ones differ in little,
 //! so here a spell is a line of [`rules_of`]: what it does to one unit ([`Works`]), on whom
 //! ([`Aim`]), and for a mass spell which single spell it repeats. Spells that aren't in that
-//! list (summoning, resurrection...) can't be cast yet: [`BattleState::castable`] leaves
-//! them out. How spells work on a place is in [`super::area_spells`].
+//! list (teleport, quicksand...) can't be cast yet: [`BattleState::castable`] leaves
+//! them out. How spells work on a place is in [`super::area_spells`], and how they bring new
+//! units or raise the dead in [`super::summoning`].
 
 use super::after_hit::AfterHit;
 use super::area_shot::cell_center;
@@ -74,6 +75,23 @@ pub(super) enum Works {
     Drain,
     /// Damage that goes on to the next unit, and the next ([`BattleState::chain`]).
     Chain,
+    /// Brings the creatures of the spell.
+    Summon,
+    /// Brings a likeness of a unit.
+    Phantom,
+    /// Makes undead of the bodies of a stack.
+    Raise,
+    /// Brings the dead of a stack back to life.
+    Resurrect,
+    /// Damage to the summoned, whole creatures of them.
+    Banish,
+}
+
+impl Works {
+    /// Whether the spell brings a unit that needs a place on the field.
+    fn needs_room(self) -> bool {
+        matches!(self, Works::Summon | Works::Phantom | Works::Raise)
+    }
 }
 
 /// How a spell is cast.
@@ -173,6 +191,19 @@ pub(super) fn rules_of(id: u8) -> Option<Rules> {
         spell::BIND_WOUND => on(Aim::Unit, Works::Bandage, id),
         spell::HEAL => on(Aim::Unit, Works::Heal, id),
         spell::EXORCISM => on(Aim::Unit, Works::Exorcism, id),
+        effect::CLONE | effect::ILLUSIONARY_ALLY => on(Aim::Unit, Works::Phantom, id),
+        effect::ANIMATE_DEAD
+        | effect::DEATH_CALL
+        | effect::RAISE_GHOST
+        | effect::RAISE_SKELETONS
+        | effect::RAISE_VAMPIRES => on(Aim::Unit, Works::Raise, id),
+        effect::RESURRECTION => on(Aim::Unit, Works::Resurrect, id),
+        effect::REBIRTH => on(Aim::Caster, Works::Resurrect, id),
+        // banish
+        0x05 => on(Aim::Unit, Works::Banish, id),
+        // `summon elf` .. `summon wolf` and `summon_waspwort`, but the boat is no creature and
+        // the stinkbug is a curse
+        0x9b..=0x9d | 0x9f..=0xad | 0xaf..=0xb1 | 0xbb => on(Aim::Caster, Works::Summon, id),
         0x50 => mass(Works::Effect, effect::BLESS),
         0x51 => mass(Works::Effect, effect::CANCELLATION),
         0x52 => mass(Works::Effect, effect::CURSE),
@@ -282,7 +313,7 @@ impl BattleState {
     /// creatures `23d8c0`).
     pub fn spell_power(&self, caster: UnitId, spell: u8) -> i32 {
         let (Some(unit), Some(record)) = (self.unit(caster), self.spells().get(spell)) else { return 0 };
-        match &unit.kind {
+        let power = match &unit.kind {
             UnitKind::Hero { hero, .. } => {
                 // One more than the mastery, 0 without the skill.
                 let step = |skill: u8| hero.skills.get(&skill).map_or(0, |&m| usize::from(m) + 1);
@@ -293,11 +324,23 @@ impl BattleState {
                 }
                 record.power(i32::try_from(hero.level).unwrap_or(i32::MAX), percent)
             }
-            // A stack casts as one, and what hurts grows with its number.
-            UnitKind::Creature { stats, .. } if record.flags & (flag::DAMAGE | flag::SUMMONING) != 0 => {
+            // Everybody of the stack is reborn, also the dead.
+            UnitKind::Creature { .. } if spell == effect::REBIRTH => {
+                record.power(0, unit.body.initial_count.saturating_mul(100))
+            }
+            // A stack casts as one, and what hurts or brings life grows with its number.
+            UnitKind::Creature { stats, .. }
+                if spell == effect::RESURRECTION || record.flags & (flag::DAMAGE | flag::SUMMONING) != 0 =>
+            {
                 record.power(0, stats.spell_power.saturating_mul(unit.body.count))
             }
             UnitKind::Creature { .. } => record.power(0, 100),
+        };
+        // A spell with a creature of its own brings so many that their experience is that of
+        // its strength (`465490`).
+        match self.summon_of(spell) {
+            Some(summon) => (power / summon.stats.experience.max(1)).max(1),
+            None => power,
         }
     }
 
@@ -311,7 +354,12 @@ impl BattleState {
             if cost > points {
                 continue;
             }
+            // The battle has to know the creature.
+            if self.spells().get(spell).is_some_and(|r| r.creature.is_some()) && self.summon_of(spell).is_none() {
+                continue;
+            }
             let works_on = |target: UnitId| match rules.aim {
+                Aim::Caster if rules.works == Works::Summon => target == caster,
                 Aim::Unit => self.can_aim_spell(caster, spell, target),
                 Aim::All => self.can_be_affected(Some(caster), rules.single, target),
                 Aim::Caster => target == caster && self.can_be_affected(Some(caster), spell, caster),
@@ -321,7 +369,10 @@ impl BattleState {
                     side(caster) != side(target) && self.can_be_affected(Some(caster), spell, target)
                 }
             };
-            let targets: Vec<UnitId> = self.units().iter().map(|u| u.id).filter(|&id| works_on(id)).collect();
+            let mut targets: Vec<UnitId> = self.units().iter().map(|u| u.id).filter(|&id| works_on(id)).collect();
+            if rules.works.needs_room() {
+                targets.retain(|&id| self.has_room_for(caster, spell, id));
+            }
             if !targets.is_empty() {
                 options.push(SpellOption { spell, cost, power: self.spell_power(caster, spell), aim: rules.aim, targets });
             }
@@ -474,6 +525,14 @@ impl BattleState {
                 after.push(AfterHit::Effect { unit: target, effect: id });
                 after.push(AfterHit::Healed { unit: target, revived, healed });
             }
+            Works::Summon | Works::Phantom | Works::Raise | Works::Resurrect => {
+                self.cast_life(caster, target, rules.works, id, power, after)?;
+            }
+            Works::Banish => {
+                let hit_points = self.unit(target).map_or(1, |u| u.hit_points());
+                let damage = self.harm(caster, target, id, power) / hit_points * hit_points;
+                return self.lose(target, id, damage, after);
+            }
             Works::Exorcism => {
                 let curses = self.unit(target).map_or(Vec::new(), |u| self.curses_to_lift(u));
                 curses.into_iter().try_for_each(|curse| self.remove_effect(target, curse))?;
@@ -496,7 +555,11 @@ impl BattleState {
         if !self.unit(target).is_some_and(|u| u.alive()) {
             return Ok(None);
         }
-        let damage = self.harm(caster, target, spell, power);
+        self.lose(target, spell, self.harm(caster, target, spell, power), after)
+    }
+
+    /// Damage from a spell, less what was resisted.
+    fn lose(&mut self, target: UnitId, spell: u8, damage: i32, after: &mut Vec<AfterHit>) -> Result<Option<i32>, String> {
         if damage == 0 {
             after.push(AfterHit::Resisted { unit: target });
             return Ok(None);
@@ -508,7 +571,7 @@ impl BattleState {
     }
 
     /// Damage of a spell after the target's resistance (`ce00`).
-    fn harm(&self, caster: UnitId, target: UnitId, spell: u8, damage: i32) -> i32 {
+    pub(super) fn harm(&self, caster: UnitId, target: UnitId, spell: u8, damage: i32) -> i32 {
         let (Some(from), Some(to)) = (self.unit(caster), self.unit(target)) else { return 0 };
         let resistance = if from.abilities().contains(&abilities::IGNORE_MAGIC_RESISTANCE) {
             0

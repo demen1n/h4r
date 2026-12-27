@@ -13,7 +13,7 @@ use h4_formats::archive::Resources;
 use h4_formats::combat_actor::CombatActorModel;
 use h4_formats::recolor::Recolor;
 use h4_formats::sprite::{ActorSequence, Rect as Area};
-use h4_rules::battle::action::ActionReport;
+use h4_rules::battle::action::Performed;
 use h4_rules::battle::ground_heights::Heights;
 use h4_rules::battle::scenery::Scenery as PlacedScenery;
 use h4_rules::battle::state::{BattleState, BattleUnit, CombatEvent, UnitId, UnitKind};
@@ -448,8 +448,9 @@ impl BattleView {
 
     /// Show what an action did. The battle must have no further action until this has been
     /// played ([`BattleView::is_playing`]) or skipped.
-    pub fn play(&mut self, report: &ActionReport) {
-        self.playback.play(report);
+    pub fn play(&mut self, done: &Performed) {
+        self.playback.play(&done.report);
+        self.playback.play_rebirths(&done.reborn);
     }
 
     /// Show what happened by itself as a turn began ([`Playback::play_turn_start`]).
@@ -512,7 +513,9 @@ impl BattleView {
             .units()
             .iter()
             .filter_map(|unit| {
-                Some(UnitPicture { unit, size: unit.position?.size, shown: self.playback.shown(unit.id)? })
+                // Whoever has just vanished from the battle is still to be seen falling.
+                let shown = self.playback.shown(unit.id)?;
+                Some(UnitPicture { unit, size: shown.size, shown })
             })
             .partition(|picture| picture.shown.alive);
 
@@ -524,7 +527,8 @@ impl BattleView {
 
         // The rings are there only while the player chooses, not during an action (`169000`).
         if !self.playback.is_playing() {
-            for picture in &standing {
+            // A spell can also be aimed at the dead.
+            for picture in standing.iter().chain(&fallen) {
                 let id = picture.unit.id;
                 let rings = [("target_shadow", marks.targets.contains(&id)), ("active_shadow", marks.active == Some(id))];
                 for (name, _) in rings.into_iter().filter(|&(_, shown)| shown) {

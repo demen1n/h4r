@@ -72,6 +72,10 @@ pub enum AfterHit {
     Resisted { unit: UnitId },
     /// A vampire drank, or somebody was healed by a spell.
     Healed { unit: UnitId, revived: i32, healed: i32 },
+    /// A spell brought a new unit.
+    Appeared { unit: UnitId, spell: u8 },
+    /// The spell used up the last bodies of a stack: nothing is left of it on the field.
+    Vanished { unit: UnitId },
 }
 
 /// What has to wait until the whole list of hits is through.

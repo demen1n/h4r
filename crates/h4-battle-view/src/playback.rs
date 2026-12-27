@@ -11,6 +11,8 @@
 //! exe, not compared with the running game. Effects are shown by the pictures of their
 //! spells (`decomp/spell_animation.md`). Missing: the arc of a flight over obstacles, the
 //! look of a teleport (the unit is simply there), units turning to ice and stone.
+//! How newcomers appear and how the dead stand up (their fall played backwards) is our
+//! guess.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::f32::consts::TAU;
@@ -23,7 +25,7 @@ use h4_rules::battle::facing;
 use h4_rules::battle::luck::TargetLuck;
 use h4_rules::battle::melee_command::StrikeReport;
 use h4_rules::battle::move_command::{AttackOrder, MoveReport};
-use h4_rules::battle::state::{BattleState, BattleUnit, CombatEvent, Losses, UnitId, UnitKind};
+use h4_rules::battle::state::{BattleState, BattleUnit, CombatEvent, Losses, UnitId, UnitKind, UnitPosition};
 use h4_rules::effects::effect;
 use h4_rules::missiles::{self, Missile};
 
@@ -139,6 +141,8 @@ const FADE_TICK: f32 = (10_000 / SPEED) as f32 / 1000.;
 pub struct Shown {
     /// Footprint corner in cells; between cells while walking.
     pub corner: (f32, f32),
+    /// Footprint diameter.
+    pub size: u8,
     pub facing: u8,
     /// The number over the unit: creatures in a stack, hit points of a hero.
     pub number: i32,
@@ -205,6 +209,8 @@ enum Step {
     /// The picture of a spell on a unit; if it takes something from the unit, that is seen
     /// at the end.
     Spell { unit: UnitId, spell: u8, losses: Option<Losses> },
+    /// A dead unit comes back to life by itself.
+    Rebirth { unit: UnitId, revived: i32, healed: i32 },
 }
 
 /// One animation being played on the spot.
@@ -212,6 +218,8 @@ enum Step {
 struct Act {
     unit: UnitId,
     action: &'static str,
+    /// From the last frame to the first: a unit stands up as it fell.
+    backwards: bool,
     clip: Clip,
     clock: f32,
     /// Whom it hits, until it lands: several with a breath or many heads.
@@ -319,6 +327,8 @@ struct Scene {
     /// What the blows do besides, until all of them have landed.
     after: Vec<AfterHit>,
     die_later: Vec<UnitId>,
+    /// Who comes back to life.
+    rising: Vec<UnitId>,
 }
 
 impl Scene {
@@ -427,8 +437,13 @@ impl Playback {
     /// Play what happened by itself as a turn began: poison, a lost turn. `events` are those
     /// the start of the turn has added ([`BattleState::events`]).
     pub fn play_turn_start(&mut self, events: &[CombatEvent]) {
+        let mut reborn = None;
         for event in events {
             match *event {
+                CombatEvent::SpellCast { unit, spell: effect::REBIRTH, .. } => reborn = Some(unit),
+                CombatEvent::Healed { unit, revived, healed } if reborn == Some(unit) => {
+                    self.steps.push_back(Step::Rebirth { unit, revived, healed });
+                }
                 CombatEvent::DamageApplied { unit, damage, killed, count, .. } => {
                     let losses = Losses { damage, killed, count, died: killed > 0 && count == 0 };
                     self.steps.push_back(Step::Spell { unit, spell: effect::POISON, losses: Some(losses) });
@@ -440,6 +455,14 @@ impl Playback {
                 _ => {}
             }
         }
+    }
+
+    /// Play how those who died of an action came back to life by themselves.
+    pub fn play_rebirths(&mut self, reborn: &[CastReport]) {
+        self.steps.extend(reborn.iter().flat_map(|report| &report.after).filter_map(|after| match *after {
+            AfterHit::Healed { unit, revived, healed } => Some(Step::Rebirth { unit, revived, healed }),
+            _ => None,
+        }));
     }
 
     fn push_blows<'a>(&mut self, strikes: impl Iterator<Item = &'a StrikeReport>, action: &'static str) {
@@ -459,6 +482,8 @@ impl Playback {
                     Some(Step::Spell { unit, spell, losses: Some(losses) })
                 }
                 AfterHit::Effect { .. } | AfterHit::Healed { .. } | AfterHit::Resisted { .. } => None,
+                // no blow does these
+                AfterHit::Appeared { .. } | AfterHit::Vanished { .. } => None,
             }));
         }
     }
@@ -556,6 +581,11 @@ impl Playback {
                 }
                 Running::Acts(scene)
             }
+            Step::Rebirth { unit, revived, healed } => {
+                let rises = self.show_healed(battle, unit, revived, healed);
+                let flashes = vec![flash(clips, unit, effect::REBIRTH, None)];
+                Running::Acts(Scene { flashes, rising: rises.then_some(unit).into_iter().collect(), ..Default::default() })
+            }
         }
     }
 
@@ -591,7 +621,7 @@ impl Playback {
         let clip = battle.unit(unit).and_then(|u| clips.clip(u, action, facing));
         // Without an animation the act is over at once, its consequences still happen.
         let clip = clip.unwrap_or(Clip { frames: 0, fps: 10, key_frame: 0 });
-        Act { unit, action, clip, clock: 0., hits, missile: None, fell_on: None, magic: Vec::new(), bursts: Vec::new() }
+        Act { unit, action, backwards: false, clip, clock: 0., hits, missile: None, fell_on: None, magic: Vec::new(), bursts: Vec::new() }
     }
 
     /// Put the walker where it is at `clock`. Returns whether the walk goes on.
@@ -648,7 +678,7 @@ impl Playback {
     }
 
     fn update_scene(&mut self, battle: &BattleState, clips: &mut dyn Clips, scene: &mut Scene, dt: f32) {
-        let Scene { acts, flights, impacts, flashes, fades, after, die_later } = scene;
+        let Scene { acts, flights, impacts, flashes, fades, after, die_later, rising } = scene;
         let mut landed = Vec::new();
         fades.retain_mut(|fade| {
             fade.clock += dt;
@@ -716,7 +746,10 @@ impl Playback {
                             flashes.push(flash(clips, unit, effect, Some(hit)));
                         }
                         // The picture is that of the spell, which is an effect of its own here.
-                        AfterHit::Healed { unit, revived, healed } => self.show_healed(battle, unit, revived, healed),
+                        AfterHit::Healed { unit, revived, healed } => {
+                            let rises = self.show_healed(battle, unit, revived, healed);
+                            rising.extend(rises.then_some(unit));
+                        }
                         other => after.push(other),
                     }
                 }
@@ -731,9 +764,10 @@ impl Playback {
                 }
             }
             if let Some(shown) = self.shown.get_mut(&act.unit) {
-                shown.action = Some((act.action, frame.min(last)));
+                let frame_shown = if act.backwards { last.saturating_sub(frame) } else { frame.min(last) };
+                shown.action = Some((act.action, frame_shown));
                 // A body stays as it fell; everybody else goes back to standing.
-                if frame >= act.clip.frames && act.action != "die" {
+                if frame >= act.clip.frames && (act.action != "die" || act.backwards) {
                     shown.action = None;
                 }
             }
@@ -778,6 +812,15 @@ impl Playback {
                     }
                     // These have steps of their own.
                     AfterHit::Damage { .. } | AfterHit::Killed { .. } => {}
+                    AfterHit::Appeared { unit, spell } => {
+                        if let Some(newcomer) = battle.unit(unit).and_then(standing) {
+                            self.shown.insert(unit, newcomer);
+                        }
+                        flashes.push(flash(clips, unit, spell, None));
+                    }
+                    AfterHit::Vanished { unit } => {
+                        self.shown.remove(&unit);
+                    }
                     AfterHit::Resisted { .. } => {}
                 }
             }
@@ -786,10 +829,12 @@ impl Playback {
         *die_later = waiting;
         let ready: Vec<UnitId> = ready;
         acts.extend(ready.into_iter().map(|unit| self.fall(battle, clips, unit)));
+        acts.extend(rising.drain(..).map(|unit| Act { backwards: true, ..self.act(battle, clips, unit, "die", Vec::new()) }));
     }
 
-    /// The number of a healed unit, and what it got over it.
-    fn show_healed(&mut self, battle: &BattleState, unit: UnitId, revived: i32, healed: i32) {
+    /// The number of a healed unit, and what it got over it. Returns whether it was dead and
+    /// has to stand up.
+    fn show_healed(&mut self, battle: &BattleState, unit: UnitId, revived: i32, healed: i32) -> bool {
         let is_hero = matches!(battle.unit(unit).map(|u| &u.kind), Some(UnitKind::Hero { .. }));
         if let Some(shown) = self.shown.get_mut(&unit) {
             shown.number += if is_hero { healed } else { revived };
@@ -798,6 +843,13 @@ impl Playback {
         let points = healed + revived * battle.unit(unit).map_or(0, |u| u.hit_points());
         if points > 0 {
             self.messages.push(Message { unit, lines: vec![(Icon::Healing, points)] });
+        }
+        match self.shown.get_mut(&unit) {
+            Some(shown) if !shown.alive && revived > 0 => {
+                shown.alive = true;
+                true
+            }
+            _ => false,
         }
     }
 
@@ -860,9 +912,10 @@ fn flash(clips: &mut dyn Clips, unit: UnitId, spell: u8, hit: Option<Hit>) -> Fl
 
 /// A unit standing where the battle has it; a dead one lies there.
 fn standing(unit: &BattleUnit) -> Option<Shown> {
-    let at = unit.position?.at;
+    let UnitPosition { at, size } = unit.position?;
     Some(Shown {
         corner: (at.0 as f32, at.1 as f32),
+        size,
         facing: unit.facing,
         number: match unit.kind {
             UnitKind::Creature { .. } => unit.body.count,

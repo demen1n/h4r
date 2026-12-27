@@ -7,8 +7,8 @@
 //!   defender's stacks (creature keyword : count, up to 7 each). A hero is its class and
 //!   level: `hero.archer:5`, a woman with `hero.archer.female:5`; it has the starting
 //!   skills of the class, others are added as `+skill=mastery`, 0 basic .. 4 grandmaster:
-//!   `hero.archer:5+archery=4+toughness=2`, and so are spells: `+chaos=1+magic arrow` (only
-//!   the computer casts them here, there is no spell book);
+//!   `hero.archer:5+archery=4+toughness=2`, and so are spells: `+chaos=1+magic arrow`
+//!   (there is no spell book here: a person casts them with `H4_ORDERS`);
 //! - `H4_SEED` — the battle's random seed (default 1); it also decides the obstacles;
 //! - `H4_GROUND=grass` — the ground under the field: grass, rough, swamp, volcanic, snow,
 //!   sand, dirt, subterranean. Several joined by `+` make a small map with a battle where
@@ -17,7 +17,8 @@
 //!   of ours (`h4_rules::combat_ai`), not the game's. `H4_AI_LOG=1` prints its choices;
 //! - `H4_OBSTACLES=0` — no automatic obstacles;
 //! - `H4_ORDERS="50,40;w;d;52,61"` — orders for the active unit, one after another: a
-//!   cell (x,y) is a click, `x,y,melee` a click with Shift, `w` waits, `d` defends; `H4_SCREENSHOT=out.png` saves a frame
+//!   cell (x,y) is a click, `x,y,melee` a click with Shift, `w` waits, `d` defends,
+//!   `cast summon wolf` or `cast resurrection at 50,40` casts a spell; `H4_SCREENSHOT=out.png` saves a frame
 //!   after the last order and quits (for checks without a person); `H4_SCREENSHOT_AT=0.8`
 //!   takes it that many seconds into the last order's animation.
 //!
@@ -41,12 +42,12 @@
 
 use h4_battle_view::files::BattleData;
 use h4_battle_view::cursors::Cursors;
-use h4_battle_view::orders::{action_at, describe, idle_pointer, name, preview, turn_news, Click, Pointer};
+use h4_battle_view::orders::{action_at, cast_at, describe, idle_pointer, name, preview, spell_name, turn_news, Click, Pointer};
 use h4_battle_view::view::{BattleView, Layout, Marks};
 use h4_formats::archive::{data_dir, Resources};
 use h4_formats::table::Table;
 use h4_rules::abilities;
-use h4_rules::battle::action::{next_turn, options, perform, ActionReport, Options};
+use h4_rules::battle::action::{next_turn, options, perform, ActionReport, Performed, Options};
 use h4_rules::battle::ground::{BattleGround, BattlePlace, RIVER};
 use h4_rules::battle::ground_heights::Heights;
 use h4_rules::battle::scenery::Scenery;
@@ -203,14 +204,25 @@ fn click_under_mouse(view: &BattleView, battle: &BattleState, layout: &Layout) -
 }
 
 /// Carry out a click of the active unit. The turn ends when something happened.
-fn click(battle: &mut BattleState, click: Click) -> Result<ActionReport, String> {
+fn click(battle: &mut BattleState, click: Click) -> Result<Performed, String> {
     let options = options(battle)?;
     let action = action_at(battle, &options, click)?;
     perform(battle, &options, action)
 }
 
+/// Carry out `cast SPELL` or `cast SPELL at X,Y`.
+fn cast(battle: &mut BattleState, order: &str) -> Result<Performed, String> {
+    let (wanted, cell) = order.split_once(" at ").unwrap_or((order, "0,0"));
+    let click = Click::parse(cell).ok_or_else(|| format!("not a cell: {cell:?}"))?;
+    let options = options(battle)?;
+    let spell = options.spells.iter().find(|s| spell_name(s.spell) == wanted);
+    let spell = spell.ok_or_else(|| format!("{wanted} can't be cast now"))?;
+    let action = cast_at(battle, &options, spell, click)?;
+    perform(battle, &options, action)
+}
+
 /// Let the AI act for the active unit.
-fn ai_turn(battle: &mut BattleState) -> Result<ActionReport, String> {
+fn ai_turn(battle: &mut BattleState) -> Result<Performed, String> {
     let options = options(battle)?;
     let decision = decide_with(battle, &options)?;
     // What it chose from, to see why: `H4_AI_LOG=1`.
@@ -354,10 +366,12 @@ async fn main() {
         if let (Some(order), Some(active), None) = (order, active, &over) {
             can_do = None;
             let who = name(&battle, active);
+            let done = |report| Performed { report, reborn: Vec::new() };
             let result = match order.as_str() {
                 "ai" => ai_turn(&mut battle),
-                "w" => battle.wait().map(|_| ActionReport::Waited),
-                "d" => battle.defend().map(|_| ActionReport::Defended),
+                "w" => battle.wait().map(|_| done(ActionReport::Waited)),
+                "d" => battle.defend().map(|_| done(ActionReport::Defended)),
+                order if order.starts_with("cast ") => cast(&mut battle, &order["cast ".len()..]),
                 order => match clicked.or_else(|| Click::parse(order)) {
                     Some(order) => click(&mut battle, order),
                     None => Err(format!("unknown order {order:?}")),

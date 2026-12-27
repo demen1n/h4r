@@ -31,7 +31,7 @@ fn spell(name: &str) -> u8 {
 
 fn table() -> SpellTable {
     let row = |name: &str, level, cost, school, flags, (base, increase, per_level)| {
-        (spell(name), SpellRecord { flags, school: Some(school), base, increase, per_level, level, cost, in_battle: true })
+        (spell(name), SpellRecord { flags, school: Some(school), base, increase, per_level, level, cost, in_battle: true, creature: None })
     };
     let none = (0, 0, 0);
     SpellTable::from_records(&[
@@ -159,7 +159,7 @@ fn cast(state: &mut BattleState, name: &str, target: Option<UnitId>) -> Result<C
 
 fn cast_at(state: &mut BattleState, name: &str, target: SpellTarget) -> Result<CastReport, String> {
     let options = options(state)?;
-    let ActionReport::Cast(report) = perform(state, &options, Action::Cast { spell: spell(name), target })? else {
+    let ActionReport::Cast(report) = perform(state, &options, Action::Cast { spell: spell(name), target })?.report else {
         panic!("a spell");
     };
     // Whatever happened, the battle can be saved and loaded.
