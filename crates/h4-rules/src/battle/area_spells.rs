@@ -31,7 +31,7 @@ const CHAIN_LENGTH: usize = 5;
 const CHAIN_DIE: u32 = 0x18;
 
 /// Where a spell is aimed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SpellTarget {
     /// Nowhere: it finds its targets itself.
     Nobody,
@@ -39,13 +39,22 @@ pub enum SpellTarget {
     Cell((i32, i32)),
     /// An enemy the caster walks up to first ([`Aim::Front`]).
     Near { target: UnitId, stand_at: (i32, i32) },
+    /// A unit and where to push it ([`super::moving_spells::push_direction`]).
+    Push { unit: UnitId, direction: (i32, i32) },
+    /// A unit and the footprint corner it is taken to.
+    Teleport { unit: UnitId, to: (i32, i32) },
+    /// The cells a stroke of quicksand covers, in the order it was drawn.
+    Sand(Vec<(i32, i32)>),
 }
 
 impl SpellTarget {
-    pub fn unit(self) -> Option<UnitId> {
-        match self {
-            SpellTarget::Unit(unit) | SpellTarget::Near { target: unit, .. } => Some(unit),
-            SpellTarget::Nobody | SpellTarget::Cell(_) => None,
+    pub fn unit(&self) -> Option<UnitId> {
+        match *self {
+            SpellTarget::Unit(unit)
+            | SpellTarget::Near { target: unit, .. }
+            | SpellTarget::Push { unit, .. }
+            | SpellTarget::Teleport { unit, .. } => Some(unit),
+            SpellTarget::Nobody | SpellTarget::Cell(_) | SpellTarget::Sand(_) => None,
         }
     }
 }
@@ -77,29 +86,29 @@ impl BattleState {
                 Some(unit) => return self.can_ring(caster, spell, unit).then_some(SpellTarget::Unit(unit)),
                 None => reaches(&field, caster, cell).then_some(SpellTarget::Cell(cell))?,
             },
-            Aim::Unit | Aim::All | Aim::Caster | Aim::Front => return None,
+            Aim::Unit | Aim::All | Aim::Caster | Aim::Front | Aim::Push | Aim::Teleport | Aim::Draw => return None,
         };
-        self.catches_enemy(caster, spell, target).then_some(target)
+        self.catches_enemy(caster, spell, &target).then_some(target)
     }
 
     /// Whether a ring can be made around a unit, anybody's: the caster sees it and an enemy
     /// stands near it.
     pub fn can_ring(&self, caster: UnitId, spell: u8, unit: UnitId) -> bool {
         let (Some(from), Some(to)) = (self.unit(caster), self.unit(unit)) else { return false };
-        to.alive() && self.sees(from, to) && self.catches_enemy(caster, spell, SpellTarget::Unit(unit))
+        to.alive() && self.sees(from, to) && self.catches_enemy(caster, spell, &SpellTarget::Unit(unit))
     }
 
     /// `1b70e0`: a spell isn't cast at a place where it catches no enemy.
-    fn catches_enemy(&self, caster: UnitId, spell: u8, target: SpellTarget) -> bool {
+    fn catches_enemy(&self, caster: UnitId, spell: u8, target: &SpellTarget) -> bool {
         let side = |id| self.unit(id).map(|u| u.controller());
         self.spell_catches(caster, spell, target).into_iter().any(|id| side(id) != side(caster))
     }
 
     /// Everybody a spell aimed at a place is going to hit, in the game's order. Empty for
     /// spells that aren't aimed at places.
-    pub fn spell_catches(&self, caster: UnitId, spell: u8, target: SpellTarget) -> Vec<UnitId> {
+    pub fn spell_catches(&self, caster: UnitId, spell: u8, target: &SpellTarget) -> Vec<UnitId> {
         let Some(rules) = rules_of(spell) else { return Vec::new() };
-        match (rules.aim, target) {
+        match (rules.aim, target.clone()) {
             (Aim::Around { radius }, SpellTarget::Cell(cell)) => {
                 self.near_point(caster, spell, cell_center(cell), radius, None)
             }
@@ -187,17 +196,17 @@ impl BattleState {
         spell: u8,
         rules: &Rules,
         power: i32,
-        target: SpellTarget,
+        target: &SpellTarget,
         after: &mut Vec<AfterHit>,
     ) -> Result<Vec<Burst>, String> {
         let mut bursts = Vec::new();
-        bursts.extend(match target {
+        bursts.extend(match *target {
             SpellTarget::Cell(cell) => {
                 let ring = (rules.aim == Aim::Ring).then_some(RING_AROUND_CELL);
                 Some(Burst { at: cell_center(cell), ring })
             }
             SpellTarget::Unit(unit) => self.unit(unit).and_then(ring_around),
-            SpellTarget::Nobody | SpellTarget::Near { .. } => None,
+            _ => None,
         });
         let caught = self.spell_catches(caster, spell, target);
         for &unit in &caught {
@@ -227,7 +236,7 @@ impl BattleState {
             // It bursts once more, around the caster (`317860`).
             Aim::Around { .. } => {
                 let cell = (center.0 >> 4, center.1 >> 4);
-                let caught = self.spell_catches(mirror, spell, SpellTarget::Cell(cell));
+                let caught = self.spell_catches(mirror, spell, &SpellTarget::Cell(cell));
                 (caught, Some(Burst { at: cell_center(cell), ring: None }))
             }
             // The owner of the mirror sends sparks toward the caster (`467d10`), and here all

@@ -9,13 +9,13 @@
 use h4_battle_view::files::BattleData;
 use h4_battle_view::cursors::Cursors;
 use h4_battle_view::orders::{
-    action_at, cast_at, cast_preview, describe, idle_pointer, name, preview, spell_name, turn_news, Click, Pointer, Preview,
+    action_at, describe, idle_pointer, name, preview, spell_name, turn_news, Aimed, Click, Pointer, Preview,
 };
 use h4_battle_view::view::{BattleView, Layout, Marks};
 use h4_formats::archive::Resources;
 use h4_rules::battle::action::{options, perform, Action, ActionReport, Performed, Options};
 use h4_rules::battle::area_spells::SpellTarget;
-use h4_rules::battle::casting::{Aim, SpellOption};
+use h4_rules::battle::casting::Aim;
 use h4_rules::battle::state::{BattleState, UnitId, UnitKind};
 use h4_rules::magic::{most_points, SpellInfo};
 use h4_rules::battle::Side;
@@ -44,6 +44,8 @@ const COMBAT_BOOKMARK: usize = 6;
 pub enum BattleOrder {
     /// A click on a cell of the field: walk there or attack who stands there.
     Click(Click),
+    /// The mouse goes over the field while quicksand is drawn.
+    Draw(Click),
     Wait,
     Defend,
     /// Let the computer play for the player too, or take the units back.
@@ -88,7 +90,7 @@ pub struct BattleScreen {
     /// last in a frame; the order is carried out in the next one.
     from_book: Option<BattleOrder>,
     /// The spell that waits for its target.
-    aimed: Option<SpellOption>,
+    aimed: Option<Aimed>,
     /// Who acted last and what it was, to show in the panel while it is played.
     acting: Option<(UnitId, Option<&'static str>)>,
     /// The player has closed the finished battle.
@@ -227,15 +229,29 @@ impl BattleScreen {
                 }
                 Some(option) => {
                     self.forget_spell();
-                    self.aimed = Some(option.clone());
+                    self.aimed = Some(Aimed::new(option.clone()));
                     self.options = Some(options); // now it needs a target
                     return;
                 }
                 None => Err(format!("{} can't be cast now", spell_name(spell))),
             },
-            BattleOrder::Click(click) => match &self.aimed {
-                Some(spell) => cast_at(&battle.battle, &options, spell, click),
+            BattleOrder::Click(click) => match &mut self.aimed {
+                Some(aimed) => match aimed.click(&battle.battle, &options, click) {
+                    Ok(None) => {
+                        self.options = Some(options); // the spell needs another click
+                        return;
+                    }
+                    Ok(Some(action)) => Ok(action),
+                    Err(e) => Err(e),
+                },
                 None => action_at(&battle.battle, &options, click),
+            },
+            BattleOrder::Draw(click) => match self.aimed.as_mut().and_then(|a| a.draw(&battle.battle, click)) {
+                Some(action) => Ok(action),
+                None => {
+                    self.options = Some(options); // there is sand left
+                    return;
+                }
             },
             BattleOrder::Wait => Ok(Action::Wait),
             _ => Ok(Action::Defend),
@@ -326,6 +342,8 @@ impl BattleScreen {
             Some(BattleOrder::ToggleMelee)
         } else if clicked {
             self.click_under_mouse(ui, &battle.battle).map(BattleOrder::Click)
+        } else if self.aimed.as_ref().is_some_and(Aimed::is_drawing) && mouse_delta_position() != Vec2::ZERO {
+            self.click_under_mouse(ui, &battle.battle).map(BattleOrder::Draw)
         } else {
             None
         }
@@ -338,7 +356,7 @@ impl BattleScreen {
         let layout = self.layout(screen);
         let click = self.click_under_mouse(ui, state).filter(|_| self.book.is_none());
         let under_mouse = self.options.as_ref().and_then(|options| match &self.aimed {
-            Some(spell) => Some(cast_preview(state, options, spell, click?)),
+            Some(aimed) => Some(aimed.preview(state, options, click?)),
             None => preview(state, options, click?),
         });
         let place = under_mouse.as_ref().and_then(|p| p.place);
@@ -349,9 +367,10 @@ impl BattleScreen {
             _ => (state.turns().active, None),
         };
         let targets = under_mouse.as_ref().map(|p| p.targets.clone()).unwrap_or_default();
+        let stroke = under_mouse.as_ref().map(|p| p.stroke.clone()).unwrap_or_default();
         // only while the player chooses, as in the game (`17bd90`)
         let reach = if self.grid && self.options.is_some() { self.reach.clone() } else { Vec::new() };
-        let marks = Marks { active: unit, targets, place, grid: self.grid, reach };
+        let marks = Marks { active: unit, targets, place, stroke, grid: self.grid, reach };
         self.view.draw(res, state, &layout, &marks, self.clock);
         let unit = unit.and_then(|id| state.unit(id));
         let action = action.map(|key| self.texts.get(key));

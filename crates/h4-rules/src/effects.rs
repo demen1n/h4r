@@ -80,6 +80,7 @@ pub mod effect {
     pub const REBIRTH: u8 = 0x81;
     pub const REGENERATION: u8 = 0x83;
     pub const RESURRECTION: u8 = 0x85;
+    pub const SACRED_GROUND: u8 = 0x87;
     pub const SANCTUARY: u8 = 0x89;
     pub const SHORT_HYPNOTISM: u8 = 0x8a;
     pub const SLAYER: u8 = 0x8c;

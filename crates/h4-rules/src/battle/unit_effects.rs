@@ -93,6 +93,11 @@ fn duration(id: u8) -> u8 {
     }
 }
 
+/// Whether an effect works on the dead and isn't lost with the unit's life (`1f4f70`).
+pub(super) fn stays_on_dead(id: u8) -> bool {
+    id == effect::SACRED_GROUND
+}
+
 /// Effects that a new one takes off first (`1efdd0`).
 fn cancels(id: u8) -> &'static [u8] {
     match id {
@@ -116,10 +121,13 @@ const MIRTH: u8 = 0x67;
 /// Spells that leave nothing on a unit, so they aren't in [`effect`].
 pub(super) mod spell {
     pub const BIND_WOUND: u8 = 0x08;
+    pub const DISPLACEMENT: u8 = 0x1c;
     pub const EXORCISM: u8 = 0x23;
     pub const HAND_OF_DEATH: u8 = 0x36;
     pub const HEAL: u8 = 0x38;
     pub const HOLY_WORD: u8 = 0x3d;
+    pub const QUICKSAND: u8 = 0x7b;
+    pub const TELEPORT: u8 = 0xb2;
 }
 
 /// What healing takes off besides wounds (`21c1d0`).
@@ -416,7 +424,7 @@ impl BattleState {
     pub fn can_be_affected(&self, caster: Option<UnitId>, id: u8, target: UnitId) -> bool {
         let (Some(record), Some(unit)) = (self.spells().get(id).copied(), self.unit(target)) else { return false };
         let caster = caster.and_then(|c| self.unit(c));
-        if !unit.alive() && record.flags & flag::BODIES == 0 {
+        if !unit.alive() && (record.flags & flag::BODIES == 0 || unit.position.is_none()) {
             return false;
         }
         if self.is_undone_by_dispelling(id, unit) {
@@ -482,6 +490,7 @@ impl BattleState {
             spell::EXORCISM => !self.curses_to_lift(target).is_empty(),
             effect::FORGETFULNESS | effect::PRECISION => target.has_ability(abilities::RANGED),
             effect::FEAR => ![abilities::PANIC, abilities::NO_RETALIATION].iter().any(|&a| target.has_ability(a)),
+            spell::DISPLACEMENT => !target.has_effect(effect::BINDING),
             effect::FLIGHT => !target.has_ability(abilities::FLYING),
             effect::VAMPIRIC_TOUCH => !target.has_ability(abilities::VAMPIRE),
             effect::PROTECTION_FROM_CHAOS => !target.has_ability(abilities::CHAOS_PROTECTION),
@@ -571,7 +580,7 @@ impl BattleState {
     /// Put an effect on a unit (`1efdd0`), without asking whether it may be there.
     /// Effects against each other cancel; the same effect again starts anew.
     pub fn add_effect(&mut self, unit: UnitId, id: u8, strength: i32) -> Result<(), String> {
-        if !self.unit(unit).ok_or("unknown battle unit")?.alive() {
+        if !self.unit(unit).ok_or("unknown battle unit")?.alive() && !stays_on_dead(id) {
             return Err("a dead unit can't have effects".into());
         }
         // These three only take others away and leave nothing of their own, except that
@@ -723,7 +732,7 @@ impl BattleState {
         self.release_held(unit)?;
         let obeyed = self.unit(unit).ok_or("unknown battle unit")?.controller();
         let dead = self.unit_mut(unit)?;
-        dead.body.effects.clear();
+        dead.body.effects.retain(|e| stays_on_dead(e.id));
         dead.body.influence = Influence::default();
         dead.body.pending_poison = 0;
         dead.update_abilities();

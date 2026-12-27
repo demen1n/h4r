@@ -345,7 +345,7 @@ fn phoenixes_are_reborn_once_the_blow_is_over() {
     let (mut state, u) = battle(vec![mage(&["implosion"])], vec![stack("phoenix", 4), stack("orc", 5)]);
     // 90 + 90 kills all four; 55 · 4 hit points come back.
     let action = Action::Cast { spell: spell("implosion"), target: SpellTarget::Unit(u[1]) };
-    let done = act(&mut state, action).unwrap();
+    let done = act(&mut state, action.clone()).unwrap();
     assert_eq!(done.reborn.len(), 1);
     assert_eq!((done.reborn[0].caster, done.reborn[0].cost), (u[1], 12));
     let phoenix = state.unit(u[1]).unwrap();

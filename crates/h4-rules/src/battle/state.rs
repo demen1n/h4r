@@ -22,7 +22,7 @@ use super::luck::{apply_target_luck, TargetLuck};
 use super::melee::RetaliationFlag;
 use super::outcome::{BattleResult, Left};
 use super::summoning::Summon;
-use super::unit_effects::UnitEffect;
+use super::unit_effects::{stays_on_dead, UnitEffect};
 use super::wounds;
 use super::influence::Influence;
 use super::Side;
@@ -36,7 +36,7 @@ use crate::random::{CombatDice, CombatRandom};
 use crate::spells::SpellTable;
 
 /// Version of our JSON fixture, not the original game's saved-battle format.
-pub const SNAPSHOT_VERSION: u32 = 16;
+pub const SNAPSHOT_VERSION: u32 = 17;
 
 /// Stable within one battle. Also the occupant ID in the collision grid and the
 /// ID passed to combat dice. IDs are never vector indices or adventure army IDs.
@@ -412,6 +412,12 @@ pub enum CombatEvent {
         from: (i32, i32),
         to: (i32, i32),
         cost: u32,
+    },
+    /// A spell put a unit elsewhere.
+    Carried {
+        unit: UnitId,
+        from: (i32, i32),
+        to: (i32, i32),
     },
     /// An effect came on a unit or was renewed. `turns` 0: until the battle ends.
     EffectAdded {
@@ -882,30 +888,30 @@ impl BattleState {
         if self.data.turns.active != Some(id) {
             return Err("only the unit whose turn it is can move".into());
         }
-        let index = self
-            .data
-            .units
-            .iter()
-            .position(|u| u.id == id)
-            .ok_or("unknown battle unit")?;
-        let old = self.data.units[index]
-            .position
-            .ok_or("the unit is not on the field")?;
-        let position = UnitPosition { at: to, size: old.size };
-        let mut field = self.data.field.clone();
-        field.remove_object(id.0);
-        place_unit(&mut field, id, position, self.data.units[index].alive())?;
-        self.data.field = field;
-        self.data.units[index].position = Some(position);
+        let old = self.put(id, to)?;
         // Whoever walks lets go of the one it holds (`16bad0`).
         self.release_held(id)?;
         self.data.events.push(CombatEvent::Moved {
             unit: id,
-            from: old.at,
+            from: old,
             to,
             cost,
         });
         self.turn(id, facing)
+    }
+
+    /// Put a unit on another place and return the old one. Nothing is logged, and nothing
+    /// changes if the place is taken.
+    pub(super) fn put(&mut self, id: UnitId, to: (i32, i32)) -> Result<(i32, i32), String> {
+        let unit = self.unit(id).ok_or("unknown battle unit")?;
+        let old = unit.position.ok_or("the unit is not on the field")?;
+        let position = UnitPosition { at: to, size: old.size };
+        let mut field = self.data.field.clone();
+        field.remove_object(id.0);
+        place_unit(&mut field, id, position, unit.alive())?;
+        self.data.field = field;
+        self.unit_mut(id)?.position = Some(position);
+        Ok(old.at)
     }
 
     /// Turn a unit (`t_battlefield::set_current_direction` and its variant with an
@@ -1727,7 +1733,7 @@ impl BattleState {
             {
                 return Err(format!("impossible count, wounds or shots of {:?}: {:?}, {hit_points} hit points, {full_shots} shots", unit.id, unit.body));
             }
-            if !unit.alive() && (!unit.body.effects.is_empty() || unit.body.holds.is_some()) {
+            if !unit.alive() && (unit.body.effects.iter().any(|e| !stays_on_dead(e.id)) || unit.body.holds.is_some()) {
                 return Err("effects on a dead battle unit".into());
             }
             // `add_damage` never lets pending damage exceed what is left.
@@ -2042,6 +2048,7 @@ impl BattleState {
                 | CombatEvent::Killed { unit, .. }
                 | CombatEvent::Died { unit }
                 | CombatEvent::Moved { unit, .. }
+                | CombatEvent::Carried { unit, .. }
                 | CombatEvent::Turned { unit, .. }
                 | CombatEvent::EffectAdded { unit, .. }
                 | CombatEvent::EffectRemoved { unit, .. }
