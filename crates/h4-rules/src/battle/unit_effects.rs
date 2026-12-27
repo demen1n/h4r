@@ -107,6 +107,23 @@ fn cancels(id: u8) -> &'static [u8] {
 /// The spell `morale`.
 const MIRTH: u8 = 0x67;
 
+/// Spells that leave nothing on a unit, so they aren't in [`effect`].
+pub(super) mod spell {
+    pub const BIND_WOUND: u8 = 0x08;
+    pub const EXORCISM: u8 = 0x23;
+    pub const HAND_OF_DEATH: u8 = 0x36;
+    pub const HEAL: u8 = 0x38;
+    pub const HOLY_WORD: u8 = 0x3d;
+}
+
+/// What healing takes off besides wounds (`21c1d0`).
+pub(super) const HEALED_AWAY: [u8; 3] = [effect::POISON, effect::STUN, effect::PLAGUE];
+
+/// Alignments, numbered like [`crate::creatures::TOWN_TYPES`].
+const LIFE: usize = 0;
+const DEATH: usize = 2;
+const NATURE: usize = 4;
+
 /// Resistance to magic that a unit has by itself, percent (`+0xac`; creatures `23e230`,
 /// heroes `3337e0`: each artifact stops its share of what the skill lets through,
 /// the towns' magic dampeners theirs of the rest).
@@ -368,7 +385,11 @@ pub fn damage_with_effects(low: i32, high: i32, effects: &[u8]) -> (i32, i32) {
 /// Damage of a spell or an effect after the target's resistance, rounded up; in the evil
 /// hour a quarter more (`ce00`, without a caster's abilities).
 pub fn damage_through_resistance(target: &BattleUnit, school: Option<u8>, damage: i32) -> i32 {
-    let resistance = target.resistance(school);
+    damage_through(target, target.resistance(school), damage)
+}
+
+/// The same with the resistance already worked out.
+pub(super) fn damage_through(target: &BattleUnit, resistance: i32, damage: i32) -> i32 {
     if resistance > 99 {
         return 0;
     }
@@ -385,11 +406,16 @@ impl BattleState {
     /// on, resistance, and whether it is there already. `caster` is `None` for effects
     /// that come from an ability by themselves.
     ///
-    /// Not here: the conditions of spells that nothing in these rules casts yet.
+    /// Not here: the conditions of spells that nothing in these rules casts yet, and dead
+    /// targets.
     pub fn can_be_affected(&self, caster: Option<UnitId>, id: u8, target: UnitId) -> bool {
         let (Some(record), Some(unit)) = (self.spells().get(id).copied(), self.unit(target)) else { return false };
         let caster = caster.and_then(|c| self.unit(c));
         if !unit.alive() || unit.body.influence.immunities.contains(&id) {
+            return false;
+        }
+        // Nobody drinks its own life.
+        if id == effect::LIFE_DRAIN && caster.is_some_and(|c| c.id == target) {
             return false;
         }
         let effects = unit.effect_ids();
@@ -416,7 +442,7 @@ impl BattleState {
         // `1b5a80`: once is enough, unless this one is stronger.
         let is_new = match unit.effect(id) {
             Some(old) if !is_hypnotism(id) => {
-                caster.is_some_and(|_| self.spells().creature_power(id) > old.strength)
+                caster.is_some_and(|c| self.spell_power(c.id, id) > old.strength)
             }
             _ => true,
         };
@@ -437,8 +463,30 @@ impl BattleState {
                 UnitKind::Creature { stats, .. } => stats.damage_low != stats.damage_high,
                 UnitKind::Hero { stats, .. } => stats.damage_low != stats.damage_high,
             },
-            effect::CANCELLATION => target.body.effects.iter().any(|e| self.can_be_cancelled(e.id)),
-            effect::FORGETFULNESS => target.has_ability(abilities::RANGED),
+            effect::CANCELLATION => target.body.effects.iter().any(|e| !e.lasting && self.can_be_cancelled(e.id)),
+            effect::DISPEL => {
+                target.body.effects.iter().any(|e| !e.lasting && !self.spells().has(e.id, flag::CANNOT_BE_DISPELLED))
+            }
+            spell::EXORCISM => !self.curses_to_lift(target).is_empty(),
+            effect::FORGETFULNESS | effect::PRECISION => target.has_ability(abilities::RANGED),
+            effect::FEAR => ![abilities::PANIC, abilities::NO_RETALIATION].iter().any(|&a| target.has_ability(a)),
+            effect::FLIGHT => !target.has_ability(abilities::FLYING),
+            effect::VAMPIRIC_TOUCH => !target.has_ability(abilities::VAMPIRE),
+            effect::PROTECTION_FROM_CHAOS => !target.has_ability(abilities::CHAOS_PROTECTION),
+            effect::PROTECTION_FROM_DEATH => !target.has_ability(abilities::DEATH_PROTECTION),
+            effect::SPIRITUAL_FERVOR | MIRTH => ![effect::SPIRITUAL_FERVOR, MIRTH].iter().any(|&id| target.has_effect(id)),
+            spell::BIND_WOUND => target.body.wounds > 0,
+            spell::HEAL => target.body.wounds > 0 || HEALED_AWAY.iter().any(|&id| target.has_effect(id)),
+            // Holy word is for the dead, a prayer and the evil hour for the servants of life.
+            // Heroes needn't fear the word, whatever they serve.
+            spell::HOLY_WORD => {
+                matches!(target.kind, UnitKind::Creature { .. })
+                    && (target.alignment() == DEATH || target.has_ability(abilities::UNDEAD))
+            }
+            effect::PRAYER | effect::EVIL_HOUR => target.alignment() == LIFE,
+            effect::LIFE_DRAIN => [LIFE, NATURE].contains(&target.alignment()),
+            effect::PLAGUE => target.alignment() != DEATH,
+            effect::MANA_FLARE | effect::POWER_DRAIN | effect::SPELL_SHACKLE => target.body.spell_points > 0,
             effect::FROZEN => match &target.kind {
                 UnitKind::Creature { creature, .. } => {
                     !matches!(creatures::KEYWORDS.get(*creature), Some(&("fire elemental" | "phoenix")))
@@ -447,6 +495,12 @@ impl BattleState {
             },
             _ => true,
         }
+    }
+
+    /// The curses that exorcism takes off (`21c5b0`).
+    pub(super) fn curses_to_lift(&self, target: &BattleUnit) -> Vec<u8> {
+        let goes = |id| self.spells().has(id, flag::CURSE) && !self.spells().has(id, flag::CANNOT_BE_DISPELLED);
+        target.body.effects.iter().filter(|e| !e.lasting && goes(e.id)).map(|e| e.id).collect()
     }
 
     /// Cancellation takes off blessings and summoning, unless they can't be dispelled.
@@ -533,6 +587,11 @@ impl BattleState {
         for &other in cancels(id) {
             self.remove_effect(unit, other)?;
         }
+        // A second drain adds to what is left of the first.
+        let strength = match self.unit(unit).and_then(|u| u.effect(id)) {
+            Some(old) if id == effect::LIFE_DRAIN => strength.saturating_add(old.strength),
+            _ => strength,
+        };
         let mut turns = duration(id);
         // The turn it is on now doesn't count.
         if turns > 0 && self.turns().active == Some(unit) {
@@ -704,11 +763,28 @@ impl BattleState {
         Ok(())
     }
 
-    /// What happens to a unit before it may act (`167d10`): poison and plague hurt it,
-    /// once a round; then a unit that can't act loses its turn. Returns whether it can go
+    /// A troll's wounds close by themselves, and so do those of whom the spell was cast on: once
+    /// a round (`167810`). Nobody comes back to life by it.
+    fn regenerate(&mut self, unit: UnitId) -> Result<(), String> {
+        let target = self.unit(unit).ok_or("unknown battle unit")?;
+        let by_spell = target.effect(effect::REGENERATION).map(|e| e.strength);
+        let amount = match &target.kind {
+            _ if !target.has_ability(abilities::REGENERATION) => by_spell,
+            UnitKind::Creature { .. } => Some(50),
+            UnitKind::Hero { hero, .. } => Some(20 + 2 * i32::try_from(hero.level).unwrap_or(1000)),
+        };
+        let Some(amount) = amount.filter(|_| !target.body.regenerated && target.body.wounds > 0) else { return Ok(()) };
+        self.unit_mut(unit)?.body.regenerated = true;
+        self.heal(unit, amount, false)?;
+        Ok(())
+    }
+
+    /// What happens to a unit before it may act (`167d10`): its wounds close if it can do
+    /// that, poison and plague hurt it, each once a round; then a unit that can't act loses its turn. Returns whether it can go
     /// on; if not, its turn is over.
     pub fn start_turn(&mut self) -> Result<bool, String> {
         let unit = self.turns().active.ok_or("there is no active turn")?;
+        self.regenerate(unit)?;
         for id in [effect::POISON, effect::PLAGUE] {
             let body = &mut self.unit_mut(unit)?.body;
             let done = if id == effect::POISON { &mut body.poison_done } else { &mut body.plague_done };

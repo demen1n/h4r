@@ -20,6 +20,11 @@ pub struct CreatureStats {
     pub speed: i32,
     pub movement: i32,
     pub shots: i32,
+    /// Spell points a stack has in a battle, however many creatures there are, and the strength
+    /// each creature gives a damaging spell, percent (`+0x68` and `+0x6c` of the traits). Which
+    /// spells it casts is in [`crate::spells::spells_of_creature`].
+    pub spell_points: i32,
+    pub spell_power: i32,
     /// Creatures a dwelling makes in a week (`Weekly Growth`, `+0x70` of the traits);
     /// neutral monsters on the map grow by it too.
     pub weekly_growth: i32,
@@ -102,6 +107,8 @@ pub fn from_table(table: &Table) -> Result<Vec<CreatureStats>, String> {
     let shots = col("Shots")?;
     let alignment = col("Alignment")?;
     let experience = col("Experience")?;
+    let spell_points = col("Spell Points")?;
+    let spell_power = col("Spell Power")?;
     let weekly_growth = col("Weekly Growth")?;
 
     let mut out = Vec::new();
@@ -137,6 +144,8 @@ pub fn from_table(table: &Table) -> Result<Vec<CreatureStats>, String> {
             speed: number(speed)?,
             movement: number(movement)?,
             shots: number(shots)?,
+            spell_points: number(spell_points)?,
+            spell_power: number(spell_power)?,
             weekly_growth: number(weekly_growth)?,
             alignment: align,
             experience: number(experience)?,

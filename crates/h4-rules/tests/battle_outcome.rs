@@ -41,6 +41,8 @@ fn creatures() -> Vec<CreatureStats> {
             speed: 5,
             movement: 20,
             shots: 0,
+            spell_points: 0,
+            spell_power: 0,
             weekly_growth: 10,
             alignment: 0,
             experience: worth(k),
@@ -75,7 +77,7 @@ fn game(ours: Vec<Slot>, theirs: Vec<Slot>) -> (GameState, ArmyId, ArmyId) {
 
 /// Who is left, by slot: (count, wounds).
 fn left(members: &[(i32, i32)]) -> [Option<Left>; SLOTS] {
-    std::array::from_fn(|i| members.get(i).map(|&(count, wounds)| Left { count, wounds }))
+    std::array::from_fn(|i| members.get(i).map(|&(count, wounds)| Left { count, wounds, spell_points: 0 }))
 }
 
 fn win(state: &mut GameState, a: ArmyId, d: ArmyId, ours: &[(i32, i32)], theirs: usize) -> Aftermath {
@@ -135,10 +137,10 @@ fn the_first_living_hero_takes_the_things_of_the_beaten() {
     let mut dead = Hero::new(0, true);
     dead.dead = true;
     let (mut state, a, d) = game(vec![Slot::Hero(dead), hero(1, &[])], theirs);
-    let left = Some(Left { count: 1, wounds: 0 });
+    let left = Some(Left { count: 1, wounds: 0, spell_points: 0 });
     let mut result = BattleResult { winner: Some(Side::Attacker), left: [[None; SLOTS]; 2] };
     result.left[0][1] = left;
-    result.left[1][0] = Some(Left { count: 0, wounds: 0 });
+    result.left[1][0] = Some(Left { count: 0, wounds: 0, spell_points: 0 });
     let after = settle(&mut state, a, d, &result, &tables()).unwrap();
     assert_eq!(after.loot, [17, 2, 1]);
     let winner = hero_at(&state, a, 1);

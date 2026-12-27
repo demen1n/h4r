@@ -22,6 +22,8 @@ fn creature(alignment: usize, hit_points: i32) -> CreatureStats {
         speed: 6,
         movement: 20,
         shots: 0,
+        spell_points: 0,
+        spell_power: 0,
         weekly_growth: 10,
         alignment,
         experience: 7,

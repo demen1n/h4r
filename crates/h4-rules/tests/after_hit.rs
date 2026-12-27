@@ -30,6 +30,8 @@ fn stats() -> Vec<CreatureStats> {
         speed: 6,
         movement: 20,
         shots: 8,
+        spell_points: 0,
+        spell_power: 0,
         weekly_growth: 10,
         alignment: 5,
         experience: 7,
@@ -39,9 +41,9 @@ fn stats() -> Vec<CreatureStats> {
 
 fn spells() -> SpellTable {
     const ALL: u32 = flag::ENEMIES | flag::AFFECTS_UNDEAD | flag::AFFECTS_MECHANICAL | flag::AFFECTS_ELEMENTALS;
-    let curse = SpellRecord { flags: ALL | flag::CURSE, school: Some(2), base: 0 };
-    let poison = SpellRecord { flags: flag::ENEMIES | flag::CURSE | flag::DAMAGE, school: Some(2), base: 10 };
-    let bless = SpellRecord { flags: ALL | flag::FRIENDS | flag::BLESSING, school: Some(0), base: 0 };
+    let curse = SpellRecord { flags: ALL | flag::CURSE, school: Some(2), base: 0, ..SpellRecord::default() };
+    let poison = SpellRecord { flags: flag::ENEMIES | flag::CURSE | flag::DAMAGE, school: Some(2), base: 10, ..SpellRecord::default() };
+    let bless = SpellRecord { flags: ALL | flag::FRIENDS | flag::BLESSING, school: Some(0), base: 0, ..SpellRecord::default() };
     let curses = [
         effect::CURSE, effect::WEAKNESS, effect::SLOW, effect::BLIND, effect::STUN, effect::BINDING,
         effect::FIRE_SHIELD, effect::STONE_GAZE, effect::AGING, effect::SHORT_HYPNOTISM,
@@ -390,7 +392,7 @@ fn raised_creatures_fall_when_their_spell_is_dispelled() {
 /// Damage of the lightning of 10 thunderbirds: to the victim and back to the birds.
 fn lightning(victim_effect: Option<u8>) -> (i32, i32) {
     let (mut state, a, t) = battle(("thunderbird", 10), ("peasant", 200), 1);
-    let record = SpellRecord { flags: flag::ENEMIES | flag::DAMAGE, school: Some(2), base: 0 };
+    let record = SpellRecord { flags: flag::ENEMIES | flag::DAMAGE, school: Some(2), base: 0, ..SpellRecord::default() };
     state.set_spells(SpellTable::from_records(&[(effect::LIGHTNING, record)]));
     if let Some(id) = victim_effect {
         state.add_effect(t, id, 0).unwrap();

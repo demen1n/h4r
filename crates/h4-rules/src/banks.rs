@@ -373,6 +373,8 @@ mod tests {
             speed: 5,
             movement: 20,
             shots: 0,
+            spell_points: 0,
+            spell_power: 0,
             weekly_growth: 14,
             alignment: 0,
             experience: 8,

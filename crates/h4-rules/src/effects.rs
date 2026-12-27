@@ -52,15 +52,19 @@ pub mod effect {
     pub const LIFE_DRAIN: u8 = 0x44;
     pub const LIGHTNING: u8 = 0x45;
     pub const LUCK: u8 = 0x46;
+    pub const MAGIC_LEECH: u8 = 0x49;
     pub const MAGIC_MIRROR: u8 = 0x4a;
     pub const MAGIC_RESISTANCE: u8 = 0x4b;
+    pub const MANA_FLARE: u8 = 0x4d;
     pub const MISFORTUNE: u8 = 0x66;
     pub const NATURE_HASTE: u8 = 0x68;
     pub const ORDER_SLOW: u8 = 0x69;
     pub const BLUR: u8 = 0x6d;
+    pub const PAIN_MIRROR: u8 = 0x6a;
     pub const PLAGUE: u8 = 0x6e;
     pub const POISON: u8 = 0x6f;
     pub const POISON_ATTACK: u8 = 0x70;
+    pub const POWER_DRAIN: u8 = 0x71;
     pub const PRAYER: u8 = 0x72;
     pub const PRECISION: u8 = 0x73;
     pub const PROTECTION_FROM_CHAOS: u8 = 0x75;
@@ -73,13 +77,16 @@ pub mod effect {
     pub const RAISE_SKELETONS: u8 = 0x7d;
     pub const RAISE_VAMPIRES: u8 = 0x7e;
     pub const RAY_OF_SUFFERING: u8 = 0x80;
+    pub const REGENERATION: u8 = 0x83;
     pub const SANCTUARY: u8 = 0x89;
     pub const SHORT_HYPNOTISM: u8 = 0x8a;
+    pub const SLAYER: u8 = 0x8c;
     pub const SLOW: u8 = 0x8d;
     pub const SNAKE_STRIKE: u8 = 0x8f;
     pub const SONG_OF_PEACE: u8 = 0x90;
     pub const SORROW: u8 = 0x91;
     pub const SPEED: u8 = 0x92;
+    pub const SPELL_SHACKLE: u8 = 0x93;
     pub const SPIRITUAL_FERVOR: u8 = 0x94;
     pub const STONESKIN: u8 = 0x97;
     pub const STONE_GAZE: u8 = 0x98;
@@ -113,6 +120,8 @@ pub mod flag {
     pub const AFFECTS_ELEMENTALS: u32 = 0x02;
     pub const AFFECTS_MECHANICAL: u32 = 0x10;
     pub const AFFECTS_UNDEAD: u32 = 0x20;
+    /// The caster has to see the target.
+    pub const LINE_OF_SIGHT: u32 = 0x0008_0000;
     pub const COLD: u32 = 0x0400;
     /// Damage spells. Full resistance stops them even without RESISTIBLE.
     pub const DAMAGE: u32 = 0x2000;

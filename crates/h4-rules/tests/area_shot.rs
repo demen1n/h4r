@@ -26,6 +26,8 @@ fn battle(attackers: &[(&str, (i32, i32))], defenders: &[(&str, (i32, i32))]) ->
             speed: 3,
             movement: 20,
             shots: 8,
+            spell_points: 0,
+            spell_power: 0,
             weekly_growth: 10,
             alignment: 5,
             experience: 7,

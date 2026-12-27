@@ -8,11 +8,15 @@
 
 use h4_battle_view::files::BattleData;
 use h4_battle_view::cursors::Cursors;
-use h4_battle_view::orders::{action_at, describe, idle_pointer, name, preview, turn_news, Click, Pointer, Preview};
+use h4_battle_view::orders::{
+    action_at, cast_at, cast_preview, describe, idle_pointer, name, preview, spell_name, turn_news, Click, Pointer, Preview,
+};
 use h4_battle_view::view::{BattleView, Layout, Marks};
 use h4_formats::archive::Resources;
 use h4_rules::battle::action::{options, perform, Action, ActionReport, Options};
-use h4_rules::battle::state::{BattleState, UnitId};
+use h4_rules::battle::casting::{Aim, SpellOption};
+use h4_rules::battle::state::{BattleState, UnitId, UnitKind};
+use h4_rules::magic::{most_points, SpellInfo};
 use h4_rules::battle::Side;
 use h4_rules::map_battle::MapBattle;
 use h4_ui::{Align, Ink, Screen, Ui};
@@ -21,6 +25,7 @@ use macroquad::prelude::*;
 use crate::battle_panel::{BattlePanel, PanelButton, PanelState};
 use crate::battle_results::ResultsWindow;
 use crate::fonts::{Fonts, MARGIN};
+use crate::magic_window::{Book, BookClick, Facts, MagicWindow, Paper};
 use crate::play::BattleSettings;
 use crate::portraits::Portraits;
 use crate::texts::Texts;
@@ -30,6 +35,8 @@ const AI_PAUSE: f32 = 0.3;
 /// Lines of the log over the field: usually, and after L.
 const SHORT_LOG: usize = 3;
 const LONG_LOG: usize = 16;
+/// The bookmark of the spells for battles (`magic_window::BOOKMARKS`).
+const COMBAT_BOOKMARK: usize = 6;
 
 /// What the player can say during a battle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,6 +49,12 @@ pub enum BattleOrder {
     ToggleAuto,
     /// Strike enemies that could be shot, or shoot them again.
     ToggleMelee,
+    /// Open the spell book of the unit; close it, or take the chosen spell back.
+    ToggleBook,
+    /// A page of the open book: the bookmark and the pair of pages.
+    TurnBook(usize, usize),
+    /// Cast this spell: at once, or on the unit clicked next.
+    ChooseSpell(u8),
     /// Close the screen of a finished battle.
     Leave,
 }
@@ -65,6 +78,16 @@ pub struct BattleScreen {
     /// The player wants this unit to strike although it could shoot. Forgotten at the end
     /// of its turn.
     melee: bool,
+    magic: MagicWindow,
+    /// All spells, for the book.
+    spells: Vec<SpellInfo>,
+    /// The bookmark and the pair of pages the book is open at.
+    book: Option<(usize, usize)>,
+    /// What was clicked in the book. It lies over the field, so it is drawn, and asked,
+    /// last in a frame; the order is carried out in the next one.
+    from_book: Option<BattleOrder>,
+    /// The spell that waits for its target.
+    aimed: Option<SpellOption>,
     /// Who acted last and what it was, to show in the panel while it is played.
     acting: Option<(UnitId, Option<&'static str>)>,
     /// The player has closed the finished battle.
@@ -85,6 +108,7 @@ impl BattleScreen {
         by_hand: Vec<Side>,
         settings: BattleSettings,
         colors: [&str; 2],
+        spells: &[SpellInfo],
     ) -> Result<BattleScreen, String> {
         Ok(BattleScreen {
             view: BattleView::new(res, data, &battle.battle, battle.scenery.clone(), battle.heights.clone(), colors)?,
@@ -99,6 +123,11 @@ impl BattleScreen {
             options: None,
             reach: Vec::new(),
             melee: false,
+            magic: MagicWindow::load(res)?,
+            spells: spells.to_vec(),
+            book: None,
+            from_book: None,
+            aimed: None,
             acting: None,
             left: false,
             grid: false,
@@ -167,10 +196,21 @@ impl BattleScreen {
             BattleOrder::ToggleAuto => {
                 self.auto = !self.auto;
                 self.options = None;
+                self.forget_spell();
                 return;
             }
             BattleOrder::ToggleMelee => {
                 self.melee = !self.melee;
+                return;
+            }
+            BattleOrder::ToggleBook => {
+                let open = self.book.is_none() && self.aimed.is_none() && self.options.is_some();
+                self.forget_spell();
+                self.book = open.then_some((COMBAT_BOOKMARK, 0));
+                return;
+            }
+            BattleOrder::TurnBook(bookmark, page) => {
+                self.book = self.book.map(|_| (bookmark, page));
                 return;
             }
             _ => match self.options.take() {
@@ -180,12 +220,26 @@ impl BattleScreen {
         };
         let who = name(&battle.battle, options.unit);
         let action = match order {
-            BattleOrder::Click(click) => action_at(&battle.battle, &options, click),
+            BattleOrder::ChooseSpell(spell) => match options.spells.iter().find(|s| s.spell == spell) {
+                Some(option) if option.aim == Aim::Unit => {
+                    self.forget_spell();
+                    self.aimed = Some(option.clone());
+                    self.options = Some(options); // now it needs a target
+                    return;
+                }
+                Some(_) => Ok(Action::Cast { spell, target: None }),
+                None => Err(format!("{} can't be cast now", spell_name(spell))),
+            },
+            BattleOrder::Click(click) => match &self.aimed {
+                Some(spell) => cast_at(&battle.battle, spell, click.cell),
+                None => action_at(&battle.battle, &options, click),
+            },
             BattleOrder::Wait => Ok(Action::Wait),
             _ => Ok(Action::Defend),
         };
         match action.and_then(|action| perform(&mut battle.battle, &options, action)) {
             Ok(report) => {
+                self.forget_spell();
                 self.show(battle, options.unit, &who, &report);
             }
             Err(e) => {
@@ -195,10 +249,15 @@ impl BattleScreen {
         }
     }
 
+    /// Close the book and take back the spell chosen in it.
+    fn forget_spell(&mut self) {
+        (self.book, self.aimed) = (None, None);
+    }
+
     /// Tell what an action did and start playing it.
     fn show(&mut self, battle: &MapBattle, unit: UnitId, who: &str, report: &ActionReport) {
         self.acting = Some((unit, action_text(report)));
-        self.say(format!("{who} {}", describe(report)));
+        self.say(format!("{who} {}", describe(&battle.battle, report)));
         self.since_action = 0.;
         self.view.play(report);
         if self.settings.unattended {
@@ -211,7 +270,7 @@ impl BattleScreen {
         self.log.push(line);
     }
 
-    fn panel_state(&self) -> PanelState {
+    fn panel_state(&self, battle: &BattleState) -> PanelState {
         let options = self.options.as_ref();
         PanelState {
             can_order: options.is_some(),
@@ -219,6 +278,8 @@ impl BattleScreen {
             can_choose: options.is_some_and(|o| !o.shots.is_empty()),
             // a unit that has nobody to shoot can only strike
             melee: self.melee || options.is_some_and(|o| o.shots.is_empty()),
+            has_book: options.is_some_and(|o| !battle.known_spells(o.unit).is_empty()),
+            aiming: self.aimed.is_some(),
             auto: self.auto,
         }
     }
@@ -229,7 +290,12 @@ impl BattleScreen {
         if battle.is_over() && !playing {
             return self.results.input(ui).then_some(BattleOrder::Leave);
         }
-        let state = self.panel_state();
+        if self.book.is_some() {
+            // nothing below the book is touched
+            let close = is_key_pressed(KeyCode::C) || is_key_pressed(KeyCode::Escape);
+            return self.from_book.take().or(close.then_some(BattleOrder::ToggleBook));
+        }
+        let state = self.panel_state(&battle.battle);
         let button = self.panel.input(ui, &state);
         if is_key_pressed(KeyCode::G) {
             self.grid = !self.grid;
@@ -244,7 +310,10 @@ impl BattleScreen {
             return None;
         }
         // the keys the game has for the same (`*.hot_keys` in its texts)
-        if button == Some(PanelButton::Auto) || is_key_pressed(KeyCode::A) {
+        let take_back = self.aimed.is_some() && (is_key_pressed(KeyCode::Escape) || is_mouse_button_pressed(MouseButton::Right));
+        if button == Some(PanelButton::CastSpell) || state.has_book && is_key_pressed(KeyCode::C) || take_back {
+            Some(BattleOrder::ToggleBook)
+        } else if button == Some(PanelButton::Auto) || is_key_pressed(KeyCode::A) {
             Some(BattleOrder::ToggleAuto)
         } else if button == Some(PanelButton::Wait) || is_key_pressed(KeyCode::W) {
             Some(BattleOrder::Wait)
@@ -260,12 +329,15 @@ impl BattleScreen {
     }
 
     /// Uses the pointer as [`Self::read_input`] left it in this frame.
-    pub fn draw(&mut self, res: &Resources, ui: &Ui, fonts: &Fonts, battle: &MapBattle) {
-        let screen = &ui.screen;
+    pub fn draw(&mut self, res: &Resources, ui: &mut Ui, fonts: &Fonts, battle: &MapBattle) {
+        let screen = &ui.screen.clone();
         let state = &battle.battle;
         let layout = self.layout(screen);
-        let click = self.click_under_mouse(ui, state);
-        let under_mouse = self.options.as_ref().and_then(|options| preview(state, options, click?));
+        let click = self.click_under_mouse(ui, state).filter(|_| self.book.is_none());
+        let under_mouse = self.options.as_ref().and_then(|options| match &self.aimed {
+            Some(spell) => Some(cast_preview(state, spell, click?.cell)),
+            None => preview(state, options, click?),
+        });
         let place = under_mouse.as_ref().and_then(|p| p.place);
         let playing = self.view.is_playing();
         // while an action is shown the panel and the arrow tell of the one who acts, not of the next one
@@ -280,7 +352,7 @@ impl BattleScreen {
         self.view.draw(res, state, &layout, &marks, self.clock);
         let unit = unit.and_then(|id| state.unit(id));
         let action = action.map(|key| self.texts.get(key));
-        let panel = self.panel_state();
+        let panel = self.panel_state(state);
         self.panel.draw(res, screen, &self.texts, &mut self.portraits, state.spells(), &panel, unit, action);
 
         // the pictures of effects are there only while no action takes their place
@@ -305,6 +377,9 @@ impl BattleScreen {
         if let (Some(result), false) = (state.result(), playing) {
             self.results.draw(res, screen, &self.texts, &mut self.portraits, state, result.winner, &self.by_hand);
         }
+        if let (Some(at), Some(options)) = (self.book, &self.options) {
+            self.from_book = self.show_book(at, options, ui, fonts, state);
+        }
         let pointer = match (under_mouse, click) {
             (Some(preview), _) => preview.pointer,
             // units can be looked at only while the player chooses (`1718f0`)
@@ -312,6 +387,36 @@ impl BattleScreen {
             _ => Pointer::Normal,
         };
         self.cursors.draw(pointer);
+    }
+
+    /// The book of the unit whose turn it is. Returns the order a click in it means.
+    fn show_book(
+        &self,
+        (bookmark, page): (usize, usize),
+        options: &Options,
+        ui: &mut Ui,
+        fonts: &Fonts,
+        battle: &BattleState,
+    ) -> Option<BattleOrder> {
+        let unit = battle.unit(options.unit)?;
+        let (owner, most) = match &unit.kind {
+            UnitKind::Hero { hero, .. } => (hero.name.as_str(), most_points(hero)),
+            UnitKind::Creature { stats, .. } => (stats.name.as_str(), stats.spell_points),
+        };
+        let known = battle.known_spells(unit.id);
+        let book = Book { owner, points: (unit.body.spell_points, most), known: &known };
+        let facts = |spell: u8| Facts {
+            cost: battle.spell_cost(unit.id, spell),
+            usable: options.spells.iter().any(|s| s.spell == spell),
+            power: battle.spell_power(unit.id, spell),
+        };
+        let paper = Paper { fonts, spells: &self.spells };
+        Some(match self.magic.open_book(&book, (bookmark, page), &facts, &paper, ui)? {
+            BookClick::Bookmark(bookmark) => BattleOrder::TurnBook(bookmark, 0),
+            BookClick::Page(page) => BattleOrder::TurnBook(bookmark, page),
+            BookClick::Spell(spell) => BattleOrder::ChooseSpell(spell),
+            BookClick::Close => BattleOrder::ToggleBook,
+        })
     }
 
     fn headline(&self, battle: &MapBattle, under_mouse: Option<&Preview>) -> String {
@@ -349,5 +454,6 @@ fn action_text(report: &ActionReport) -> Option<&'static str> {
         ActionReport::Moved(_) => None,
         ActionReport::Struck(_) => Some("combat_action.melee_attack"),
         ActionReport::Shot(_) => Some("combat_action.ranged_attack"),
+        ActionReport::Cast(_) => Some("combat_action.cast_spell"),
     }
 }

@@ -15,15 +15,20 @@
 //! - where to strike from matters to those who hit several units at once (dragons, hydras):
 //!   they try every place, the others take the nearest;
 //! - while its own shooters can shoot and the enemy has none, it lets the enemy come;
+//! - spells are tried the same way and compared with the attacks; as an effect that stays on
+//!   a unit takes nothing at once, it counts as a share of what that unit is worth;
 //! - otherwise, out of reach, it first waits for the enemy to come closer, then walks to the nearest
 //!   target; it defends only when it can't get anywhere.
 
 use crate::abilities;
-use crate::battle::action::{options, perform, Action, Options};
+use crate::battle::action::{options, perform, Action, ActionReport, Options};
+use crate::battle::after_hit::AfterHit;
 use crate::battle::area_strike::spread;
+use crate::battle::casting::Aim;
 use crate::battle::path::flags;
 use crate::battle::state::{BattleState, BattleUnit, UnitId, UnitKind};
 use crate::battle::Side;
+use crate::effects::{effect, flag};
 
 /// How good an action is in principle; the score only compares actions of one rank.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -34,7 +39,7 @@ pub enum Rank {
     Approach,
     /// Let the others move first.
     Wait,
-    /// Strike or shoot this turn.
+    /// Strike, shoot or cast a spell this turn.
     Attack,
 }
 
@@ -58,6 +63,12 @@ pub struct Decision {
 
 /// How many times each attack is tried.
 const TRIALS: u32 = 3;
+
+/// The share of a unit's worth that a blessing on it saves or a curse takes: our guess.
+const EFFECT_SHARE: f64 = 0.1;
+/// The same for curses that make it lose its turns.
+const HELPLESS_SHARE: f64 = 0.3;
+const MAKE_HELPLESS: [u8; 3] = [effect::BLIND, effect::HYPNOTIZE, effect::BERSERK];
 
 /// Choose what the active unit does.
 pub fn decide(battle: &BattleState) -> Result<Decision, String> {
@@ -89,6 +100,20 @@ pub fn decide_with(battle: &BattleState, options: &Options) -> Result<Decision, 
     for action in attacks {
         let score = try_out(battle, options, action, unit.controller())?;
         considered.push(Considered { action, rank: Rank::Attack, score });
+    }
+    for spell in &options.spells {
+        let targets: Vec<_> = match spell.aim {
+            Aim::Unit => spell.targets.iter().map(|&t| Some(t)).collect(),
+            Aim::All | Aim::Caster => vec![None],
+        };
+        for target in targets {
+            let action = Action::Cast { spell: spell.spell, target };
+            let score = try_out(battle, options, action, unit.controller())?;
+            // A useless spell isn't worth the turn; attacks are made even at a loss.
+            if score > 0. {
+                considered.push(Considered { action, rank: Rank::Attack, score });
+            }
+        }
     }
     if let Some(step) = step_closer(battle, options, unit) {
         considered.push(step);
@@ -138,10 +163,24 @@ fn try_out(battle: &BattleState, options: &Options, action: Action, side: Side) 
     let mut gain = 0.;
     for trial in 0..TRIALS {
         let mut copy = battle.with_other_dice(trial);
-        perform(&mut copy, options, action)?;
+        let report = perform(&mut copy, options, action)?;
         gain += balance(&copy, side) - before;
+        if let ActionReport::Cast(report) = report {
+            gain += report.after.iter().map(|after| promise(battle, after, side)).sum::<f64>();
+        }
     }
     Ok(gain / f64::from(TRIALS))
+}
+
+/// What an effect left by a spell is going to bring, as [`balance`] counts.
+fn promise(battle: &BattleState, after: &AfterHit, side: Side) -> f64 {
+    let AfterHit::Effect { unit, effect } = *after else { return 0. };
+    let Some(target) = battle.unit(unit) else { return 0. };
+    let is = |flags| battle.spells().has(effect, flags);
+    let good = f64::from(u8::from(is(flag::BLESSING))) - f64::from(u8::from(is(flag::CURSE)));
+    let ours = if target.controller() == side { 1. } else { -1. };
+    let share = if MAKE_HELPLESS.contains(&effect) { HELPLESS_SHARE } else { EFFECT_SHARE };
+    good * ours * share * worth(target)
 }
 
 /// What our units are worth minus what the enemy's are.

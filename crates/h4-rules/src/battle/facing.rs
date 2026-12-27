@@ -20,6 +20,12 @@ pub fn sector(angle: i32) -> u8 {
     (((2 * angle + 45) / 90) & 7) as u8
 }
 
+/// The one of the four straight directions nearest to an angle (`174a90`): spell casters have
+/// pictures only for these.
+pub fn quarter(angle: i32) -> u8 {
+    (2 * (((angle + 45) / 90) & 3)) as u8
+}
+
 /// The direction from one footprint's center to another's (`1684a0`). Corners are in
 /// cells, sizes in cells. The exe works in 1/65536 of a cell: center = corner · 0x10000
 /// + size · 0x8000 (half the footprint), then the direction between the two centers.

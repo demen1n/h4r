@@ -4,6 +4,7 @@
 use h4_rules::battle::after_hit::AfterHit;
 use h4_rules::battle::action::{Action, ActionReport, Options, StrikeOption};
 use h4_rules::battle::area_shot::cell_center;
+use h4_rules::battle::casting::SpellOption;
 use h4_rules::battle::attack_angles::angle_difference;
 use h4_rules::battle::melee::Striker;
 use h4_rules::battle::melee_command::StrikeReport;
@@ -119,6 +120,9 @@ pub enum Pointer {
     Fly { turns: i32 },
     /// The damage is divided by this.
     Shoot { penalty: i32 },
+    /// The chosen spell can be aimed here, or not.
+    Cast,
+    NoCast,
     /// The direction of the blow in degrees, and in how many turns it can fall.
     Strike { angle: i32, turns: i32 },
 }
@@ -175,7 +179,27 @@ pub fn preview(battle: &BattleState, options: &Options, click: Click) -> Option<
             let pointer = Pointer::Shoot { penalty: shot.penalty };
             Some(Preview { place: None, targets: vec![target], pointer, text })
         }
-        Action::Wait | Action::Defend => None,
+        // A click never means these.
+        Action::Wait | Action::Defend | Action::Cast { .. } => None,
+    }
+}
+
+/// Casting the chosen spell on whoever stands in a cell.
+pub fn cast_at(battle: &BattleState, option: &SpellOption, cell: (i32, i32)) -> Result<Action, String> {
+    let target = unit_at(battle, cell).filter(|t| option.targets.contains(t));
+    let target = target.ok_or_else(|| format!("{} can't be cast here", spell_name(option.spell)))?;
+    Ok(Action::Cast { spell: option.spell, target: Some(target) })
+}
+
+/// What a click would do with a chosen spell.
+pub fn cast_preview(battle: &BattleState, option: &SpellOption, cell: (i32, i32)) -> Preview {
+    let target = unit_at(battle, cell).filter(|t| option.targets.contains(t));
+    let whom = target.map_or("choose a target".to_string(), |t| name(battle, t));
+    Preview {
+        place: None,
+        targets: target.into_iter().collect(),
+        pointer: if target.is_some() { Pointer::Cast } else { Pointer::NoCast },
+        text: format!("cast {}: {whom}", spell_name(option.spell)),
     }
 }
 
@@ -192,7 +216,7 @@ pub fn name(battle: &BattleState, id: UnitId) -> String {
 }
 
 /// An action's result in words, to follow the acting unit's name.
-pub fn describe(report: &ActionReport) -> String {
+pub fn describe(battle: &BattleState, report: &ActionReport) -> String {
     match report {
         ActionReport::Waited => "waits".into(),
         ActionReport::Defended => "defends".into(),
@@ -200,6 +224,10 @@ pub fn describe(report: &ActionReport) -> String {
         ActionReport::Struck(AttackOrder::Approached(report)) => format!("comes closer, to {:?}", report.to),
         ActionReport::Struck(AttackOrder::Attacked { melee, .. }) => {
             melee.strikes.iter().map(|s| strike(s, "strikes")).collect::<Vec<_>>().join("; ")
+        }
+        ActionReport::Cast(report) => {
+            let what: Vec<_> = report.after.iter().map(|a| spell_result(battle, a)).collect();
+            format!("casts {}: {}", spell_name(report.spell), what.join(", "))
         }
         ActionReport::Shot(report) => {
             report.shots.iter().map(|s| strike(&s.strike, "shoots")).collect::<Vec<_>>().join("; ")
@@ -228,8 +256,22 @@ fn strike(s: &StrikeReport, verb: &str) -> String {
     format!("{who}{verb}{answer}: {done}{others}{after}")
 }
 
-fn spell_name(id: u8) -> &'static str {
+pub fn spell_name(id: u8) -> &'static str {
     SPELLS.get(usize::from(id)).copied().unwrap_or("unknown effect")
+}
+
+/// What a spell did to one unit.
+fn spell_result(battle: &BattleState, after: &AfterHit) -> String {
+    match after {
+        AfterHit::Effect { unit, effect } => format!("{} on {}", spell_name(*effect), name(battle, *unit)),
+        AfterHit::Damage { unit, losses, .. } | AfterHit::Killed { unit, losses, .. } => {
+            format!("{} loses {} hit points, {} killed", name(battle, *unit), losses.damage, losses.killed)
+        }
+        AfterHit::Healed { unit, revived, healed } => {
+            format!("{}: {revived} back, {healed} hit points healed", name(battle, *unit))
+        }
+        AfterHit::Resisted { unit } => format!("{} resists", name(battle, *unit)),
+    }
 }
 
 fn after_hit(s: &StrikeReport, after: &AfterHit) -> String {
@@ -241,6 +283,7 @@ fn after_hit(s: &StrikeReport, after: &AfterHit) -> String {
             format!("{}{}: {} damage, {} killed", spell_name(*effect), whom(*unit), losses.damage, losses.killed)
         }
         AfterHit::Killed { by_stone: true, losses, .. } => format!("{} turned to stone", losses.killed),
+        AfterHit::Resisted { .. } => "resisted".into(),
         AfterHit::Killed { losses, .. } => format!("{} devoured", losses.killed),
         AfterHit::Healed { revived, healed, .. } => format!("drinks: {revived} back, {healed} hit points healed"),
     }
@@ -289,6 +332,8 @@ mod tests {
                 speed: 6,
                 movement: 200,
                 shots: 8,
+                spell_points: 0,
+                spell_power: 0,
                 weekly_growth: 10,
                 alignment: 0,
                 experience: 7,

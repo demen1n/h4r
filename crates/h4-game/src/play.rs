@@ -888,7 +888,7 @@ impl Play {
         }
         let color = |id| self.state.army(id).and_then(|a| a.owner).map_or("gray", color_name);
         let colors = [color(fight.battle.attacker), color(fight.battle.defender)];
-        let screen = BattleScreen::new(res, &self.battle_data, &fight.battle, by_hand, self.battle_settings, colors);
+        let screen = BattleScreen::new(res, &self.battle_data, &fight.battle, by_hand, self.battle_settings, colors, &self.tables.spells);
         let Some(fight) = &mut self.battle else { return };
         fight.waits_for_consent = false;
         match screen {
@@ -953,7 +953,7 @@ impl Play {
         }
     }
 
-    pub fn draw_battle(&mut self, res: &Resources, ui: &Ui, fonts: &Fonts) {
+    pub fn draw_battle(&mut self, res: &Resources, ui: &mut Ui, fonts: &Fonts) {
         if let Some(Fight { battle, screen: Some(screen), .. }) = &mut self.battle {
             screen.draw(res, ui, fonts, battle);
         } else {

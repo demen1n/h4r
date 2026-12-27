@@ -11,6 +11,7 @@ pub mod area_shot;
 pub mod area_strike;
 pub mod attack_angles;
 pub mod block;
+pub mod casting;
 pub mod deployment;
 pub mod facing;
 pub mod fire_field;

@@ -221,6 +221,8 @@ fn battle() -> BattleState {
         speed: 5,
         movement: 20,
         shots: 8,
+        spell_points: 0,
+        spell_power: 0,
         weekly_growth: 10,
         alignment: 0,
         experience: 7,

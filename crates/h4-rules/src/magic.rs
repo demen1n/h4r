@@ -26,7 +26,7 @@ use crate::towns::building::{GRAIL, LIBRARIES, MAGE_GUILD_1};
 pub const LEVELS: usize = 5;
 
 /// The skill of a school is this plus the number of the school (`life` .. `nature`).
-const SCHOOL_SKILLS: usize = 4;
+pub(crate) const SCHOOL_SKILLS: usize = 4;
 
 const ORDER: usize = 1;
 /// The town without mages, and the number of the schools.

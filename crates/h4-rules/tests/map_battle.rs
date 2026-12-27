@@ -34,6 +34,8 @@ fn creature(hp: i32, low: i32, high: i32, skill: i32, speed: i32, experience: i3
         speed,
         movement: 20,
         shots: 0,
+        spell_points: 0,
+        spell_power: 0,
         weekly_growth: 10,
         alignment: 0,
         experience,

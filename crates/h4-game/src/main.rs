@@ -62,6 +62,7 @@ use macroquad::prelude::*;
 use actor_view::Actors;
 use armies::ArmyLooks;
 use battle_screen::BattleOrder;
+use h4_rules::spells::KEYWORDS;
 use flags::Flags;
 use fonts::{Fonts, BAND, MARGIN};
 use mover::Mover;
@@ -130,7 +131,7 @@ enum Order {
 
 impl Order {
     /// `col,row`, `end`, `tab`, `town`, `inspect` (a hero), `save`, `load` or `level`; in a battle `x,y`,
-    /// `x,y,melee`, `w`, `d`, `melee` or `auto`; in a window `build N`, `hire DWELLING [COUNT]`,
+    /// `x,y,melee`, `w`, `d`, `melee`, `auto`, `book` or `cast SPELL` (its keyword; a click then aims it); in a window `build N`, `hire DWELLING [COUNT]`,
     /// `give SLOT`, `take SLOT`, `out`, `page`, `gold`, `learn`, `hero SLOT`,
     /// `skill N` (of the offered ones, from 0), `wear N` (of the backpack), `strip PLACE` `spells` (the book of a hero or a town), `bookmark N`, `turn PAGE`,
     /// `tavern`, `class N`, `gender`, `recruit` (the hero shown in the tavern) or `close`. Anything else is skipped.
@@ -174,6 +175,11 @@ impl Order {
             "level" => Some(Order::NextLevel),
             "w" => Some(Order::Battle(BattleOrder::Wait)),
             "d" => Some(Order::Battle(BattleOrder::Defend)),
+            "book" => Some(Order::Battle(BattleOrder::ToggleBook)),
+            cast if cast.starts_with("cast ") => {
+                let spell = KEYWORDS.iter().position(|name| *name == cast[5..].trim())?;
+                Some(Order::Battle(BattleOrder::ChooseSpell(spell.try_into().ok()?)))
+            }
             "melee" => Some(Order::Battle(BattleOrder::ToggleMelee)),
             "auto" => Some(Order::Battle(BattleOrder::ToggleAuto)),
             s => match Click::parse(s)? {
@@ -309,6 +315,8 @@ fn test_army() -> Army {
         Stack { creature: creature("pikeman"), count: 30 },
         Stack { creature: creature("crossbowman"), count: 20 },
     ]);
+    // somebody who can cast spells in battle
+    army.slots[5] = Some(Slot::Creatures(Stack { creature: creature("mage"), count: 10 }));
     army.slots[6] = Some(Slot::Hero(Hero { portrait: 135, ..Hero::new(0, true) })); // Sir Mullich
     army
 }
@@ -560,7 +568,7 @@ async fn main() {
     let mut idle_battle_frames = 0;
     // H4_ORDERS="col,row;end;tab;level;town;build 3;close": orders given one by one, each once the
     // last one has been shown (see `Order::parse`). A battle takes its own
-    // orders: "x,y" (a cell), "w", "d", "melee", "auto". With H4_SCREENSHOT the picture is
+    // orders: "x,y" (a cell), "w", "d", "melee", "auto", "book", "cast bless". With H4_SCREENSHOT the picture is
     // taken after the last one, to check walks and battles without a person.
     let mut orders: Vec<Order> = std::env::var("H4_ORDERS").map_or(Vec::new(), |s| s.split(';').filter_map(Order::parse).collect());
     orders.reverse(); // taken from the back
@@ -585,7 +593,7 @@ async fn main() {
             play.read_battle_input(&mut ui);
             play.update(&res, &actors, &looks, dt);
             log_new_message(&play, &mut last_message);
-            play.draw_battle(&res, &ui, &fonts);
+            play.draw_battle(&res, &mut ui, &fonts);
             frames += 1;
             let idle = orders.is_empty() && play.battle_waits_for_order() || play.results_shown();
             idle_battle_frames = if idle { idle_battle_frames + 1 } else { 0 };

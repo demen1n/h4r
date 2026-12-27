@@ -70,8 +70,10 @@ impl PanelButton {
 
     /// Its pictures and its row in the table of hints. The button of the kind of attack
     /// shows the kind that is chosen.
-    fn picture_and_hint(self, melee: bool) -> (&'static str, &'static str) {
+    /// While a spell is being aimed, the button of the book takes it back.
+    fn picture_and_hint(self, melee: bool, aiming: bool) -> (&'static str, &'static str) {
         match self {
+            PanelButton::CastSpell if aiming => ("cancel_spell", "cancel_spell"),
             PanelButton::CastSpell => ("cast_spell", "cast_spell"),
             PanelButton::Defend => ("defend", "defend"),
             PanelButton::Wait => ("wait", "wait"),
@@ -95,6 +97,10 @@ pub struct PanelState {
     pub can_choose: bool,
     /// A click on an enemy means a strike, not a shot.
     pub melee: bool,
+    /// The unit knows spells for battles.
+    pub has_book: bool,
+    /// A spell has been chosen and waits for its target.
+    pub aiming: bool,
     /// The computer plays for the player.
     pub auto: bool,
 }
@@ -106,8 +112,9 @@ impl PanelState {
             PanelButton::Wait => self.can_order && self.can_wait,
             PanelButton::Attack => self.can_order && self.can_choose,
             PanelButton::Auto => true,
-            // spells, the options and leaving the battle have no rules yet (#73)
-            PanelButton::CastSpell | PanelButton::Options | PanelButton::Retreat | PanelButton::Surrender => false,
+            PanelButton::CastSpell => self.can_order && self.has_book,
+            // the options and leaving the battle have no rules yet (#73)
+            PanelButton::Options | PanelButton::Retreat | PanelButton::Surrender => false,
         }
     }
 }
@@ -208,8 +215,8 @@ impl BattlePanel {
         let windows = WINDOWS.iter().map(|&(size, name)| Ok((size, Layers::load(res, name)?)));
         let mut buttons = Vec::new();
         for button in BUTTONS {
-            for melee in [false, true] {
-                let (name, _) = button.picture_and_hint(melee);
+            for (melee, aiming) in [(false, false), (true, false), (false, true)] {
+                let (name, _) = button.picture_and_hint(melee, aiming);
                 if !buttons.iter().any(|(known, _)| *known == name) {
                     buttons.push((name, Button::load(res, &format!("combat.{name}"))?));
                 }
@@ -238,7 +245,7 @@ impl BattlePanel {
         let mut chosen = None;
         self.pointed = None;
         for (i, button) in BUTTONS.into_iter().enumerate() {
-            let (name, _) = button.picture_and_hint(state.melee);
+            let (name, _) = button.picture_and_hint(state.melee, state.aiming);
             let pictures = self.buttons.iter().find(|(known, _)| *known == name);
             let (Some(place), Some((_, pictures))) = (window.place(button.place()), pictures) else { continue };
             let area = pictures.area(place.point());
@@ -259,7 +266,7 @@ impl BattlePanel {
 
     /// The hint for the button under the mouse.
     pub fn hint<'a>(&self, texts: &'a Texts, state: &PanelState) -> Option<&'a Help> {
-        let (_, hint) = self.pointed?.picture_and_hint(state.melee);
+        let (_, hint) = self.pointed?.picture_and_hint(state.melee, state.aiming);
         texts.help("combat_screen", hint)
     }
 
@@ -287,7 +294,7 @@ impl BattlePanel {
         window.draw_column(screen, "background");
         window.draw_column(screen, "border");
         for (button, look) in BUTTONS.into_iter().zip(self.looks) {
-            let (name, _) = button.picture_and_hint(state.melee);
+            let (name, _) = button.picture_and_hint(state.melee, state.aiming);
             let pictures = self.buttons.iter().find(|(known, _)| *known == name);
             if let (Some(place), Some((_, pictures))) = (window.place(button.place()), pictures) {
                 // while the computer plays, its button stays down
@@ -315,8 +322,7 @@ impl BattlePanel {
             let text = match icon {
                 "health_icon" => unit.top_hit_points().to_string(),
                 "shots_icon" => shots(unit, texts),
-                // nobody has spell points yet: there are no spells
-                _ => "0".to_string(),
+                _ => unit.body.spell_points.to_string(),
             };
             self.font.draw_in(screen, &text, place, Align::Center, Ink::PLAIN);
         }
