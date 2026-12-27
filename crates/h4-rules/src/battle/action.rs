@@ -59,6 +59,14 @@ pub enum ActionReport {
     Cast(CastReport),
 }
 
+/// An [`Action`] carried out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Performed {
+    pub report: ActionReport,
+    /// Those who died of it and came back to life by themselves: phoenixes.
+    pub reborn: Vec<CastReport>,
+}
+
 /// A place to strike an enemy from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StrikeOption {
@@ -236,7 +244,10 @@ pub fn next_turn(battle: &mut BattleState) -> Result<Option<UnitId>, String> {
                 unit
             }
         };
-        if battle.start_turn()? {
+        let can_act = battle.start_turn()?;
+        // Poison may kill a phoenix, too.
+        battle.rise_again()?;
+        if can_act {
             return Ok(Some(unit));
         }
         // Poison may have killed the last one of a side.
@@ -250,22 +261,22 @@ fn start_round(battle: &mut BattleState) -> Result<(), String> {
     // Morale as the game does it: the army's alignments (undead and mechanical creatures
     // by their abilities) and, from the second round, the loss penalty.
     battle.update_loss_penalties();
-    let ability = |id: UnitId, a: u8| has(battle, id, a);
-    let stats = battle
-        .units()
-        .iter()
-        .map(|u| {
-            let sources = MoraleSources {
-                member_bonus: 0,
-                member_morale_effect: false,
-                influence: battle.aura(u.id).morale,
-                has_ability: &ability,
-                has_effect: &|id| u.has_effect(id),
-            };
-            Ok((u.id, InitiativeStats { speed: battle.speed(u.id), morale: battle.morale(u.id, &sources)? }))
-        })
-        .collect::<Result<Vec<_>, String>>()?;
+    let units = battle.units().iter().filter(|u| !u.forgotten());
+    let stats = units.map(|u| Ok((u.id, initiative_stats(battle, u.id)?))).collect::<Result<Vec<_>, String>>()?;
     battle.begin_initiative_round(&stats)
+}
+
+/// The speed and morale of a unit as the battle stands now.
+pub(super) fn initiative_stats(battle: &BattleState, id: UnitId) -> Result<InitiativeStats, String> {
+    let unit = battle.unit(id).ok_or("unknown battle unit")?;
+    let sources = MoraleSources {
+        member_bonus: 0,
+        member_morale_effect: false,
+        influence: battle.aura(id).morale,
+        has_ability: &|id, ability| has(battle, id, ability),
+        has_effect: &|id| unit.has_effect(id),
+    };
+    Ok(InitiativeStats { speed: battle.speed(id), morale: battle.morale(id, &sources)? })
 }
 
 /// What the unit whose turn it is can do.
@@ -331,9 +342,10 @@ fn aim_at_unit(battle: &BattleState, shooter: UnitId, target: UnitId) -> Option<
 /// Carry out an order of the active unit and end its turn. `options` must come from this
 /// same battle, unchanged since: the unit walks along the paths found there. An error
 /// leaves the battle as it was.
-pub fn perform(battle: &mut BattleState, options: &Options, action: Action) -> Result<ActionReport, String> {
+pub fn perform(battle: &mut BattleState, options: &Options, action: Action) -> Result<Performed, String> {
     let before = battle.clone();
-    let result = perform_unchecked(battle, options, action);
+    let result = perform_unchecked(battle, options, action)
+        .and_then(|report| Ok(Performed { report, reborn: battle.rise_again()? }));
     if result.is_err() {
         *battle = before;
     }

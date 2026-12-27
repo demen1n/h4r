@@ -21,6 +21,7 @@ use super::initiative::{
 use super::luck::{apply_target_luck, TargetLuck};
 use super::melee::RetaliationFlag;
 use super::outcome::{BattleResult, Left};
+use super::summoning::Summon;
 use super::unit_effects::UnitEffect;
 use super::wounds;
 use super::influence::Influence;
@@ -35,7 +36,7 @@ use crate::random::{CombatDice, CombatRandom};
 use crate::spells::SpellTable;
 
 /// Version of our JSON fixture, not the original game's saved-battle format.
-pub const SNAPSHOT_VERSION: u32 = 15;
+pub const SNAPSHOT_VERSION: u32 = 16;
 
 /// Stable within one battle. Also the occupant ID in the collision grid and the
 /// ID passed to combat dice. IDs are never vector indices or adventure army IDs.
@@ -118,7 +119,7 @@ pub struct Body {
 }
 
 impl Body {
-    fn new(count: i32, shots: i32, spell_points: i32) -> Body {
+    pub(super) fn new(count: i32, shots: i32, spell_points: i32) -> Body {
         Body {
             initial_count: count,
             count,
@@ -148,10 +149,13 @@ impl Body {
 pub struct BattleUnit {
     pub id: UnitId,
     pub side: Side,
-    pub slot: usize,
+    /// Its place in the army on the map. `None` for those whom a spell brought in the middle
+    /// of the battle: they belong to no army and are gone when it ends.
+    pub slot: Option<usize>,
     pub kind: UnitKind,
     pub body: Body,
-    /// None until deployment. It is never silently replaced by a guessed cell.
+    /// None until deployment, and again when nothing is left of it, not even a body
+    /// ([`BattleState::vanish`]). It is never silently replaced by a guessed cell.
     pub position: Option<UnitPosition>,
     /// Where it faces: a direction index of [`crate::battle::path::DIRECTIONS`] (the
     /// combat actor's `+0x6c`). Zones of control are an arc in front of it.
@@ -161,6 +165,30 @@ pub struct BattleUnit {
 impl BattleUnit {
     pub fn alive(&self) -> bool {
         self.body.count > 0
+    }
+
+    /// Whether a spell brought it during the battle.
+    pub fn summoned(&self) -> bool {
+        self.slot.is_none()
+    }
+
+    /// Summoned and destroyed: the game forgets it, and here it stays only so that the log
+    /// can name it.
+    pub(super) fn forgotten(&self) -> bool {
+        self.summoned() && self.position.is_none()
+    }
+
+    /// The number of the creature in the exe's list; `None` for a hero.
+    pub fn creature(&self) -> Option<usize> {
+        match self.kind {
+            UnitKind::Creature { creature, .. } => Some(creature),
+            UnitKind::Hero { .. } => None,
+        }
+    }
+
+    /// Creatures that fell and can still be raised (`1b5520`).
+    pub fn fallen(&self) -> i32 {
+        (self.body.initial_count - self.body.permanent_deaths - self.body.count).max(0)
     }
 
     /// Whom the unit obeys now (`1f3b70`): hypnotized, it fights for the other side. This,
@@ -178,7 +206,7 @@ impl BattleUnit {
     }
 
     /// Hit points without any effects.
-    fn own_hit_points(&self) -> i32 {
+    pub(super) fn own_hit_points(&self) -> i32 {
         match &self.kind {
             UnitKind::Creature { stats, .. } => stats.hit_points,
             UnitKind::Hero { stats, .. } => stats.hit_points,
@@ -420,6 +448,34 @@ pub enum CombatEvent {
         revived: i32,
         healed: i32,
     },
+    /// A spell brought a new unit. It has everything but its turn: see `JoinedRound`.
+    Appeared {
+        unit: UnitId,
+        spell: u8,
+        position: UnitPosition,
+    },
+    /// A new unit takes its turn in the round that goes on.
+    JoinedRound {
+        entry: UnitInitiative,
+    },
+    /// A spell made a stack that was there already larger by so many.
+    Reinforced {
+        unit: UnitId,
+        number: i32,
+    },
+    /// A dead stack stands on its place again.
+    Rose {
+        unit: UnitId,
+    },
+    /// So many of the bodies were used up by a spell: nobody can raise them again.
+    BodiesUsed {
+        unit: UnitId,
+        number: i32,
+    },
+    /// Nothing is left on the field of a dead stack.
+    Vanished {
+        unit: UnitId,
+    },
 }
 
 /// What `apply_damage` or `kill` did to a stack.
@@ -447,6 +503,8 @@ struct BattleData {
     morale: MoraleLosses,
     /// The game's spell table (v10); empty without the game's files.
     spells: SpellTable,
+    /// The creatures that the spells of this battle can bring (v16).
+    summons: Vec<Summon>,
 }
 
 /// What the battlefield keeps for the morale of the two sides (index 0 attacker).
@@ -620,7 +678,7 @@ impl BattleState {
                 units.push(BattleUnit {
                     id,
                     side,
-                    slot,
+                    slot: Some(slot),
                     kind,
                     body,
                     position: None,
@@ -655,6 +713,7 @@ impl BattleState {
                 events: vec![CombatEvent::Created { seed }],
                 morale: MoraleLosses::default(),
                 spells: SpellTable::default(),
+                summons: Vec::new(),
             },
         };
         for unit in &mut state.data.units {
@@ -670,7 +729,7 @@ impl BattleState {
     /// empty log, as no rule reads it, so it can't be saved.
     pub(crate) fn with_other_dice(&self, trial: u32) -> BattleState {
         // Every field by name: `clone()` would copy the log and the old dice for nothing.
-        let BattleData { version, field, armies, units, turns, random, events: _, morale, spells } = &self.data;
+        let BattleData { version, field, armies, units, turns, random, events: _, morale, spells, summons } = &self.data;
         BattleState {
             data: BattleData {
                 version: *version,
@@ -683,16 +742,23 @@ impl BattleState {
                 events: Vec::new(),
                 morale: *morale,
                 spells: spells.clone(),
+                summons: summons.clone(),
             },
         }
     }
 
-    /// How the battle ended, for [`crate::battle::outcome::settle`]. `None` while both
-    /// sides still have someone alive.
+    /// How the battle ended, for [`crate::battle::outcome::settle`] (`16f2c0`). `None` while
+    /// both sides still have someone alive. A side that has nobody left but those it summoned
+    /// can fight on, but it can't win.
     pub fn result(&self) -> Option<BattleResult> {
-        let alive = |side| self.data.units.iter().any(|u| u.side == side && u.alive());
-        let winner = match (alive(Side::Attacker), alive(Side::Defender)) {
+        let alive = |side, summoned| {
+            self.data.units.iter().any(|u| u.side == side && u.alive() && u.summoned() == summoned)
+        };
+        let (attacker, defender) = (alive(Side::Attacker, false), alive(Side::Defender, false));
+        let winner = match (attacker, defender) {
             (true, true) => return None,
+            (true, false) if alive(Side::Defender, true) => return None,
+            (false, true) if alive(Side::Attacker, true) => return None,
             (true, false) => Some(Side::Attacker),
             (false, true) => Some(Side::Defender),
             (false, false) => None,
@@ -703,7 +769,8 @@ impl BattleState {
             // Effects end with the battle. How the game carries the wounds of a hero over then
             // isn't read: taken as when an effect ends earlier.
             let (count, wounds) = (unit.body.count, unit.wounds_without_effects());
-            left[side_index(unit.side)][unit.slot] = Some(Left { count, wounds, spell_points });
+            let Some(slot) = unit.slot else { continue };
+            left[side_index(unit.side)][slot] = Some(Left { count, wounds, spell_points });
         }
         Some(BattleResult { winner, left })
     }
@@ -717,6 +784,13 @@ impl BattleState {
     }
     pub fn set_spells(&mut self, spells: SpellTable) {
         self.data.spells = spells;
+    }
+    /// The creatures that spells of this battle can bring, see [`super::summoning`].
+    pub fn summons(&self) -> &[Summon] {
+        &self.data.summons
+    }
+    pub fn set_summons(&mut self, summons: Vec<Summon>) {
+        self.data.summons = summons;
     }
     /// What the towns of each side's player add to the magic resistance of its heroes,
     /// percent: attacker, defender. Creatures get nothing (`23e230` doesn't look at it).
@@ -923,7 +997,8 @@ impl BattleState {
             .data
             .units
             .iter()
-            .filter(|u| u.side == unit.side)
+            // Only the army that came: the summoned don't change the mood of the others.
+            .filter(|u| u.side == unit.side && !u.summoned())
             .map(|u| ArmyMember {
                 alignment: u.alignment(),
                 // The army as it came: a stack that died in battle still counts.
@@ -1035,7 +1110,7 @@ impl BattleState {
         &mut self,
         stats: &[(UnitId, InitiativeStats)],
     ) -> Result<(), String> {
-        let ids: BTreeSet<_> = self.data.units.iter().map(|u| u.id).collect();
+        let ids: BTreeSet<_> = self.data.units.iter().filter(|u| !u.forgotten()).map(|u| u.id).collect();
         let supplied: BTreeSet<_> = stats.iter().map(|(id, _)| *id).collect();
         if stats.len() != ids.len() || supplied != ids {
             return Err("provide exactly one initiative input for every unit".into());
@@ -1059,7 +1134,7 @@ impl BattleState {
                 .map_or(Side::Defender, |old| old.last_side),
             entries: Vec::new(),
         };
-        for unit in &self.data.units {
+        for unit in self.data.units.iter().filter(|u| !u.forgotten()) {
             let stat = stats
                 .iter()
                 .find(|(id, _)| *id == unit.id)
@@ -1486,10 +1561,91 @@ impl BattleState {
         self.data.events.push(CombatEvent::Died { unit: id });
         self.clear_effects(id)?;
         self.hero_fell(id)?;
+        // Whoever was summoned leaves no body, unless it comes back by itself at once
+        // (`1f4f70`).
+        let unit = self.unit(id).ok_or("unknown battle unit")?;
+        if (unit.summoned() || unit.fallen() == 0) && !self.will_rise(id) {
+            self.vanish(id)?;
+        }
         if self.data.turns.active == Some(id) {
             self.finish_turn()?;
         }
         Ok(())
+    }
+
+    /// Nothing is left of a dead unit on the field (`1f3be0`).
+    pub(super) fn vanish(&mut self, id: UnitId) -> Result<(), String> {
+        let unit = self.unit_mut(id)?;
+        if unit.alive() {
+            return Err("only the dead vanish".into());
+        }
+        if unit.position.take().is_some() {
+            self.data.field.remove_object(id.0);
+            self.data.events.push(CombatEvent::Vanished { unit: id });
+        }
+        Ok(())
+    }
+
+    /// A dead stack has living creatures again: they take its place on the field, and if it
+    /// hasn't acted in this round, it still can.
+    pub(super) fn stand_up(&mut self, id: UnitId) -> Result<(), String> {
+        let position = self.unit(id).and_then(|u| u.position).ok_or("nothing is left to raise")?;
+        self.data.field.remove_object(id.0);
+        place_unit(&mut self.data.field, id, position, true)?;
+        self.data.events.push(CombatEvent::Rose { unit: id });
+        // If it is a hero, it helps the others again; and everybody's heroes help it.
+        self.refresh_influence()?;
+        let speed = self.speed(id);
+        let turns = &mut self.data.turns;
+        if turns.round > 0 && !turns.completed.contains(&id) && !turns.pending.contains(&id) {
+            turns.pending.push_back(id);
+        }
+        let entry = turns.initiative.as_mut().map(|round| round.entry_mut(id)).transpose()?;
+        if entry.is_some_and(|e| e.stats.speed != speed) {
+            self.set_turn_speed(id, speed)?;
+        }
+        Ok(())
+    }
+
+    /// Put a new unit on the field, in the middle of a round (`1639b0`). It hasn't acted yet,
+    /// so its turn comes in this round, after those who are faster. `stats` tells its speed
+    /// and morale once the unit is in the battle.
+    pub(super) fn add_unit(
+        &mut self,
+        unit: BattleUnit,
+        spell: u8,
+        morale_roll: u8,
+        stats: impl Fn(&BattleState, UnitId) -> Result<InitiativeStats, String>,
+    ) -> Result<(), String> {
+        let (id, position) = (unit.id, unit.position.ok_or("a new unit needs a place")?);
+        if self.data.turns.round == 0 || self.unit(id).is_some() || !unit.summoned() {
+            return Err("this unit can't join the battle now".into());
+        }
+        place_unit(&mut self.data.field, id, position, unit.alive())?;
+        self.data.units.push(unit);
+        self.unit_mut(id)?.update_abilities();
+        self.log(CombatEvent::Appeared { unit: id, spell, position });
+        self.add_effect(id, spell, 0)?;
+        self.refresh_influence()?;
+        self.data.turns.pending.push_back(id);
+        if self.data.turns.initiative.is_some() {
+            let side = self.unit(id).ok_or("unknown battle unit")?.controller();
+            let stats = stats(self, id)?;
+            let entry = UnitInitiative { unit: id, side, stats, morale_roll, waiting: false, defending: false };
+            self.log(CombatEvent::JoinedRound { entry: entry.clone() });
+            if let Some(round) = self.data.turns.initiative.as_mut() {
+                round.entries.push(entry);
+            }
+        }
+        Ok(())
+    }
+
+    /// An ID nobody in this battle has had. It may be above the modulus of the battle's dice,
+    /// which are thrown by the remainder then.
+    pub(super) fn new_id(&self) -> Result<UnitId, String> {
+        let units = self.data.units.iter().map(|u| u.id.0).max().unwrap_or(0);
+        let objects = occupied_ids(&self.data.field).last().copied().unwrap_or(0);
+        units.max(objects).checked_add(1).map(UnitId).ok_or_else(|| "battle unit IDs exhausted".into())
     }
 
     /// Dice and their observable counters belong to the battle. Record each
@@ -1547,14 +1703,13 @@ impl BattleState {
         let mut ids = BTreeSet::new();
         let mut slots = [[None; SLOTS]; 2];
         for unit in &data.units {
-            if unit.id.0 == 0 || !ids.insert(unit.id) || unit.slot >= SLOTS || unit.facing >= 8 {
+            if unit.id.0 == 0 || !ids.insert(unit.id) || unit.slot.is_some_and(|s| s >= SLOTS) || unit.facing >= 8 {
                 return Err("invalid or duplicate battle unit identity".into());
             }
-            if slots[side_index(unit.side)][unit.slot]
-                .replace(unit.id)
-                .is_some()
-            {
-                return Err("two battle units share an army slot".into());
+            if let Some(slot) = unit.slot {
+                if slots[side_index(unit.side)][slot].replace(unit.id).is_some() {
+                    return Err("two battle units share an army slot".into());
+                }
             }
             let Body { initial_count, count, wounds, pending_damage, permanent_deaths, shots, .. } = unit.body;
             let (hit_points, full_shots) = (unit.hit_points(), unit.full_shots());
@@ -1592,7 +1747,7 @@ impl BattleState {
             return Err("each side needs at least one battle participant".into());
         }
         let random = data.random.snapshot();
-        if ids.iter().any(|id| id.0 >= random.id_modulus) {
+        if data.units.iter().any(|u| !u.summoned() && u.id.0 >= random.id_modulus) {
             return Err("battle unit IDs exceed the combat RNG modulus".into());
         }
         // Check every repeated scenery identity has consistent flags, and each
@@ -1691,7 +1846,9 @@ impl BattleState {
         }
         if let Some(initiative) = &turns.initiative {
             let native_ids: BTreeSet<_> = initiative.entries.iter().map(|e| e.unit).collect();
-            if turns.round == 0 || native_ids != ids || native_ids.len() != initiative.entries.len()
+            // Of the summoned, those destroyed in an earlier round aren't there any more.
+            let missing = data.units.iter().any(|u| !u.forgotten() && !native_ids.contains(&u.id));
+            if turns.round == 0 || missing || !native_ids.is_subset(&ids) || native_ids.len() != initiative.entries.len()
             {
                 return Err("invalid initiative participants".into());
             }
@@ -1733,6 +1890,9 @@ impl BattleState {
         let mut controllers: BTreeMap<UnitId, Side> = data.units.iter().map(|u| (u.id, u.side)).collect();
         let mut native: Option<RoundInitiative> = None;
         let mut native_round = false;
+        // Who is in the battle at each moment: the armies, and those who come and go.
+        let mut present: Vec<UnitId> = data.units.iter().filter(|u| !u.summoned()).map(|u| u.id).collect();
+        let mut appeared = 0;
         let mut rolls = BTreeMap::new();
         for event in &data.events {
             match event {
@@ -1755,17 +1915,16 @@ impl BattleState {
                     let expected_side = native.as_ref().map_or(Side::Defender, |old| old.last_side);
                     if native_round
                         || state.last_side != expected_side
-                        || state.entries.len() != data.units.len()
+                        || state.entries.len() != present.len()
                     {
                         return Err("invalid initiative start event".into());
                     }
-                    for (entry, unit) in state.entries.iter().zip(&data.units) {
+                    for (entry, &unit) in state.entries.iter().zip(&present) {
                         let defending = native
                             .as_ref()
                             .and_then(|old| old.entries.iter().find(|e| e.unit == entry.unit))
                             .is_some_and(|e| e.defending);
-                        if entry.unit != unit.id
-                            || controllers.get(&unit.id) != Some(&entry.side)
+                        if entry.unit != unit || controllers.get(&unit) != Some(&entry.side)
                             || entry.waiting
                             || entry.defending != defending
                             || rolls.get(&entry.unit) != Some(&entry.morale_roll)
@@ -1776,6 +1935,32 @@ impl BattleState {
                     }
                     native = Some(state.clone());
                     native_round = true;
+                }
+                CombatEvent::Appeared { unit, .. } => {
+                    let summoned = data.units.iter().any(|u| u.id == *unit && u.summoned());
+                    if !summoned || present.contains(unit) {
+                        return Err("this unit can't appear in the battle".into());
+                    }
+                    present.push(*unit);
+                    appeared += 1;
+                }
+                CombatEvent::Vanished { unit } => {
+                    let summoned = data.units.iter().any(|u| u.id == *unit && u.summoned());
+                    present.retain(|id| id != unit || !summoned);
+                }
+                CombatEvent::JoinedRound { entry } if native_round => {
+                    let round = native.as_mut().expect("native round event exists");
+                    if round.entries.iter().any(|e| e.unit == entry.unit)
+                        || present.last() != Some(&entry.unit)
+                        || controllers.get(&entry.unit) != Some(&entry.side)
+                        || entry.waiting
+                        || entry.defending
+                        || rolls.get(&entry.unit) != Some(&entry.morale_roll)
+                    {
+                        return Err("a new unit joined the round in a wrong way".into());
+                    }
+                    morale_result(entry.stats.morale, entry.morale_roll)?;
+                    round.entries.push(entry.clone());
                 }
                 CombatEvent::TurnStarted { unit } if native_round => {
                     let round = native.as_mut().expect("native round event exists");
@@ -1817,11 +2002,15 @@ impl BattleState {
                 }
                 CombatEvent::Waited { .. }
                 | CombatEvent::Defended { .. }
+                | CombatEvent::JoinedRound { .. }
                 | CombatEvent::TurnSpeedChanged { .. } => {
                     return Err("native action outside initiative round".into())
                 }
                 _ => {}
             }
+        }
+        if appeared != data.units.iter().filter(|u| u.summoned()).count() {
+            return Err("summoned units do not match the battle log".into());
         }
         if !native_round {
             native = None;
@@ -1837,7 +2026,7 @@ impl BattleState {
         }
         for event in &data.events {
             let valid = match event {
-                CombatEvent::Deployed { unit, position } => {
+                CombatEvent::Deployed { unit, position } | CombatEvent::Appeared { unit, position, .. } => {
                     ids.contains(unit) && position.size != 0
                 }
                 CombatEvent::TurnStarted { unit }
@@ -1858,7 +2047,12 @@ impl BattleState {
                 | CombatEvent::EffectRemoved { unit, .. }
                 | CombatEvent::TurnSkipped { unit, .. }
                 | CombatEvent::SpellPointsTaken { unit, .. }
-                | CombatEvent::Healed { unit, .. } => ids.contains(unit),
+                | CombatEvent::Healed { unit, .. }
+                | CombatEvent::Reinforced { unit, .. }
+                | CombatEvent::Rose { unit }
+                | CombatEvent::BodiesUsed { unit, .. }
+                | CombatEvent::Vanished { unit } => ids.contains(unit),
+                CombatEvent::JoinedRound { entry } => ids.contains(&entry.unit),
                 CombatEvent::SpellCast { unit, target, .. } => {
                     ids.contains(unit) && target.unit().is_none_or(|t| ids.contains(&t))
                 }

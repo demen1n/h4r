@@ -77,7 +77,9 @@ pub mod effect {
     pub const RAISE_SKELETONS: u8 = 0x7d;
     pub const RAISE_VAMPIRES: u8 = 0x7e;
     pub const RAY_OF_SUFFERING: u8 = 0x80;
+    pub const REBIRTH: u8 = 0x81;
     pub const REGENERATION: u8 = 0x83;
+    pub const RESURRECTION: u8 = 0x85;
     pub const SANCTUARY: u8 = 0x89;
     pub const SHORT_HYPNOTISM: u8 = 0x8a;
     pub const SLAYER: u8 = 0x8c;
@@ -132,6 +134,8 @@ pub mod flag {
     /// Spells of the mind. Enables the caster's negate_mind_immunity exception to target-kind checks.
     pub const NEGATE_MIND_IMMUNITY_APPLIES: u32 = 0x200000;
     pub const RESISTIBLE: u32 = 0x800000;
+    /// Works on the dead too.
+    pub const BODIES: u32 = 0x0800_0000;
     pub const RESISTIBLE_BETWEEN_SIDES: u32 = 0x1000000;
 }
 

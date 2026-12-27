@@ -81,7 +81,7 @@ fn creation_owns_sparse_armies_heroes_field_and_stats() {
     let state = BattleState::from_armies(&attacker, &defender, &table, ground.clone(), 77).unwrap();
     assert_eq!([attacker.clone(), defender.clone()], originals);
     assert_eq!(state.units().len(), 2);
-    assert_eq!(state.units()[0].slot, 5);
+    assert_eq!(state.units()[0].slot, Some(5));
     assert_eq!(state.units()[0].side, Side::Attacker);
     assert_ne!(state.units()[0].id, UnitId(1));
     assert_eq!(state.armies()[0].slots[0], None);

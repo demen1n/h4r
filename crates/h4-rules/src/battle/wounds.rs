@@ -102,6 +102,19 @@ pub fn resolve_damage(
     })
 }
 
+/// Who comes back when a stack with `fallen` creatures that can still be raised gets `amount`
+/// hit points (`1f34a0`): (creatures back, wounds healed). Bringing a creature back takes a
+/// whole creature's hit points; the wounds of the top one stay on the new top one, less what
+/// is left of the amount. The second number can be negative: then the last one back isn't
+/// whole.
+pub fn revive(fallen: i32, wounds: i32, hit_points: i32, amount: i32) -> (i32, i32) {
+    let wanted = (i64::from(hit_points) - i64::from(wounds) - 1 + i64::from(amount)) / i64::from(hit_points);
+    // Not more than `fallen`, so it fits.
+    let revived = wanted.clamp(0, i64::from(fallen.max(0)));
+    let rest = i64::from(amount) - revived * i64::from(hit_points);
+    (revived as i32, rest.min(i64::from(wounds)) as i32)
+}
+
 /// The wounds of a creature whose hit points went down from `before` to `now` (`1f1f80`):
 /// the same share of them, rounded down.
 pub fn rescale(wounds: i32, before: i32, now: i32) -> i32 {

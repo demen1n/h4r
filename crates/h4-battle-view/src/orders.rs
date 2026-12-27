@@ -2,7 +2,7 @@
 //! action did, in words. No drawing here.
 
 use h4_rules::battle::after_hit::AfterHit;
-use h4_rules::battle::action::{Action, ActionReport, Options, StrikeOption};
+use h4_rules::battle::action::{Action, ActionReport, Options, Performed, StrikeOption};
 use h4_rules::battle::area_shot::cell_center;
 use h4_rules::battle::area_spells::SpellTarget;
 use h4_rules::battle::casting::{Aim, SpellOption};
@@ -10,7 +10,7 @@ use h4_rules::battle::attack_angles::angle_difference;
 use h4_rules::battle::melee::Striker;
 use h4_rules::battle::melee_command::StrikeReport;
 use h4_rules::battle::move_command::AttackOrder;
-use h4_rules::battle::state::{BattleState, CombatEvent, UnitId, UnitKind};
+use h4_rules::battle::state::{BattleState, BattleUnit, CombatEvent, UnitId, UnitKind, UnitPosition};
 use h4_rules::battlefield::CombatFootprint;
 use h4_rules::heroes::BASE_CLASSES;
 use h4_rules::spells::KEYWORDS as SPELLS;
@@ -21,6 +21,18 @@ pub fn unit_at(battle: &BattleState, cell: (i32, i32)) -> Option<UnitId> {
         let p = u.position?;
         (u.alive() && CombatFootprint { size: p.size }.contains(cell.0 - p.at.0, cell.1 - p.at.1)).then_some(u.id)
     })
+}
+
+/// Of these units, the one a click on a cell means: the living one there, otherwise the body
+/// that lies on top.
+fn target_at(battle: &BattleState, cell: (i32, i32), targets: &[UnitId]) -> Option<UnitId> {
+    let living = unit_at(battle, cell).filter(|id| targets.contains(id));
+    let body_there = |u: &&BattleUnit| {
+        let covers = |p: UnitPosition| CombatFootprint { size: p.size }.contains(cell.0 - p.at.0, cell.1 - p.at.1);
+        !u.alive() && targets.contains(&u.id) && u.position.is_some_and(covers)
+    };
+    // The later ones are drawn over the earlier.
+    living.or_else(|| battle.units().iter().rev().find(body_there).map(|u| u.id))
 }
 
 /// A click on the field.
@@ -181,7 +193,7 @@ pub fn preview(battle: &BattleState, options: &Options, click: Click) -> Option<
 
 /// What the chosen spell is aimed at when a cell is clicked.
 fn spell_target(battle: &BattleState, options: &Options, option: &SpellOption, click: Click) -> Option<SpellTarget> {
-    let on_unit = || unit_at(battle, click.cell).filter(|t| option.targets.contains(t));
+    let on_unit = || target_at(battle, click.cell, &option.targets);
     match option.aim {
         Aim::Unit => on_unit().map(SpellTarget::Unit),
         Aim::All | Aim::Caster => Some(SpellTarget::Nobody),
@@ -238,10 +250,12 @@ fn whom(battle: &BattleState, who: UnitId, hit: &[UnitId]) -> String {
     }
 }
 
-/// A unit and how much of it is left: "orc x30", "archer level 5 (40/60 hp)".
+/// A unit and how much of it is left: "orc x30", "dead orc x30" for those who can be raised,
+/// "archer level 5 (40/60 hp)".
 pub fn name(battle: &BattleState, id: UnitId) -> String {
     let Some(unit) = battle.unit(id) else { return format!("unit {}", id.0) };
     match &unit.kind {
+        UnitKind::Creature { stats, .. } if !unit.alive() => format!("dead {} x{}", stats.keyword, unit.fallen()),
         UnitKind::Creature { stats, .. } => format!("{} x{}", stats.keyword, unit.body.count),
         UnitKind::Hero { hero, stats } => {
             let class = BASE_CLASSES.get(hero.class).map_or("hero", |c| c.keyword);
@@ -250,8 +264,22 @@ pub fn name(battle: &BattleState, id: UnitId) -> String {
     }
 }
 
+/// What a unit is, without how much of it is left: that has changed since.
+fn kind(battle: &BattleState, id: UnitId) -> &str {
+    match battle.unit(id).map(|u| &u.kind) {
+        Some(UnitKind::Creature { stats, .. }) => &stats.keyword,
+        Some(UnitKind::Hero { hero, .. }) => BASE_CLASSES.get(hero.class).map_or("hero", |c| c.keyword),
+        None => "a unit",
+    }
+}
+
 /// An action's result in words, to follow the acting unit's name.
-pub fn describe(battle: &BattleState, report: &ActionReport) -> String {
+pub fn describe(battle: &BattleState, done: &Performed) -> String {
+    let reborn: String = done.reborn.iter().map(|r| format!("; {} is reborn", name(battle, r.caster))).collect();
+    what_happened(battle, &done.report) + &reborn
+}
+
+fn what_happened(battle: &BattleState, report: &ActionReport) -> String {
     match report {
         ActionReport::Waited => "waits".into(),
         ActionReport::Defended => "defends".into(),
@@ -301,12 +329,14 @@ fn spell_result(battle: &BattleState, after: &AfterHit) -> String {
     match after {
         AfterHit::Effect { unit, effect } => format!("{} on {}", spell_name(*effect), name(battle, *unit)),
         AfterHit::Damage { unit, losses, .. } | AfterHit::Killed { unit, losses, .. } => {
-            format!("{} loses {} hit points, {} killed", name(battle, *unit), losses.damage, losses.killed)
+            format!("{} loses {} hit points, {} killed", kind(battle, *unit), losses.damage, losses.killed)
         }
         AfterHit::Healed { unit, revived, healed } => {
             format!("{}: {revived} back, {healed} hit points healed", name(battle, *unit))
         }
         AfterHit::Resisted { unit } => format!("{} resists", name(battle, *unit)),
+        AfterHit::Appeared { unit, .. } => format!("{} appears", name(battle, *unit)),
+        AfterHit::Vanished { .. } => "no bodies are left".into(),
     }
 }
 
@@ -322,6 +352,7 @@ fn after_hit(s: &StrikeReport, after: &AfterHit) -> String {
         AfterHit::Resisted { .. } => "resisted".into(),
         AfterHit::Killed { losses, .. } => format!("{} devoured", losses.killed),
         AfterHit::Healed { revived, healed, .. } => format!("drinks: {revived} back, {healed} hit points healed"),
+        AfterHit::Appeared { .. } | AfterHit::Vanished { .. } => String::new(), // no blow does these
     }
 }
 
@@ -333,8 +364,9 @@ pub fn turn_news(battle: &BattleState, events: &[CombatEvent]) -> Vec<String> {
         .filter_map(|event| match event {
             CombatEvent::DamageApplied { unit, damage, killed, count, .. } => {
                 let end = if *count == 0 { ", nobody is left" } else { "" };
-                Some(format!("{}: poison, {damage} damage, {killed} killed{end}", name(battle, *unit)))
+                Some(format!("{}: poison, {damage} damage, {killed} killed{end}", kind(battle, *unit)))
             }
+            CombatEvent::Rose { unit } => Some(format!("{} is reborn", name(battle, *unit))),
             CombatEvent::TurnSkipped { unit, effect } => {
                 Some(format!("{} can't act: {}", name(battle, *unit), spell_name(*effect)))
             }

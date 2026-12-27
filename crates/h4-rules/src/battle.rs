@@ -36,6 +36,7 @@ pub mod scenery;
 pub mod shooting;
 pub mod start;
 pub mod state;
+pub mod summoning;
 pub mod terrain_costs;
 pub mod threats;
 pub mod unit_effects;

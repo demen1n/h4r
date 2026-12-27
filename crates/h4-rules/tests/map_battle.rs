@@ -117,7 +117,7 @@ fn a_person_and_the_computer_take_turns() {
         assert_eq!(battle.begin_turn().unwrap(), Some(unit), "asking again doesn't skip a turn");
         if battle.battle.unit(unit).unwrap().side == Side::Attacker {
             let options = options(&battle.battle).unwrap();
-            let report = perform(&mut battle.battle, &options, Action::Defend).unwrap();
+            let report = perform(&mut battle.battle, &options, Action::Defend).unwrap().report;
             assert_eq!(report, ActionReport::Defended);
             defended += 1;
         } else {

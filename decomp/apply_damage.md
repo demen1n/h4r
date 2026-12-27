@@ -93,7 +93,7 @@ last_killed = killed
 `n = min(n, number)`; `last_killed = n`; `number −= n`; если стало 0 — `wounds = 0`,
 иначе раны верхнего существа остаются. `wounds::kill`, `BattleState::kill`.
 
-## Лечение и воскрешение (`1f34a0`; не реализовано, записано для заклинаний)
+## Лечение и воскрешение (`1f34a0`; порт — `battle::wounds::revive`)
 
 ```
 revived = (hp − wounds − 1 + amount) / hp

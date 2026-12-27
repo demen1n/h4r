@@ -17,7 +17,7 @@ use super::area_spells::half;
 use super::influence::Influence;
 use super::initiative::defending_defense;
 use super::state::{BattleState, BattleUnit, CombatEvent, UnitId, UnitKind};
-use super::wounds::rescale;
+use super::wounds::{self, rescale};
 use crate::artifact_effects::{worn_effects, Does, Whom};
 use crate::damage::ability;
 use crate::effects::{effect, flag, Effectiveness, ImmunityFilters, ResistanceGate};
@@ -76,6 +76,11 @@ const LIFE_BY_MAGIC: [u8; 7] = [
 
 /// Magic resistance by mastery of the skill, without the skill first (VA `0x989264`).
 const RESISTANCE_BY_SKILL: [i32; 6] = [0, 30, 50, 70, 80, 100];
+
+/// The spells whose creatures any dispelling destroys.
+pub(super) fn makes_undead_or_phantom(id: u8) -> bool {
+    matches!(id, effect::ANIMATE_DEAD | effect::DEATH_CALL | effect::CLONE | effect::ILLUSIONARY_ALLY)
+}
 
 /// How many turns an effect lasts (`1efdd0`); most last until the battle ends.
 fn duration(id: u8) -> u8 {
@@ -407,12 +412,17 @@ impl BattleState {
     /// on, resistance, and whether it is there already. `caster` is `None` for effects
     /// that come from an ability by themselves.
     ///
-    /// Not here: the conditions of spells that nothing in these rules casts yet, and dead
-    /// targets.
+    /// Not here: the conditions of spells that nothing in these rules casts yet.
     pub fn can_be_affected(&self, caster: Option<UnitId>, id: u8, target: UnitId) -> bool {
         let (Some(record), Some(unit)) = (self.spells().get(id).copied(), self.unit(target)) else { return false };
         let caster = caster.and_then(|c| self.unit(c));
-        if !unit.alive() || unit.body.influence.immunities.contains(&id) {
+        if !unit.alive() && record.flags & flag::BODIES == 0 {
+            return false;
+        }
+        if self.is_undone_by_dispelling(id, unit) {
+            return true;
+        }
+        if unit.body.influence.immunities.contains(&id) {
             return false;
         }
         // Nobody drinks its own life.
@@ -451,6 +461,7 @@ impl BattleState {
             && immunities.allows_target_kind()
             && gate.allows()
             && self.makes_sense(id, unit, immunities)
+            && self.can_give_life(caster.map(|c| c.id), id, unit)
             && meant_for_it
             && is_new
     }
@@ -811,17 +822,9 @@ impl BattleState {
     pub(super) fn heal(&mut self, unit: UnitId, amount: i32, revive: bool) -> Result<(i32, i32), String> {
         let target = self.unit_mut(unit)?;
         let hit_points = target.hit_points();
+        let fallen = if revive { target.fallen() } else { 0 };
         let body = &mut target.body;
-        let revived = if revive {
-            let fallen = (body.initial_count - body.permanent_deaths - body.count).max(0);
-            ((hit_points - body.wounds - 1 + amount) / hit_points).clamp(0, fallen)
-        } else {
-            0
-        };
-        // Bringing a creature back takes a whole creature's hit points; the wounds of the
-        // top one stay on the new top one, less what is left of the amount. That can be
-        // negative: then the last one back isn't whole.
-        let healed = (amount - revived * hit_points).min(body.wounds);
+        let (revived, healed) = wounds::revive(fallen, body.wounds, hit_points, amount);
         body.wounds -= healed;
         body.count += revived;
         if revived != 0 || healed != 0 {

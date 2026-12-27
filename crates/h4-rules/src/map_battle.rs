@@ -12,7 +12,7 @@
 use h4_state::army::ArmyId;
 use h4_state::GameState;
 
-use crate::battle::action::{next_turn, options, perform, ActionReport};
+use crate::battle::action::{next_turn, options, perform, Performed};
 use crate::battle::ground::{BattleGround, BattlePlace};
 use crate::battle::ground_heights::Heights;
 use crate::battle::scenery::Scenery;
@@ -87,7 +87,7 @@ impl MapBattle {
 
     /// Play one unit's turn by the computer and tell what it did. Does nothing when the
     /// battle is over. Errors are as in [`MapBattle::begin_turn`].
-    pub fn play_turn(&mut self) -> Result<Option<ActionReport>, String> {
+    pub fn play_turn(&mut self) -> Result<Option<Performed>, String> {
         if self.begin_turn()?.is_none() {
             return Ok(None);
         }

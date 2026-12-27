@@ -63,7 +63,7 @@ fn native_deployment_and_compaction_vectors() {
                 (
                     u.id,
                     if usize::from(u.side == Side::Defender) == side {
-                        sizes[u.slot]
+                        sizes[u.slot.unwrap()]
                     } else {
                         4
                     },

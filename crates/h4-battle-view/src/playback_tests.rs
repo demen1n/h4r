@@ -492,3 +492,57 @@ fn an_explosion_hurts_at_once() {
     assert!(playback.spells().is_empty(), "no picture over the unit");
     assert_eq!(playback.shown(t).unwrap().number, 48);
 }
+
+#[test]
+fn a_newcomer_is_seen_when_the_spell_is_cast_and_the_dead_stand_up() {
+    let (mut state, a, t) = battle(50, 50);
+    let cast = |after| {
+        let (spell, target) = (effect::RESURRECTION, SpellTarget::Unit(t));
+        ActionReport::Cast(CastReport { caster: a, spell, cost: 5, target, walked: None, bursts: Vec::new(), after })
+    };
+    let before = state.clone();
+    state.kill(t, 50).unwrap();
+    // The unit that comes is one that the playback hasn't seen yet.
+    let mut playback = Playback::new(&state);
+    playback.shown.remove(&t);
+    playback.play(&cast(vec![AfterHit::Appeared { unit: t, spell: effect::CLONE }]));
+    playback.update(&before, &mut Fixture, 0.15);
+    assert!(playback.shown(t).is_none());
+    playback.update(&before, &mut Fixture, 0.06);
+    assert_eq!(playback.shown(t).unwrap().number, 50);
+
+    // The dead go through their fall backwards.
+    let mut playback = Playback::new(&state);
+    assert!(!playback.shown(t).unwrap().alive);
+    playback.play(&cast(vec![AfterHit::Healed { unit: t, revived: 50, healed: 0 }]));
+    let mut frames = Vec::new();
+    watch(&mut playback, &before, |p| {
+        let shown = p.shown(t).unwrap();
+        if let (true, Some(("die", frame))) = (shown.alive, shown.action) {
+            frames.push(frame);
+        }
+    });
+    frames.dedup();
+    assert_eq!(frames.iter().rev().take(6).copied().collect::<Vec<_>>(), [0, 1, 2, 3, 4, 5]);
+    assert_eq!(playback.shown(t).unwrap().action, None);
+
+    // Used up, the bodies are gone.
+    let mut playback = Playback::new(&state);
+    playback.play(&cast(vec![AfterHit::Vanished { unit: t }]));
+    playback.update(&state, &mut Fixture, 0.21);
+    assert!(playback.shown(t).is_none());
+}
+
+#[test]
+fn whoever_is_reborn_falls_first() {
+    let (mut state, a, t) = battle(50, 50);
+    let mut playback = Playback::new(&state);
+    let report = melee_attack(&mut state, a, t, &MeleeContext::default()).unwrap();
+    playback.play(&struck(report));
+    let after = vec![AfterHit::Healed { unit: t, revived: 3, healed: 0 }];
+    let (spell, target) = (effect::REBIRTH, SpellTarget::Nobody);
+    playback.play_rebirths(&[CastReport { caster: t, spell, cost: 5, target, walked: None, bursts: Vec::new(), after }]);
+    let mut spells = Vec::new();
+    watch(&mut playback, &state, |p| spells.extend(p.spells().iter().map(|s| s.spell)));
+    assert!(spells.contains(&effect::REBIRTH));
+}

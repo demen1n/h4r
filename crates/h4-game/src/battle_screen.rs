@@ -13,7 +13,7 @@ use h4_battle_view::orders::{
 };
 use h4_battle_view::view::{BattleView, Layout, Marks};
 use h4_formats::archive::Resources;
-use h4_rules::battle::action::{options, perform, Action, ActionReport, Options};
+use h4_rules::battle::action::{options, perform, Action, ActionReport, Performed, Options};
 use h4_rules::battle::area_spells::SpellTarget;
 use h4_rules::battle::casting::{Aim, SpellOption};
 use h4_rules::battle::state::{BattleState, UnitId, UnitKind};
@@ -258,11 +258,11 @@ impl BattleScreen {
     }
 
     /// Tell what an action did and start playing it.
-    fn show(&mut self, battle: &MapBattle, unit: UnitId, who: &str, report: &ActionReport) {
-        self.acting = Some((unit, action_text(report)));
-        self.say(format!("{who} {}", describe(&battle.battle, report)));
+    fn show(&mut self, battle: &MapBattle, unit: UnitId, who: &str, done: &Performed) {
+        self.acting = Some((unit, action_text(&done.report)));
+        self.say(format!("{who} {}", describe(&battle.battle, done)));
         self.since_action = 0.;
-        self.view.play(report);
+        self.view.play(done);
         if self.settings.unattended {
             self.view.skip(&battle.battle);
         }

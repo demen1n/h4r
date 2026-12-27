@@ -15,6 +15,7 @@ use super::state::BattleState;
 use crate::battlefield::PlacedObstacle;
 use crate::creatures::CreatureStats;
 use crate::obstacle_placement::{ObstacleWeights, PlacerContext};
+use crate::battle::summoning::Summon;
 use crate::spells::SpellTable;
 
 /// What a battle needs from the game's files.
@@ -61,6 +62,13 @@ pub fn start(
         Some(s) => battle.place_scenery(s.models, s.weights, &PlacerContext::default(), s.segments)?,
         None => Scenery::default(),
     };
+
+    // Ask the files now for those who may come later.
+    let summon = |creature: usize| {
+        let stats = creatures.get(creature).ok_or_else(|| format!("missing creature stats for {creature}"))?.clone();
+        Ok(Summon { creature, size: (files.footprint)(&stats.keyword)?, stats })
+    };
+    battle.set_summons(battle.summonable().into_iter().map(summon).collect::<Result<_, String>>()?);
 
     let mut sizes = Vec::new();
     for unit in battle.units() {

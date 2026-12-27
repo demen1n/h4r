@@ -30,6 +30,8 @@ pub struct SpellRecord {
     pub cost: i32,
     /// Can be cast in a battle.
     pub in_battle: bool,
+    /// The creature it summons or raises, a number of [`crate::creatures::KEYWORDS`].
+    pub creature: Option<usize>,
 }
 
 impl SpellRecord {
@@ -79,7 +81,8 @@ pub struct SpellTable {
 }
 
 /// The flag each yes/no column sets (`4643a0`).
-const FLAG_COLUMNS: [(&str, u32); 17] = [
+const FLAG_COLUMNS: [(&str, u32); 18] = [
+    ("Bodies", flag::BODIES),
     ("Blessing", flag::BLESSING),
     ("Curse", flag::CURSE),
     ("Damage", flag::DAMAGE),
@@ -112,6 +115,7 @@ impl SpellTable {
         let (keyword, school, base) = (column("Keyword")?, column("Alignment")?, column("Base")?);
         let (increase, per_level) = (column("Increase")?, column("Per Level")?);
         let (level, cost, in_battle) = (column("Level")?, column("Cost")?, column("Combat")?);
+        let creature = column("Summoned Creature")?;
         let ids: HashMap<String, usize> = KEYWORDS.iter().enumerate().map(|(id, k)| (k.to_lowercase(), id)).collect();
 
         let mut records = vec![SpellRecord::default(); KEYWORDS.len()];
@@ -134,6 +138,11 @@ impl SpellTable {
                 level: u8::try_from(number(level)?).map_err(|_| format!("table.Spells: bad level of {}", KEYWORDS[id]))?,
                 cost: number(cost)?,
                 in_battle: !cell(in_battle).is_empty(),
+                creature: match cell(creature).to_lowercase() {
+                    none if none.is_empty() => None,
+                    // A few spells that were cut summon creatures that were cut too.
+                    name => crate::creatures::KEYWORDS.iter().position(|k| *k == name),
+                },
             };
         }
         Ok(SpellTable { records })
@@ -225,7 +234,7 @@ mod tests {
     #[test]
     fn reads_flags_by_column_title() {
         let row = |cells: &[&str]| cells.iter().map(|c| c.to_string()).collect::<Vec<_>>();
-        let mut titles = vec!["Keyword", "Alignment", "Base", "Increase", "Per Level", "Level", "Cost", "Combat"];
+        let mut titles = vec!["Keyword", "Alignment", "Base", "Increase", "Per Level", "Level", "Cost", "Combat", "Summoned Creature"];
         titles.extend(FLAG_COLUMNS.iter().map(|c| c.0));
         let mut poison = vec![""; titles.len()];
         poison[..8].copy_from_slice(&["Poison", "Death", "10", "1", "2", "1", "3", "x"]);
@@ -234,7 +243,7 @@ mod tests {
         }
         let table = Table { rows: vec![row(&[]), row(&titles), row(&poison), row(&["a cut spell"])] };
         let spells = SpellTable::from_table(&table).unwrap();
-        let expected = SpellRecord { flags: flag::CURSE | flag::DAMAGE | flag::RESISTIBLE, school: Some(2), base: 10, increase: 1, per_level: 2, level: 1, cost: 3, in_battle: true };
+        let expected = SpellRecord { flags: flag::CURSE | flag::DAMAGE | flag::RESISTIBLE, school: Some(2), base: 10, increase: 1, per_level: 2, level: 1, cost: 3, in_battle: true, creature: None };
         assert_eq!(spells.get(crate::effects::effect::POISON), Some(&expected));
         assert_eq!(spells.creature_power(crate::effects::effect::POISON), 0);
         assert_eq!(spells.picture(crate::effects::effect::POISON), Some(("icons.spells.death".into(), "poison")));
