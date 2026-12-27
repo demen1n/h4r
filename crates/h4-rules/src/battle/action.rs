@@ -149,18 +149,7 @@ struct PreparedMover {
 impl PreparedMover {
     fn new(battle: &BattleState, id: UnitId) -> Result<Self, String> {
         let unit = battle.unit(id).ok_or("unknown battle unit")?;
-        let movement = battle.movement_points(id, &MoveModifiers {
-            army_bonus: battle.aura(id).movement,
-            artifact_bonus: match &unit.kind {
-                UnitKind::Hero { hero, .. } => artifact_effects::sum(hero, |does| match does {
-                    Does::CombatMovement(n) => Some(n),
-                    _ => None,
-                }),
-                UnitKind::Creature { .. } => 0,
-            },
-            effects: unit.effect_ids(),
-            ..Default::default()
-        })?;
+        let movement = movement_of(battle, id)?;
         let size = battle.unit(id).and_then(|u| u.position).ok_or("the unit is not on the field")?.size;
         let mut bits = HashMap::new();
         for x in 0..battle.field().row_count() as i32 {
@@ -200,6 +189,23 @@ impl PreparedMover {
             ..MoveRules::plain(self.movement)
         }
     }
+}
+
+/// The movement a unit has in a turn as the battle stands now.
+pub fn movement_of(battle: &BattleState, id: UnitId) -> Result<i32, String> {
+    let unit = battle.unit(id).ok_or("unknown battle unit")?;
+    battle.movement_points(id, &MoveModifiers {
+        army_bonus: battle.aura(id).movement,
+        artifact_bonus: match &unit.kind {
+            UnitKind::Hero { hero, .. } => artifact_effects::sum(hero, |does| match does {
+                Does::CombatMovement(n) => Some(n),
+                _ => None,
+            }),
+            UnitKind::Creature { .. } => 0,
+        },
+        effects: unit.effect_ids(),
+        ..Default::default()
+    })
 }
 
 fn abilities_of(battle: &BattleState, id: UnitId) -> Vec<u8> {
@@ -338,6 +344,32 @@ pub fn teleport_paths(battle: &BattleState, unit: UnitId) -> Result<PathSearch, 
     search_for(battle, unit, &rules, zones(battle, unit)?)
 }
 
+/// Whether a unit fits in at a place, a footprint corner. Path searches also go over places
+/// that are taken.
+pub fn place_is_free(battle: &BattleState, unit: UnitId, at: (i32, i32)) -> bool {
+    battle.unit(unit).and_then(|u| u.position).is_some_and(|p| battle.can_deploy(unit, UnitPosition { at, ..p }))
+}
+
+/// In how many turns any unit, not only the active one, gets to strike somebody: at most 4.
+/// `None` if it can't get to anybody.
+pub fn turns_to_strike(battle: &BattleState, unit: UnitId) -> Result<Option<i32>, String> {
+    let mover = PreparedMover::new(battle, unit)?;
+    let rules = mover.rules();
+    let paths = search_for(battle, unit, &rules, zones(battle, unit)?)?;
+    let me = battle.unit(unit).ok_or("unknown battle unit")?;
+    let from = me.position.ok_or("the unit is not on the field")?.at;
+    let mut best: Option<i32> = None;
+    for enemy in battle.units().iter().filter(|u| u.controller() != me.controller() && u.alive() && u.position.is_some()) {
+        for place in attack_positions_on(battle, &paths, unit, enemy.id, &rules)? {
+            let turns = turns_to_reach(&paths, from, place.at, mover.movement);
+            if turns > 0 && best.is_none_or(|best| turns < best) {
+                best = Some(turns);
+            }
+        }
+    }
+    Ok(best)
+}
+
 /// The place a unit goes to when a cell is pointed at: the cheapest one from which it covers
 /// the cell. `None` if there is none or it stands there already.
 pub fn place_covering(paths: &PathSearch, cell: (i32, i32)) -> Option<(i32, i32)> {
@@ -415,10 +447,8 @@ fn perform_unchecked(battle: &mut BattleState, options: &Options, action: Action
                     option.targets.contains(&unit) && battle.can_push(unit, direction)
                 }
                 (Aim::Teleport, SpellTarget::Teleport { unit, to }) => {
-                    // The search also goes over places that are taken.
-                    let is_free = |place| battle.can_deploy(unit, UnitPosition { at: to, ..place });
                     option.targets.contains(&unit)
-                        && battle.unit(unit).and_then(|u| u.position).is_some_and(is_free)
+                        && place_is_free(battle, unit, to)
                         && teleport_paths(battle, unit)?.map.cell(to).is_some_and(|c| c.flags & flags::REACHED != 0)
                 }
                 (Aim::Martyr, SpellTarget::Martyr { martyr, ward }) => {

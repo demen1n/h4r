@@ -1,5 +1,5 @@
 //! Whole battles with the game's own creatures and spells, where both sides summon, raise and
-//! resurrect, or guard their units and rob the enemy. Skips itself without the game.
+//! resurrect, guard their units and rob the enemy, or move units about. Skips itself without the game.
 
 use h4_formats::archive::{data_dir, Resources};
 use h4_formats::combat_actor::CombatActorModel;
@@ -42,10 +42,23 @@ const GUARDING_SPELLS: [&str; 10] = [
     "stoneskin",
 ];
 
+const MOVING_SPELLS: [&str; 5] = ["displacement", "quicksand", "raise skeletons", "sacred ground", "teleport"];
+
 #[test]
 fn battles_of_summoners_end_and_can_be_saved_at_any_moment() {
     let Some((_, reborn, vanished)) = fight(&LIFE_SPELLS, true) else { return };
     assert!(reborn > 0 && vanished > 0);
+}
+
+#[test]
+fn battles_of_movers_end_and_can_be_saved_at_any_moment() {
+    let Some((cast, ..)) = fight(&MOVING_SPELLS, false) else { return };
+    // Not sacred ground: both sides raise the dead here, so it's no better for either. And
+    // whoever can teleport hardly needs displacement.
+    for name in ["quicksand", "teleport"] {
+        let id = spells::KEYWORDS.iter().position(|k| *k == name).unwrap();
+        assert!(cast[id] > 0, "nobody cast {name}");
+    }
 }
 
 #[test]

@@ -380,6 +380,14 @@ impl BattleState {
         }
     }
 
+    /// Whether a living unit has a spell that makes undead of bodies, and the points for it.
+    pub fn can_raise_dead(&self, caster: UnitId) -> bool {
+        let Some(unit) = self.unit(caster).filter(|u| u.alive()) else { return false };
+        let raises = |spell: &u8| rules_of(*spell).is_some_and(|r| r.works == Works::Raise);
+        let mut known = self.known_spells(caster).into_iter().filter(raises);
+        known.any(|spell| self.spell_cost(caster, spell) <= unit.body.spell_points)
+    }
+
     /// Everything a unit can cast now: what it knows and can pay for, if there is somebody to
     /// cast it on.
     pub fn castable(&self, caster: UnitId) -> Result<Vec<SpellOption>, String> {
