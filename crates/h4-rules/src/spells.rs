@@ -21,6 +21,53 @@ pub struct SpellRecord {
     pub school: Option<u8>,
     /// Strength (`Base`), for example points of damage. 0 if the spell has none.
     pub base: i32,
+    /// It grows by `increase` for every `per_level` levels of the hero who casts it.
+    pub increase: i32,
+    pub per_level: i32,
+    /// 1..=5; 0 for effects nobody casts.
+    pub level: u8,
+    /// Spell points.
+    pub cost: i32,
+    /// Can be cast in a battle.
+    pub in_battle: bool,
+}
+
+impl SpellRecord {
+    /// The strength of the spell cast by a hero of this level (`465490`); `percent` is what
+    /// skills add, 100 for nothing. A creature has no level: 0.
+    pub fn power(&self, level: i32, percent: i32) -> i32 {
+        let (base, percent) = (i64::from(self.base), i64::from(percent));
+        let power = if self.increase == 0 || self.per_level == 0 {
+            base * percent / 100
+        } else {
+            let per_level = i64::from(self.per_level);
+            (base * per_level + i64::from(self.increase) * i64::from(level)) * percent / (per_level * 100)
+        };
+        i32::try_from(power).unwrap_or(i32::MAX)
+    }
+}
+
+/// The spells creatures cast in battle (static initializer `2569f0`; the table of the game
+/// doesn't tell). They need no skill for it.
+const SPELLS_OF_CREATURES: [(usize, &[u8]); 13] = [
+    (1, &[0x85]),                               // archangel: resurrection
+    (15, &[0xa0]),                              // archdevil: summon ice demon
+    (21, &[0x15, 0x29, 0x2b, 0x45]),            // faerie dragon: confusion, fire ring, fireball, lightning
+    (24, &[0x16, 0x3f, 0x40, 0x69, 0x90, 0x94]), // genie: cowardice, ice bolt, illusionary ally...
+    (34, &[0x30]),                              // leprechaun: fortune
+    (35, &[0x17, 0x48, 0x6d, 0x6f, 0x7d]),      // mage: curse, magic fist, blur, poison, raise skeletons
+    (43, &[0xb4]),                              // nightmare: terror
+    (45, &[0x0d]),                              // ogre mage: bloodlust
+    (48, &[0x81]),                              // phoenix: rebirth
+    (51, &[0x94]),                              // satyr: spiritual fervor
+    (62, &[0x3f, 0x7b, 0x8d, 0xb9]),            // water elemental: ice bolt, quicksand, slow, weakness
+    (68, &[0x05, 0x41, 0x51, 0x60]),            // evil sorceress: banish, implosion, mass cancellation, mass slow
+    (70, &[0xb4]),                              // dark champion: terror
+];
+
+/// What a creature can cast; by its number.
+pub fn spells_of_creature(creature: usize) -> &'static [u8] {
+    SPELLS_OF_CREATURES.iter().find(|(c, _)| *c == creature).map_or(&[], |(_, spells)| spells)
 }
 
 /// All spells by number. Empty when a battle was made without the game's table: then no
@@ -32,7 +79,7 @@ pub struct SpellTable {
 }
 
 /// The flag each yes/no column sets (`4643a0`).
-const FLAG_COLUMNS: [(&str, u32); 16] = [
+const FLAG_COLUMNS: [(&str, u32); 17] = [
     ("Blessing", flag::BLESSING),
     ("Curse", flag::CURSE),
     ("Damage", flag::DAMAGE),
@@ -46,6 +93,7 @@ const FLAG_COLUMNS: [(&str, u32); 16] = [
     ("Cold", flag::COLD),
     ("Fire", flag::FIRE),
     ("Fear", flag::BLOCKED_BY_BERSERK),
+    ("Line of Sight", flag::LINE_OF_SIGHT),
     ("Mind", flag::NEGATE_MIND_IMMUNITY_APPLIES),
     ("Resisted", flag::RESISTIBLE),
     ("Resisted if Enemy", flag::RESISTIBLE_BETWEEN_SIDES),
@@ -62,6 +110,8 @@ impl SpellTable {
             .map(|&(title, bit)| Ok((column(title)?, bit)))
             .collect::<Result<Vec<_>, String>>()?;
         let (keyword, school, base) = (column("Keyword")?, column("Alignment")?, column("Base")?);
+        let (increase, per_level) = (column("Increase")?, column("Per Level")?);
+        let (level, cost, in_battle) = (column("Level")?, column("Cost")?, column("Combat")?);
         let ids: HashMap<String, usize> = KEYWORDS.iter().enumerate().map(|(id, k)| (k.to_lowercase(), id)).collect();
 
         let mut records = vec![SpellRecord::default(); KEYWORDS.len()];
@@ -71,13 +121,19 @@ impl SpellTable {
             // number for them.
             let Some(&id) = ids.get(&cell(keyword).to_lowercase()) else { continue };
             let name = cell(school).to_lowercase();
+            let number = |column: usize| match cell(column) {
+                "" => Ok(0),
+                text => text.parse::<i32>().map_err(|_| format!("table.Spells: {text:?} of {} is not a number", KEYWORDS[id])),
+            };
             records[id] = SpellRecord {
                 flags: flags.iter().filter(|&&(c, _)| !cell(c).is_empty()).fold(0, |all, &(_, bit)| all | bit),
                 school: SCHOOLS.iter().position(|s| *s == name).map(|i| i as u8),
-                base: match cell(base) {
-                    "" => 0,
-                    number => number.parse().map_err(|_| format!("table.Spells: bad base {number:?} of {}", KEYWORDS[id]))?,
-                },
+                base: number(base)?,
+                increase: number(increase)?,
+                per_level: number(per_level)?,
+                level: u8::try_from(number(level)?).map_err(|_| format!("table.Spells: bad level of {}", KEYWORDS[id]))?,
+                cost: number(cost)?,
+                in_battle: !cell(in_battle).is_empty(),
             };
         }
         Ok(SpellTable { records })
@@ -110,10 +166,10 @@ impl SpellTable {
         Some((format!("icons.spells.{school}"), KEYWORDS.get(usize::from(spell))?))
     }
 
-    /// How strong the spell is when a creature uses it (`23d8c0`, `465490`): the base of
-    /// the table. Damage and summoning grow with the creature's own `Spell Power` and
-    /// number instead; that belongs to the casters (#76), none of the abilities that work
-    /// by themselves after a blow has any, so here it is 0.
+    /// How strong a spell is that comes from a blow by itself: the base of the table. Damage
+    /// and summoning go by the creature's `Spell Power`, which none of those that have such
+    /// abilities has, so for them it is 0. For spells that are cast see
+    /// [`crate::battle::state::BattleState::spell_power`].
     pub fn creature_power(&self, spell: u8) -> i32 {
         match self.get(spell) {
             Some(record) if record.flags & (flag::DAMAGE | flag::SUMMONING) == 0 => record.base,
@@ -169,20 +225,23 @@ mod tests {
     #[test]
     fn reads_flags_by_column_title() {
         let row = |cells: &[&str]| cells.iter().map(|c| c.to_string()).collect::<Vec<_>>();
-        let mut titles = vec!["Keyword", "Alignment", "Base"];
+        let mut titles = vec!["Keyword", "Alignment", "Base", "Increase", "Per Level", "Level", "Cost", "Combat"];
         titles.extend(FLAG_COLUMNS.iter().map(|c| c.0));
         let mut poison = vec![""; titles.len()];
-        (poison[0], poison[1], poison[2]) = ("Poison", "Death", "10");
+        poison[..8].copy_from_slice(&["Poison", "Death", "10", "1", "2", "1", "3", "x"]);
         for flag in ["Curse", "Damage", "Resisted"] {
             poison[titles.iter().position(|t| *t == flag).unwrap()] = "x";
         }
         let table = Table { rows: vec![row(&[]), row(&titles), row(&poison), row(&["a cut spell"])] };
         let spells = SpellTable::from_table(&table).unwrap();
-        let expected = SpellRecord { flags: flag::CURSE | flag::DAMAGE | flag::RESISTIBLE, school: Some(2), base: 10 };
+        let expected = SpellRecord { flags: flag::CURSE | flag::DAMAGE | flag::RESISTIBLE, school: Some(2), base: 10, increase: 1, per_level: 2, level: 1, cost: 3, in_battle: true };
         assert_eq!(spells.get(crate::effects::effect::POISON), Some(&expected));
         assert_eq!(spells.creature_power(crate::effects::effect::POISON), 0);
         assert_eq!(spells.picture(crate::effects::effect::POISON), Some(("icons.spells.death".into(), "poison")));
         assert_eq!(spells.picture(crate::effects::effect::BLOCK), None);
         assert_eq!(spells.get(0), Some(&SpellRecord::default()));
+        // 10 and a half for each of five levels, and a fifth more
+        assert_eq!(expected.power(5, 120), 15);
+        assert_eq!(SpellRecord { base: 10, ..SpellRecord::default() }.power(5, 120), 12);
     }
 }

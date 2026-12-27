@@ -1,0 +1,525 @@
+//! Casting spells in battle (`decomp/combat_magic.md`): who can cast what, what it costs, how
+//! strong it is, whom it may be aimed at and what it does.
+//!
+//! In the exe every group of spells is a class of its own. The ordinary ones differ in little,
+//! so here a spell is a line of [`rules_of`]: what it does to one unit ([`Works`]), on whom
+//! ([`Aim`]), and for a mass spell which single spell it repeats. Spells that aren't in that
+//! list (summoning, areas, resurrection...) can't be cast yet: [`BattleState::castable`]
+//! leaves them out.
+
+use super::after_hit::AfterHit;
+use super::facing;
+use super::fire_field::{position_in_sixteenths, BattleFire};
+use super::path_prepare::angle;
+use super::shooting::{footprint_center, trace_line_of_fire, LineOfFire};
+use super::state::{BattleState, BattleUnit, CombatEvent, UnitId, UnitKind};
+use super::unit_effects::{damage_through, spell, HEALED_AWAY};
+use crate::abilities;
+use crate::effects::{effect, flag};
+use crate::magic::SCHOOL_SKILLS;
+use crate::spells::spells_of_creature;
+
+/// The skill that makes the spells of each school stronger (VA `0x989014`).
+const POWER_SKILLS: [u8; 5] = [22, 25, 28, 31, 34];
+/// Sorcery, which makes damaging spells stronger still.
+const SORCERY: u8 = 32;
+/// What it adds, percent: without the skill, basic .. grandmaster (VA `0x989110`).
+const SORCERY_BONUS: [i32; 6] = [0, 20, 40, 60, 80, 100];
+
+/// Damage for each spell point spent under a spell shackle (`211ec0`).
+const SHACKLE_DAMAGE: i32 = 10;
+
+/// Whom a spell is aimed at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Aim {
+    /// One unit of the caster's choice.
+    Unit,
+    /// Everybody it works on, at once.
+    All,
+    /// Only the one who casts it.
+    Caster,
+}
+
+/// What a spell does to a unit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Works {
+    /// Leaves an effect, if it gets past the resistance (`2145c0`).
+    Effect,
+    /// Damage, less by the resistance (`21ae60`, `21a310`).
+    Damage,
+    /// Poison and plague: resistance makes them weaker (`21b500`, `38e6b0`).
+    Sickness,
+    /// Kills outright (`21d1b0`).
+    Death,
+    /// Heals wounds (`21bd10`).
+    Bandage,
+    /// Heals wounds and takes sickness off (`21c1d0`).
+    Heal,
+    /// Takes curses off (`21c5b0`).
+    Exorcism,
+    /// Damage, half of which goes to the caster (`38eff0`).
+    Drain,
+}
+
+/// How a spell is cast.
+struct Rules {
+    aim: Aim,
+    works: Works,
+    /// The spell whose conditions each unit has to meet and whose effect stays on it: a mass
+    /// spell is a single one cast on many (pairs at VA `0x98bf08`).
+    single: u8,
+    /// A magic mirror sends it back. It doesn't if the spell isn't aimed at anybody.
+    mirrored: bool,
+}
+
+/// `None` for a spell these rules don't have yet.
+fn rules_of(id: u8) -> Option<Rules> {
+    let on = |aim, works, single| Some(Rules { aim, works, single, mirrored: aim == Aim::Unit });
+    let mass = |works, single| Some(Rules { aim: Aim::All, works, single, mirrored: true });
+    match id {
+        effect::ANTI_MAGIC
+        | effect::BERSERK
+        | effect::BLESS
+        | effect::BLIND
+        | effect::BLOODLUST
+        | effect::CANCELLATION
+        | effect::CONFUSION
+        | effect::CURSE
+        | effect::DISPEL
+        | effect::DRAGON_STRENGTH
+        | effect::FEAR
+        | effect::FIREBREATHING
+        | effect::FIRST_STRIKE
+        | effect::FLIGHT
+        | effect::FORGETFULNESS
+        | effect::FORTUNE
+        | effect::GIANT_STRENGTH
+        | effect::HASTE
+        | effect::HOLY_ARMOR
+        | effect::HOLY_RETRIBUTION
+        | effect::HYPNOTIZE
+        | effect::MAGIC_LEECH
+        | effect::MAGIC_MIRROR
+        | effect::MISFORTUNE
+        | effect::NATURE_HASTE
+        | effect::ORDER_SLOW
+        | effect::PAIN_MIRROR
+        | effect::BLUR
+        | effect::POWER_DRAIN
+        | effect::PRECISION
+        | effect::PROTECTION_FROM_CHAOS
+        | effect::PROTECTION_FROM_DEATH
+        | effect::PROTECTION_FROM_NATURE
+        | effect::PROTECTION_FROM_ORDER
+        | effect::RAY_OF_SUFFERING
+        | REFLEXES
+        | effect::REGENERATION
+        | effect::SLAYER
+        | effect::SLOW
+        | effect::SNAKE_STRIKE
+        | effect::SONG_OF_PEACE
+        | effect::SORROW
+        | effect::SPELL_SHACKLE
+        | effect::SPIRITUAL_FERVOR
+        | effect::STONESKIN
+        | effect::SUMMON_STINKBUG
+        | effect::TERRAIN_WALK
+        | effect::TERROR
+        | effect::VAMPIRIC_TOUCH
+        | effect::WEAKNESS => on(Aim::Unit, Works::Effect, id),
+        effect::CELESTIAL_ARMOR => on(Aim::Caster, Works::Effect, id),
+        effect::DIVINE_PROTECTION | effect::EVIL_HOUR | effect::MANA_FLARE | effect::PRAYER => {
+            on(Aim::All, Works::Effect, id)
+        }
+        // disintegrate, fire bolt, holy word, ice bolt, implosion, lightning, magic arrow, magic fist
+        0x1a | 0x27 | spell::HOLY_WORD | 0x3f | 0x41 | effect::LIGHTNING | 0x47 | 0x48 => {
+            on(Aim::Unit, Works::Damage, id)
+        }
+        effect::POISON => on(Aim::Unit, Works::Sickness, id),
+        effect::PLAGUE => on(Aim::All, Works::Sickness, id),
+        effect::LIFE_DRAIN => on(Aim::All, Works::Drain, id),
+        spell::HAND_OF_DEATH => on(Aim::Unit, Works::Death, id),
+        spell::BIND_WOUND => on(Aim::Unit, Works::Bandage, id),
+        spell::HEAL => on(Aim::Unit, Works::Heal, id),
+        spell::EXORCISM => on(Aim::Unit, Works::Exorcism, id),
+        0x50 => mass(Works::Effect, effect::BLESS),
+        0x51 => mass(Works::Effect, effect::CANCELLATION),
+        0x52 => mass(Works::Effect, effect::CURSE),
+        0x53 => mass(Works::Effect, effect::DISPEL),
+        0x54 => mass(Works::Exorcism, spell::EXORCISM),
+        0x55 => mass(Works::Effect, effect::FIRST_STRIKE),
+        0x56 => mass(Works::Effect, effect::FORTUNE),
+        0x57 => mass(Works::Effect, effect::NATURE_HASTE),
+        0x58 => mass(Works::Heal, spell::HEAL),
+        0x59 => mass(Works::Effect, effect::MISFORTUNE),
+        0x5a => mass(Works::Effect, effect::PRECISION),
+        0x5b => mass(Works::Effect, effect::PROTECTION_FROM_CHAOS),
+        0x5c => mass(Works::Effect, effect::PROTECTION_FROM_DEATH),
+        0x5d => mass(Works::Effect, effect::PROTECTION_FROM_NATURE),
+        0x5e => mass(Works::Effect, effect::PROTECTION_FROM_ORDER),
+        0x5f => mass(Works::Effect, effect::SLAYER),
+        0x60 => mass(Works::Effect, effect::ORDER_SLOW),
+        0x61 => mass(Works::Effect, effect::SNAKE_STRIKE),
+        0x62 => mass(Works::Effect, effect::SORROW),
+        0x63 => mass(Works::Effect, effect::SPIRITUAL_FERVOR),
+        0x64 => mass(Works::Effect, effect::WEAKNESS),
+        0x7f => mass(Works::Effect, effect::BLUR),
+        // bloodfrenzy, divine aura, divine retribution, greater forgetfulness
+        0x0c => mass(Works::Effect, effect::BLOODLUST),
+        0x1d => mass(Works::Effect, effect::HOLY_ARMOR),
+        0x20 => mass(Works::Damage, spell::HOLY_WORD),
+        0x34 => mass(Works::Effect, effect::FORGETFULNESS),
+        _ => None,
+    }
+}
+
+/// `reflexes`: one blow more.
+const REFLEXES: u8 = 0x82;
+
+/// Whether these rules can cast the spell at all. A book may have others.
+pub fn has_rules(spell: u8) -> bool {
+    rules_of(spell).is_some()
+}
+
+/// A spell the active unit can cast now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SpellOption {
+    pub spell: u8,
+    /// Spell points it takes.
+    pub cost: i32,
+    /// Its strength: damage, hit points healed, creatures killed. 0 if it has none.
+    pub power: i32,
+    pub aim: Aim,
+    /// Whom it can be aimed at; for [`Aim::All`] everybody it is going to work on. Never
+    /// empty.
+    pub targets: Vec<UnitId>,
+}
+
+/// What came of a spell.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CastReport {
+    pub caster: UnitId,
+    pub spell: u8,
+    pub cost: i32,
+    /// For [`Aim::Unit`].
+    pub target: Option<UnitId>,
+    /// What it did, in order.
+    pub after: Vec<AfterHit>,
+}
+
+impl BattleState {
+    /// The spells a unit has for battles, by number (`32dba0`, `256cc0`). A hero also needs
+    /// the skill of the school. What books and scrolls add isn't here (#107).
+    pub fn known_spells(&self, id: UnitId) -> Vec<u8> {
+        let Some(unit) = self.unit(id) else { return Vec::new() };
+        let known: Vec<u8> = match &unit.kind {
+            UnitKind::Creature { creature, .. } => spells_of_creature(*creature).to_vec(),
+            UnitKind::Hero { hero, .. } => {
+                let skilled = |spell: &u8| {
+                    self.spells().get(*spell).is_some_and(|record| {
+                        let skill = record.school.map(|school| SCHOOL_SKILLS as u8 + school);
+                        let mastery = skill.and_then(|s| hero.skills.get(&s)).map_or(0, |m| m + 1);
+                        record.level <= mastery
+                    })
+                };
+                hero.spells.iter().copied().filter(skilled).collect()
+            }
+        };
+        known.into_iter().filter(|&s| self.spells().get(s).is_some_and(|r| r.in_battle)).collect()
+    }
+
+    /// Spell points a unit pays for a spell (`1eb9c0`).
+    pub fn spell_cost(&self, caster: UnitId, spell: u8) -> i32 {
+        let (Some(unit), Some(record)) = (self.unit(caster), self.spells().get(spell)) else { return 0 };
+        let mut cost = record.cost;
+        for dearer in [effect::POWER_DRAIN, effect::MAGIC_LEECH] {
+            if unit.has_effect(dearer) {
+                cost += record.cost;
+            }
+        }
+        if unit.has_effect(effect::MANA_FLARE) {
+            cost -= 2;
+        }
+        cost.max(1)
+    }
+
+    /// How strong a spell of this unit is: damage, hit points, creatures (heroes `32db20`,
+    /// creatures `23d8c0`).
+    pub fn spell_power(&self, caster: UnitId, spell: u8) -> i32 {
+        let (Some(unit), Some(record)) = (self.unit(caster), self.spells().get(spell)) else { return 0 };
+        match &unit.kind {
+            UnitKind::Hero { hero, .. } => {
+                // One more than the mastery, 0 without the skill.
+                let step = |skill: u8| hero.skills.get(&skill).map_or(0, |&m| usize::from(m) + 1);
+                let skill = record.school.and_then(|s| POWER_SKILLS.get(usize::from(s)));
+                let mut percent = 100 + 20 * skill.map_or(0, |&s| step(s) as i32);
+                if record.flags & flag::DAMAGE != 0 {
+                    percent += SORCERY_BONUS[step(SORCERY).min(5)];
+                }
+                record.power(i32::try_from(hero.level).unwrap_or(i32::MAX), percent)
+            }
+            // A stack casts as one, and what hurts grows with its number.
+            UnitKind::Creature { stats, .. } if record.flags & (flag::DAMAGE | flag::SUMMONING) != 0 => {
+                record.power(0, stats.spell_power.saturating_mul(unit.body.count))
+            }
+            UnitKind::Creature { .. } => record.power(0, 100),
+        }
+    }
+
+    /// Everything a unit can cast now: what it knows and can pay for, if there is somebody to
+    /// cast it on.
+    pub fn castable(&self, caster: UnitId) -> Result<Vec<SpellOption>, String> {
+        let points = self.unit(caster).ok_or("unknown battle unit")?.body.spell_points;
+        let mut options = Vec::new();
+        for spell in self.known_spells(caster) {
+            let (Some(rules), cost) = (rules_of(spell), self.spell_cost(caster, spell)) else { continue };
+            if cost > points {
+                continue;
+            }
+            let works_on = |target: UnitId| match rules.aim {
+                Aim::Unit => self.can_aim_spell(caster, spell, target),
+                Aim::All => self.can_be_affected(Some(caster), rules.single, target),
+                Aim::Caster => target == caster && self.can_be_affected(Some(caster), spell, caster),
+            };
+            let targets: Vec<UnitId> = self.units().iter().map(|u| u.id).filter(|&id| works_on(id)).collect();
+            if !targets.is_empty() {
+                options.push(SpellOption { spell, cost, power: self.spell_power(caster, spell), aim: rules.aim, targets });
+            }
+        }
+        Ok(options)
+    }
+
+    /// Whether the caster may choose this target (`1b73d0`): it works there, it isn't a
+    /// kindness to an enemy or harm to a friend, and the caster sees the target if the spell
+    /// needs that.
+    fn can_aim_spell(&self, caster: UnitId, spell: u8, target: UnitId) -> bool {
+        if !self.can_be_affected(Some(caster), spell, target) {
+            return false;
+        }
+        let (Some(from), Some(to)) = (self.unit(caster), self.unit(target)) else { return false };
+        let friends = from.controller() == to.controller();
+        let harms = self.spells().has(spell, flag::CURSE | flag::DAMAGE | flag::SUMMONING);
+        let helps = self.spells().has(spell, flag::BLESSING | flag::SUMMONING);
+        if if friends { !helps } else { !harms } {
+            return false;
+        }
+        // `1f52f0`: a coward doesn't touch an enemy who has no fewer hit points.
+        if !friends && from.has_effect(effect::COWARDICE) && from.total_hits() <= to.total_hits() {
+            return false;
+        }
+        !self.spells().has(spell, flag::LINE_OF_SIGHT) || self.sees(from, to)
+    }
+
+    /// Nothing that stops a shot stands between two units, and nobody else either (`170690`).
+    fn sees(&self, from: &BattleUnit, to: &BattleUnit) -> bool {
+        if from.id == to.id {
+            return true;
+        }
+        let (Some(a), Some(b)) = (middle(from), middle(to)) else { return false };
+        let effects = |id| self.unit(id).map_or(Vec::new(), |u| u.effect_ids().into_iter().map(u16::from).collect());
+        let field = BattleFire { state: self, effects: &effects };
+        let (hit, line) = trace_line_of_fire(&field, from.id, a, b, false, Some(to.id));
+        line != LineOfFire::Blocked && hit == Some(to.id)
+    }
+
+    /// The caster pays for a spell (`211ec0`) and casts it (`214510`, `38d1f0`). `target` only
+    /// for [`Aim::Unit`]. Whether it may do so is [`BattleState::castable`]; the caller has
+    /// asked.
+    pub(super) fn cast(&mut self, caster: UnitId, spell: u8, target: Option<UnitId>) -> Result<CastReport, String> {
+        let rules = rules_of(spell).ok_or("this spell can't be cast yet")?;
+        let (cost, power) = (self.spell_cost(caster, spell), self.spell_power(caster, spell));
+        let unit = self.unit_mut(caster)?;
+        if cost > unit.body.spell_points {
+            return Err("not enough spell points".into());
+        }
+        unit.body.spell_points -= cost;
+        let targets = match rules.aim {
+            Aim::Unit => vec![target.ok_or("the spell needs a target")?],
+            Aim::All => self.units().iter().map(|u| u.id).collect(),
+            Aim::Caster => vec![caster],
+        };
+        let target = target.filter(|_| rules.aim == Aim::Unit);
+        self.log(CombatEvent::SpellCast { unit: caster, spell, cost, target });
+        if let Some(target) = target.filter(|&t| t != caster) {
+            self.turn_to_cast(caster, target)?;
+        }
+
+        let mut after = Vec::new();
+        let mut drained = 0;
+        for target in targets {
+            if rules.aim == Aim::All && !self.can_be_affected(Some(caster), rules.single, target) {
+                continue;
+            }
+            // Damage can kill the owner of a mirror, which works all the same.
+            let mirror = |state: &BattleState| state.unit(target).is_some_and(|u| u.has_magic_mirror());
+            let had_mirror = rules.works == Works::Damage && mirror(self);
+            let worked = self.cast_on(caster, target, &rules, power, &mut after)?;
+            if rules.works == Works::Drain {
+                drained += worked.unwrap_or(0) / 2;
+            }
+            if rules.mirrored && worked.is_some() && (had_mirror || mirror(self)) {
+                self.reflect(caster, target, spell, &rules, power, &mut after)?;
+            }
+        }
+        if drained > 0 {
+            self.take_life(caster, drained, &mut after)?;
+        }
+        self.pay_others(caster, cost, &mut after)?;
+        Ok(CastReport { caster, spell, cost, target, after })
+    }
+
+    /// The caster turns to the target, only in the four straight directions (`174a90`).
+    fn turn_to_cast(&mut self, caster: UnitId, target: UnitId) -> Result<(), String> {
+        let place = |id: UnitId| self.unit(id).and_then(middle).ok_or("the unit is not on the field");
+        let (from, to) = (place(caster)?, place(target)?);
+        self.turn(caster, facing::quarter(angle((to.0 - from.0, to.1 - from.1))))
+    }
+
+    /// The spell works on one unit. `None` if it did nothing, otherwise the damage it did.
+    fn cast_on(
+        &mut self,
+        caster: UnitId,
+        target: UnitId,
+        rules: &Rules,
+        power: i32,
+        after: &mut Vec<AfterHit>,
+    ) -> Result<Option<i32>, String> {
+        let id = rules.single;
+        let resisted = AfterHit::Resisted { unit: target };
+        match rules.works {
+            Works::Effect => {
+                if !self.gets_through(caster, id, target) {
+                    after.push(resisted);
+                    return Ok(None);
+                }
+                self.add_effect(target, id, power)?;
+                if id == effect::MAGIC_LEECH {
+                    self.unit_mut(target)?.body.leech = Some(caster);
+                }
+                after.push(AfterHit::Effect { unit: target, effect: id });
+            }
+            Works::Damage | Works::Drain => {
+                let damage = self.harm(caster, target, id, power);
+                if damage == 0 {
+                    after.push(resisted);
+                    return Ok(None);
+                }
+                let accepted = self.add_damage(target, damage, false)?;
+                let losses = self.apply_damage(target)?;
+                after.push(AfterHit::Damage { unit: target, effect: id, losses });
+                return Ok(Some(accepted));
+            }
+            Works::Sickness => {
+                let strength = self.harm(caster, target, id, power);
+                if strength == 0 {
+                    after.push(resisted);
+                    return Ok(None);
+                }
+                self.add_effect(target, id, strength)?;
+                after.push(AfterHit::Effect { unit: target, effect: id });
+            }
+            Works::Death => {
+                if !self.gets_through(caster, id, target) {
+                    after.push(resisted);
+                    return Ok(None);
+                }
+                let number = power.min(self.unit(target).map_or(0, |u| u.body.count));
+                let losses = self.kill(target, number)?;
+                after.push(AfterHit::Damage { unit: target, effect: id, losses });
+            }
+            Works::Bandage | Works::Heal => {
+                let (revived, healed) = self.heal(target, power, false)?;
+                if rules.works == Works::Heal {
+                    HEALED_AWAY.into_iter().try_for_each(|sickness| self.remove_effect(target, sickness))?;
+                }
+                after.push(AfterHit::Effect { unit: target, effect: id });
+                after.push(AfterHit::Healed { unit: target, revived, healed });
+            }
+            Works::Exorcism => {
+                let curses = self.unit(target).map_or(Vec::new(), |u| self.curses_to_lift(u));
+                curses.into_iter().try_for_each(|curse| self.remove_effect(target, curse))?;
+                after.push(AfterHit::Effect { unit: target, effect: id });
+            }
+        }
+        Ok(Some(0))
+    }
+
+    /// Damage of a spell after the target's resistance (`ce00`).
+    fn harm(&self, caster: UnitId, target: UnitId, spell: u8, damage: i32) -> i32 {
+        let (Some(from), Some(to)) = (self.unit(caster), self.unit(target)) else { return 0 };
+        let resistance = if from.abilities().contains(&abilities::IGNORE_MAGIC_RESISTANCE) {
+            0
+        } else if from.abilities().contains(&abilities::IGNORE_WARDS) {
+            to.resistance(None)
+        } else {
+            to.resistance(self.spells().get(spell).and_then(|r| r.school))
+        };
+        damage_through(to, resistance, damage)
+    }
+
+    /// A magic mirror sends a curse or damage back with the same strength (`2146f0`,
+    /// `2148e0`), as if its owner had cast the spell: the caster may resist it like anybody.
+    fn reflect(
+        &mut self,
+        caster: UnitId,
+        mirror: UnitId,
+        spell: u8,
+        rules: &Rules,
+        power: i32,
+        after: &mut Vec<AfterHit>,
+    ) -> Result<(), String> {
+        let (Some(from), Some(to)) = (self.unit(caster), self.unit(mirror)) else { return Ok(()) };
+        let comes_back = self.spells().has(spell, flag::CURSE | flag::DAMAGE)
+            && from.controller() != to.controller()
+            && from.alive()
+            && !from.has_effect(rules.single)
+            && self.can_be_affected(None, rules.single, caster);
+        if comes_back {
+            self.cast_on(mirror, caster, rules, power, after)?;
+        }
+        Ok(())
+    }
+
+    /// The life drained from others closes the caster's wounds; the rest protects it for a
+    /// while (`38f2f0`).
+    fn take_life(&mut self, caster: UnitId, amount: i32, after: &mut Vec<AfterHit>) -> Result<(), String> {
+        let (revived, healed) = self.heal(caster, amount, false)?;
+        if healed > 0 {
+            after.push(AfterHit::Healed { unit: caster, revived, healed });
+        }
+        if amount > healed {
+            self.add_effect(caster, effect::LIFE_DRAIN, amount - healed)?;
+            after.push(AfterHit::Effect { unit: caster, effect: effect::LIFE_DRAIN });
+        }
+        Ok(())
+    }
+
+    /// What the enemy has made of the caster's spell points: a leech gets half of them, a
+    /// shackle hurts for each.
+    fn pay_others(&mut self, caster: UnitId, cost: i32, after: &mut Vec<AfterHit>) -> Result<(), String> {
+        // The curses can be gone by now only if the caster is dead.
+        let Some(unit) = self.unit(caster).filter(|u| u.alive()) else { return Ok(()) };
+        let shackled = unit.has_effect(effect::SPELL_SHACKLE);
+        let leech = unit.body.leech.filter(|_| unit.has_effect(effect::MAGIC_LEECH) && cost > 1);
+        if let Some(leech) = leech.filter(|&id| self.unit(id).is_some_and(|u| u.alive())) {
+            let points = cost / 2;
+            self.unit_mut(leech)?.body.spell_points += points;
+            self.log(CombatEvent::SpellPointsTaken { unit: leech, points });
+        }
+        if shackled {
+            let damage = self.harm(caster, caster, effect::SPELL_SHACKLE, cost * SHACKLE_DAMAGE);
+            if damage > 0 {
+                self.add_damage(caster, damage, false)?;
+                let losses = self.apply_damage(caster)?;
+                after.push(AfterHit::Damage { unit: caster, effect: effect::SPELL_SHACKLE, losses });
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The middle of a unit, in 1/16 of a cell.
+fn middle(unit: &BattleUnit) -> Option<(i32, i32)> {
+    let position = unit.position?;
+    Some(footprint_center(position_in_sixteenths(position), i32::from(position.size)))
+}

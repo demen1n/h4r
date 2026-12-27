@@ -38,6 +38,8 @@ fn battle(slots: Vec<Slot>, field: BattlefieldGrid) -> (BattleState, Vec<UnitId>
         speed: 6,
         movement: 20,
         shots: 0,
+        spell_points: 0,
+        spell_power: 0,
         weekly_growth: 10,
         alignment: STRONGHOLD,
         experience: 7,

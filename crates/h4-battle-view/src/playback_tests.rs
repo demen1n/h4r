@@ -1,5 +1,6 @@
 //! The playback with made-up animations: no game data, no window.
 
+use h4_rules::battle::casting::CastReport;
 use h4_rules::battle::melee_command::{melee_attack, ranged_attack, MeleeContext, MeleeReport, RangedContext};
 use h4_rules::battle::state::UnitPosition;
 use h4_rules::battlefield::{BattlefieldGrid, CellSurface};
@@ -61,6 +62,8 @@ fn battle_of(creature: usize, attackers: i32, defenders: i32, there: (i32, i32))
         speed: 6,
         movement: 20,
         shots: 8,
+        spell_points: 0,
+        spell_power: 0,
         weekly_growth: 10,
         alignment: 0,
         experience: 7,
@@ -327,7 +330,7 @@ fn tints(playback: &mut Playback, state: &BattleState, unit: UnitId) -> Vec<Opti
 fn a_frozen_unit_turns_blue_little_by_little_and_stays_so() {
     let (mut state, mut playback, _, t) =
         blow_with(|_, t| vec![AfterHit::Effect { unit: t, effect: effect::FROZEN }]);
-    let curse = h4_rules::spells::SpellRecord { flags: u32::MAX, school: None, base: 0 };
+    let curse = h4_rules::spells::SpellRecord { flags: u32::MAX, school: None, base: 0, ..Default::default() };
     state.set_spells(h4_rules::spells::SpellTable::from_records(&[(effect::FROZEN, curse)]));
     state.add_effect(t, effect::FROZEN, 0).unwrap();
     let seen = tints(&mut playback, &state, t);
@@ -423,4 +426,24 @@ fn the_stoned_are_told_once() {
     let told = told(&mut playback, &state);
     assert_eq!(told.last(), Some(&Message { unit: t, lines: vec![(Icon::Stoned, 2)] }));
     assert_eq!(told.iter().filter(|m| m.lines[0].0 == Icon::Stoned).count(), 1);
+}
+
+#[test]
+fn a_spell_works_when_it_is_cast() {
+    let (mut state, a, t) = battle(50, 50);
+    let mut playback = Playback::new(&state);
+    state.add_damage(t, 25, false).unwrap();
+    let losses = state.apply_damage(t).unwrap();
+    let after = vec![AfterHit::Damage { unit: t, effect: effect::LIGHTNING, losses }, AfterHit::Resisted { unit: a }];
+    playback.play(&ActionReport::Cast(CastReport { caster: a, spell: effect::LIGHTNING, cost: 2, target: Some(t), after }));
+    playback.update(&state, &mut Fixture, 0.15);
+    assert_eq!(playback.shown(a).unwrap().action, Some(("cast_spell", 2)));
+    assert!(playback.spells().is_empty());
+    playback.update(&state, &mut Fixture, 0.06);
+    assert_eq!(playback.spells().iter().map(|s| s.unit).collect::<Vec<_>>(), [t]);
+    // The losses show when the picture is over.
+    assert_eq!(playback.shown(t).unwrap().number, 50);
+    let messages = told(&mut playback, &state);
+    assert_eq!(messages, [Message { unit: t, lines: vec![(Icon::Damage, 25), (Icon::Deaths, 2)] }]);
+    assert_eq!(playback.shown(t).unwrap().number, 48);
 }

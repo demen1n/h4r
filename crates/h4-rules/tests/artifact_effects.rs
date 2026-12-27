@@ -116,6 +116,8 @@ fn creature() -> CreatureStats {
         speed: 6,
         movement: 5,
         shots: 0,
+        spell_points: 0,
+        spell_power: 0,
         weekly_growth: 10,
         alignment: 5,
         experience: 7,

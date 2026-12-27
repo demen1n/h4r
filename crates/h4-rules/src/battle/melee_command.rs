@@ -184,15 +184,21 @@ fn fighter(state: &BattleState, id: UnitId, rules: &StackRules, ranged: bool) ->
             defense_reduction,
             school: rules.school,
             abilities: rules.abilities.clone(),
-            giant_bonus_effect: false,
+            giant_bonus_effect: effects.contains(&effect::SLAYER),
         },
         defender: Defender {
             id: id.0,
             defense_basic,
             defense_bonus,
             abilities: rules.abilities.clone(),
-            warded_against: Vec::new(),
-            giant: false,
+            // The wards against the other schools are among the abilities.
+            warded_against: [(effect::PROTECTION_FROM_ORDER, School::Order), (effect::PROTECTION_FROM_NATURE, School::Nature)]
+                .into_iter()
+                .filter(|(ward, _)| effects.contains(ward))
+                .map(|(_, school)| school)
+                .collect(),
+            // `1f60f0`: a creature of the fourth level.
+            giant: matches!(&unit.kind, UnitKind::Creature { stats, .. } if stats.level >= 4),
             total_hit_points: total,
         },
     })

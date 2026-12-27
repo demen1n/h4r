@@ -67,7 +67,9 @@ pub enum AfterHit {
     Damage { unit: UnitId, effect: u8, losses: Losses },
     /// Creatures turned to stone or eaten.
     Killed { unit: UnitId, by_stone: bool, losses: Losses },
-    /// A vampire drank.
+    /// A spell didn't get through its resistance.
+    Resisted { unit: UnitId },
+    /// A vampire drank, or somebody was healed by a spell.
     Healed { unit: UnitId, revived: i32, healed: i32 },
 }
 
@@ -122,6 +124,13 @@ fn resolve_hit(
         if state.can_be_affected(Some(striker), effect::POISON, victim) {
             let halved = has_ability(state, victim, abilities::DEATH_PROTECTION);
             state.add_poison(victim, if halved { poison >> 1 } else { poison })?;
+        }
+    }
+    // `1f2800`: whoever hurts it feels half of the pain.
+    if has_effect(state, victim, effect::PAIN_MIRROR) && state.can_be_affected(None, effect::PAIN_MIRROR, striker) {
+        let pain = (resisted(state, striker, effect::PAIN_MIRROR, damage) + 1) >> 1;
+        if damage > 0 {
+            delayed.push(Delayed::Damage { unit: striker, effect: effect::PAIN_MIRROR, damage: pain });
         }
     }
     if !ranged {
@@ -384,6 +393,10 @@ fn is_alive(state: &BattleState, id: UnitId) -> bool {
 
 fn has_ability(state: &BattleState, id: UnitId, ability: u8) -> bool {
     state.unit(id).is_some_and(|u| u.abilities().contains(&ability))
+}
+
+fn has_effect(state: &BattleState, id: UnitId, effect: u8) -> bool {
+    strength(state, id, effect).is_some()
 }
 
 fn strength(state: &BattleState, id: UnitId, effect: u8) -> Option<i32> {

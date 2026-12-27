@@ -198,6 +198,8 @@ enum Step {
     Walk(MoveReport),
     /// One blow, or two that fall together.
     Blows(Vec<StrikeReport>, &'static str),
+    /// A unit casts a spell, and what comes of it.
+    Cast { caster: UnitId, after: Vec<AfterHit> },
     /// The picture of a spell on a unit; if it takes something from the unit, that is seen
     /// at the end.
     Spell { unit: UnitId, spell: u8, losses: Option<Losses> },
@@ -216,6 +218,8 @@ struct Act {
     fell_on: Option<(i32, i32)>,
     /// What carries the hit to the victim. `None` for a blow.
     missile: Option<Missile>,
+    /// What a spell does, until it is cast.
+    magic: Vec<AfterHit>,
 }
 
 /// A missile on its way. Points are x and y in 1/16 of a cell and the height in pixels.
@@ -400,6 +404,17 @@ impl Playback {
                 self.steps.extend(walked.clone().map(Step::Walk));
                 self.push_blows(melee.strikes.iter(), "melee");
             }
+            ActionReport::Cast(report) => {
+                // The price of a shackle comes when the spell is over.
+                let price = |after: &AfterHit| matches!(after, AfterHit::Damage { effect: effect::SPELL_SHACKLE, .. });
+                let (prices, after) = report.after.iter().copied().partition(price);
+                self.steps.push_back(Step::Cast { caster: report.caster, after });
+                let prices: Vec<_> = prices;
+                self.steps.extend(prices.into_iter().filter_map(|price| match price {
+                    AfterHit::Damage { unit, effect, losses } => Some(Step::Spell { unit, spell: effect, losses: Some(losses) }),
+                    _ => None,
+                }));
+            }
             ActionReport::Shot(report) => self.push_blows(report.shots.iter().map(|s| &s.strike), "ranged"),
         }
     }
@@ -438,7 +453,7 @@ impl Playback {
                     let spell = if by_stone { effect::STONE_GAZE } else { effect::DEVOUR };
                     Some(Step::Spell { unit, spell, losses: Some(losses) })
                 }
-                AfterHit::Effect { .. } | AfterHit::Healed { .. } => None,
+                AfterHit::Effect { .. } | AfterHit::Healed { .. } | AfterHit::Resisted { .. } => None,
             }));
         }
     }
@@ -515,6 +530,13 @@ impl Playback {
                 }
                 Running::Acts(Scene { acts, after, ..Default::default() })
             }
+            Step::Cast { caster, after } => {
+                if let (Some(shown), Some(unit)) = (self.shown.get_mut(&caster), battle.unit(caster)) {
+                    shown.facing = unit.facing;
+                }
+                let act = Act { magic: after, ..self.act(battle, clips, caster, "cast_spell", Vec::new()) };
+                Running::Acts(Scene { acts: vec![act], ..Default::default() })
+            }
             Step::Spell { unit, spell, losses } => {
                 let mut hit = losses.map(|losses| self.hit(battle, unit, &losses));
                 let stoned = spell == effect::STONE_GAZE;
@@ -564,7 +586,7 @@ impl Playback {
         let clip = battle.unit(unit).and_then(|u| clips.clip(u, action, facing));
         // Without an animation the act is over at once, its consequences still happen.
         let clip = clip.unwrap_or(Clip { frames: 0, fps: 10, key_frame: 0 });
-        Act { unit, action, clip, clock: 0., hits, missile: None, fell_on: None }
+        Act { unit, action, clip, clock: 0., hits, missile: None, fell_on: None, magic: Vec::new() }
     }
 
     /// Put the walker where it is at `clock`. Returns whether the walk goes on.
@@ -680,6 +702,18 @@ impl Playback {
             let last = act.clip.frames.saturating_sub(1);
             // The blow lands on its frame, on the last one at the latest.
             if frame >= act.clip.key_frame.min(last) {
+                // A spell works on everybody at the same time.
+                for magic in std::mem::take(&mut act.magic) {
+                    match magic {
+                        AfterHit::Damage { unit, effect, losses } => {
+                            let hit = self.hit(battle, unit, &losses);
+                            flashes.push(flash(clips, unit, effect, Some(hit)));
+                        }
+                        // The picture is that of the spell, which is an effect of its own here.
+                        AfterHit::Healed { unit, revived, healed } => self.show_healed(battle, unit, revived, healed),
+                        other => after.push(other),
+                    }
+                }
                 let hits = std::mem::take(&mut act.hits);
                 // One missile for everybody around a point, otherwise one for each.
                 let together = if act.fell_on.is_some() { hits.len().max(1) } else { 1 };
@@ -733,19 +767,12 @@ impl Playback {
                     }
                     AfterHit::Effect { unit, effect } => flashes.push(flash(clips, unit, effect, None)),
                     AfterHit::Healed { unit, revived, healed } => {
-                        let is_hero = matches!(battle.unit(unit).map(|u| &u.kind), Some(UnitKind::Hero { .. }));
-                        if let Some(shown) = self.shown.get_mut(&unit) {
-                            shown.number += if is_hero { healed } else { revived };
-                        }
-                        // all the hit points it got, with those of whoever came back (`1f34a0`)
-                        let points = healed + revived * battle.unit(unit).map_or(0, |u| u.hit_points());
-                        if points > 0 {
-                            self.messages.push(Message { unit, lines: vec![(Icon::Healing, points)] });
-                        }
+                        self.show_healed(battle, unit, revived, healed);
                         flashes.push(flash(clips, unit, effect::VAMPIRISM, None));
                     }
                     // These have steps of their own.
                     AfterHit::Damage { .. } | AfterHit::Killed { .. } => {}
+                    AfterHit::Resisted { .. } => {}
                 }
             }
         }
@@ -753,6 +780,19 @@ impl Playback {
         *die_later = waiting;
         let ready: Vec<UnitId> = ready;
         acts.extend(ready.into_iter().map(|unit| self.fall(battle, clips, unit)));
+    }
+
+    /// The number of a healed unit, and what it got over it.
+    fn show_healed(&mut self, battle: &BattleState, unit: UnitId, revived: i32, healed: i32) {
+        let is_hero = matches!(battle.unit(unit).map(|u| &u.kind), Some(UnitKind::Hero { .. }));
+        if let Some(shown) = self.shown.get_mut(&unit) {
+            shown.number += if is_hero { healed } else { revived };
+        }
+        // all the hit points it got, with those of whoever came back (`1f34a0`)
+        let points = healed + revived * battle.unit(unit).map_or(0, |u| u.hit_points());
+        if points > 0 {
+            self.messages.push(Message { unit, lines: vec![(Icon::Healing, points)] });
+        }
     }
 
     fn fall(&mut self, battle: &BattleState, clips: &mut dyn Clips, unit: UnitId) -> Act {

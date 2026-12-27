@@ -33,6 +33,8 @@ pub struct Left {
     pub count: i32,
     /// Damage a hero carries away. A creature's wounds are gone after the battle.
     pub wounds: i32,
+    /// Spell points a hero has left. Those of creatures are full again in the next battle.
+    pub spell_points: i32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -222,6 +224,7 @@ fn write_back(army: &mut MapArmy, left: &[Option<Left>; SLOTS], losses: &mut [i3
                     h.wounds = full;
                 } else if (0..full).contains(&left.wounds) {
                     h.wounds = left.wounds;
+                    h.spell_points = left.spell_points;
                 } else {
                     return Err(format!("a living hero with {} wounds of {full}", left.wounds));
                 }

@@ -1,18 +1,22 @@
 //! The spell book of a hero and the book of a mage guild, with the game's own pictures
-//! (`dialog.spell_book`, `dialog.mage_guild.book`). They only show: spells can't be cast yet.
+//! (`dialog.spell_book`, `dialog.mage_guild.book`). On the map they only show; in a battle a
+//! spell is chosen here ([`MagicWindow::open_book`]).
 
 use h4_formats::archive::Resources;
 use h4_rules::magic::{self, SpellInfo, LEVELS};
 use h4_rules::spells::KEYWORDS;
 use h4_state::army::{ArmyId, Slot};
 use h4_state::map::{Content, ObjectId};
-use h4_ui::{Align, Button, ButtonLook, Ink, Layers, Ui};
+use h4_ui::{Align, Button, ButtonLook, Ink, Layers, Response, Ui};
 use macroquad::prelude::{vec2, Color, Rect, Vec2, WHITE};
 
+use crate::fonts::Fonts;
 use crate::texts::Texts;
 use crate::windows::{Scene, WindowOrder};
 
 const SIZE: Vec2 = vec2(800., 600.);
+/// Over the picture of a spell that can't be cast now.
+const UNUSABLE: Color = Color::new(0., 0., 0., 0.55);
 /// Behind the description of a spell.
 const NOTE: Color = Color::new(0.09, 0.07, 0.05, 0.95);
 
@@ -42,8 +46,40 @@ pub struct MagicWindow {
     texts: Texts,
 }
 
-/// The spell under the mouse and on which side of the book it is.
-type Hovered = Option<(u8, bool)>;
+/// Whose book it is and what is in it.
+pub struct Book<'a> {
+    pub owner: &'a str,
+    /// Spell points: now and at most.
+    pub points: (i32, i32),
+    pub known: &'a [u8],
+}
+
+/// What a spell is for the one who holds the book.
+pub struct Facts {
+    pub cost: i32,
+    pub usable: bool,
+    /// Damage and the like; 0 if there is nothing to tell.
+    pub power: i32,
+}
+
+/// What everything in a book is written with and about.
+pub struct Paper<'a> {
+    pub fonts: &'a Fonts,
+    /// By spell number.
+    pub spells: &'a [SpellInfo],
+}
+
+/// A click in an open book.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BookClick {
+    Bookmark(usize),
+    Page(usize),
+    Spell(u8),
+    Close,
+}
+
+/// The spell under the mouse and whether it is on the left side of the book.
+type Hovered = Option<(u8, Facts, bool)>;
 
 impl MagicWindow {
     pub fn load(res: &Resources) -> Result<MagicWindow, String> {
@@ -69,20 +105,41 @@ impl MagicWindow {
         ui: &mut Ui,
     ) -> Option<WindowOrder> {
         let Some(Slot::Hero(hero)) = scene.state.army(army)?.army.slots.get(slot)? else { return None };
+        let paper = Paper { fonts: scene.fonts, spells: &scene.tables.spells };
+        let known: Vec<u8> = hero.spells.iter().copied().collect();
+        let book = Book { owner: &hero.name, points: (hero.spell_points, magic::most_points(hero)), known: &known };
+        let facts = |spell: u8| Facts { cost: paper.spells[usize::from(spell)].cost, usable: true, power: 0 };
+        match self.open_book(&book, (bookmark, page), &facts, &paper, ui)? {
+            BookClick::Bookmark(i) => Some(WindowOrder::Choose(i)),
+            BookClick::Page(page) => Some(WindowOrder::TurnTo(page)),
+            BookClick::Close => Some(WindowOrder::OtherPage),
+            BookClick::Spell(_) => None, // nothing is cast on the map yet (#107)
+        }
+    }
+
+    /// Show an open book and say what was clicked in it.
+    pub fn open_book(
+        &self,
+        book: &Book,
+        (bookmark, page): (usize, usize),
+        facts: &dyn Fn(u8) -> Facts,
+        paper: &Paper,
+        ui: &mut Ui,
+    ) -> Option<BookClick> {
         let corner = corner_of(ui);
         for part in ["Left", "Top", "Right", "Bottom", "Background"] {
             self.book.draw(&ui.screen, part, corner);
         }
 
-        let infos = &scene.tables.spells;
+        let infos = paper.spells;
         let shown = |info: &SpellInfo| match bookmark {
             0 => true,
             6 => info.in_battle,
             7 => info.on_map,
             school => info.school == Some(school - 1),
         };
-        let known: Vec<u8> =
-            magic::in_order(&hero.spells, infos).into_iter().filter(|&s| shown(&infos[usize::from(s)])).collect();
+        let known = magic::in_order(&book.known.iter().copied().collect(), infos);
+        let known: Vec<u8> = known.into_iter().filter(|&s| shown(&infos[usize::from(s)])).collect();
         let last_page = known.len().saturating_sub(1) / ON_PAGE;
         let page = page.min(last_page);
 
@@ -92,19 +149,23 @@ impl MagicWindow {
             // the left page is filled first, row by row
             let (side, place) = (i / 6, i % 6);
             let at = corner + vec2(COLUMNS[side * 2 + place % 2], ROWS[place / 2]);
-            if self.show_known(spell, &infos[usize::from(spell)], at, scene, ui) {
+            let response = self.show_known(spell, &facts(spell), at, paper, ui);
+            if response.hovered {
                 hovered = Some((spell, side == 0));
+            }
+            if response.clicked {
+                order = Some(BookClick::Spell(spell));
             }
         }
 
         self.book.draw(&ui.screen, "Header_Background", corner);
         if let Some(header) = self.book.place("header") {
-            scene.fonts.text.draw_centered(&ui.screen, &hero.name, header.offset(corner), Ink::RAISED);
+            paper.fonts.text.draw_centered(&ui.screen, book.owner, header.offset(corner), Ink::RAISED);
         }
         self.book.draw(&ui.screen, "Points_Frame", corner);
         if let Some(points) = self.book.place("Points_Frame") {
-            let text = format!("{}/{}", hero.spell_points, magic::most_points(hero));
-            scene.fonts.text.draw_centered(&ui.screen, &text, points.offset(corner), Ink::light(WHITE));
+            let text = format!("{}/{}", book.points.0, book.points.1);
+            paper.fonts.text.draw_centered(&ui.screen, &text, points.offset(corner), Ink::light(WHITE));
         }
 
         let mut hint = None;
@@ -114,40 +175,44 @@ impl MagicWindow {
                 hint = self.texts.help("spellbook", name);
             }
             if clicked {
-                order = Some(WindowOrder::Choose(i));
+                order = Some(BookClick::Bookmark(i));
             }
         }
         if page > 0 && self.bookmark("Back", false, corner, ui).1 {
-            order = Some(WindowOrder::TurnTo(page - 1));
+            order = Some(BookClick::Page(page - 1));
         }
         if page < last_page && self.bookmark("Forward", false, corner, ui).1 {
-            order = Some(WindowOrder::TurnTo(page + 1));
+            order = Some(BookClick::Page(page + 1));
         }
         if self.bookmark("Done", false, corner, ui).1 {
-            order = Some(WindowOrder::OtherPage);
+            order = Some(BookClick::Close);
         }
         if let Some(hint) = hint {
             let area = Rect::new(corner.x + 90., corner.y + 470., 270., 60.);
-            note(&hint.name, area, scene, ui);
+            note(&hint.name, area, paper, ui);
         }
-        self.describe(hovered, corner, scene, ui);
+        self.describe(hovered.map(|(spell, left)| (spell, facts(spell), left)), corner, paper, ui);
         order
     }
 
-    /// One spell in the book: its picture, price and name. Tells whether the mouse is over it.
-    fn show_known(&self, spell: u8, info: &SpellInfo, at: Vec2, scene: &Scene, ui: &mut Ui) -> bool {
+    /// One spell in the book: its picture, price and name. One that can't be used is dark.
+    fn show_known(&self, spell: u8, facts: &Facts, at: Vec2, paper: &Paper, ui: &mut Ui) -> Response {
+        let info = &paper.spells[usize::from(spell)];
         // the window describes the first place of the page; all others are the same
         let first = at - vec2(COLUMNS[0], ROWS[0]);
         self.book.draw(&ui.screen, "Name_Background", first);
         self.book.draw(&ui.screen, "Cost_Background", first);
         self.draw_spell(spell, info, at - vec2(4., 4.), ui);
+        if !facts.usable {
+            ui.screen.fill(Rect::new(at.x - 4., at.y - 4., 60., 60.), UNUSABLE);
+        }
         if let Some(cost) = self.book.place("cost") {
-            scene.fonts.text.draw_centered(&ui.screen, &info.cost.to_string(), cost.offset(first), Ink::RAISED);
+            paper.fonts.text.draw_centered(&ui.screen, &facts.cost.to_string(), cost.offset(first), Ink::RAISED);
         }
         if let Some(name) = self.book.place("name") {
-            scene.fonts.text.draw_centered(&ui.screen, &info.name, name.offset(first), Ink::RAISED);
+            paper.fonts.text.draw_centered(&ui.screen, &info.name, name.offset(first), Ink::RAISED);
         }
-        ui.clickable(("known_spell", usize::from(spell)), Rect::new(at.x - 4., at.y - 4., 145., 124.)).hovered
+        ui.clickable(("known_spell", usize::from(spell)), Rect::new(at.x - 4., at.y - 4., 145., 124.))
     }
 
     /// A button of the book, whose pictures lie in the window itself. Tells whether the mouse
@@ -173,6 +238,7 @@ impl MagicWindow {
         self.guild.draw(&ui.screen, "Book_Pages", corner);
         let infos = &scene.tables.spells;
         let open = magic::open_spells(t, magic::has_order_grail(scene.state, town), infos);
+        let paper = Paper { fonts: scene.fonts, spells: infos };
         let mut order = None;
         let mut hovered = None;
         let levels = if page == 0 { 1..=2 } else { 3..=LEVELS };
@@ -194,7 +260,8 @@ impl MagicWindow {
                 let name = Rect::new(at.x - 32., at.y + 63., 125., 42.);
                 scene.fonts.text.draw_in(&ui.screen, &info.name, name, Align::Center, Ink::RAISED);
                 if ui.clickable(("guild_spell", usize::from(spell)), Rect::new(at.x, at.y, 60., 60.)).hovered {
-                    hovered = Some((spell, place.x < SIZE.x / 2.));
+                    let facts = Facts { cost: info.cost, usable: true, power: 0 };
+                    hovered = Some((spell, facts, place.x < SIZE.x / 2.));
                 }
             }
         }
@@ -205,7 +272,7 @@ impl MagicWindow {
         if show_button(&self.close, "guild_close", self.guild.place("close_button")?, corner, ui) {
             order = Some(WindowOrder::OtherPage);
         }
-        self.describe(hovered, corner, scene, ui);
+        self.describe(hovered, corner, &paper, ui);
         order
     }
 
@@ -219,12 +286,16 @@ impl MagicWindow {
     }
 
     /// What the spell under the mouse does, on the other side of the book.
-    fn describe(&self, hovered: Hovered, corner: Vec2, scene: &Scene, ui: &Ui) {
-        let Some((spell, left)) = hovered else { return };
-        let Some(info) = scene.tables.spells.get(usize::from(spell)) else { return };
+    fn describe(&self, hovered: Hovered, corner: Vec2, paper: &Paper, ui: &Ui) {
+        let Some((spell, facts, left)) = hovered else { return };
+        let Some(info) = paper.spells.get(usize::from(spell)) else { return };
         let x = if left { 425. } else { 80. };
-        let text = format!("{}\nlevel {}, {} spell points\n\n{}", info.name, info.level, info.cost, info.description);
-        note(&text, Rect::new(corner.x + x, corner.y + 150., 290., 260.), scene, ui);
+        let strength = if facts.power > 0 { format!(", strength {}", facts.power) } else { String::new() };
+        let text = format!(
+            "{}\nlevel {}, {} spell points{strength}\n\n{}",
+            info.name, info.level, facts.cost, info.description
+        );
+        note(&text, Rect::new(corner.x + x, corner.y + 150., 290., 260.), paper, ui);
     }
 }
 
@@ -239,8 +310,8 @@ fn show_button(button: &Button, id: &'static str, place: Rect, corner: Vec2, ui:
     clicked
 }
 
-fn note(text: &str, area: Rect, scene: &Scene, ui: &Ui) {
+fn note(text: &str, area: Rect, paper: &Paper, ui: &Ui) {
     ui.screen.fill(area, NOTE);
     let inner = Rect::new(area.x + 10., area.y + 8., area.w - 20., area.h - 16.);
-    scene.fonts.text.draw_in(&ui.screen, text, inner, Align::Left, Ink::light(WHITE));
+    paper.fonts.text.draw_in(&ui.screen, text, inner, Align::Left, Ink::light(WHITE));
 }

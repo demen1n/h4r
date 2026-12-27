@@ -11,6 +11,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use super::area_shot::cell_center;
+use super::casting::{Aim, CastReport, SpellOption};
 use super::fire_field::ShotRules;
 use super::initiative::InitiativeStats;
 use super::melee_command::{area_attack, effects_of, ranged_attack, MeleeContext, RangedContext, RangedReport, StackRules};
@@ -42,6 +43,8 @@ pub enum Action {
     Shoot { target: UnitId },
     /// Shoot at the area around a cell ([`Options::shoots_areas`]).
     ShootArea { at: (i32, i32) },
+    /// Cast a spell ([`Options::spells`]). `target` for those that are aimed at one unit.
+    Cast { spell: u8, target: Option<UnitId> },
 }
 
 /// What came of an [`Action`].
@@ -52,6 +55,7 @@ pub enum ActionReport {
     Moved(MoveReport),
     Struck(AttackOrder),
     Shot(RangedReport),
+    Cast(CastReport),
 }
 
 /// A place to strike an enemy from.
@@ -84,6 +88,8 @@ pub struct Options {
     /// Its shots hit areas and it can shoot now: any cell can be aimed at
     /// ([`BattleState::aim_area`]).
     pub shoots_areas: bool,
+    /// The spells it can cast now.
+    pub spells: Vec<SpellOption>,
     /// Every reachable place next to every enemy, near and far.
     pub strikes: Vec<StrikeOption>,
     /// The finished path search: which corners can be reached and at what cost.
@@ -305,7 +311,7 @@ pub fn options(battle: &BattleState) -> Result<Options, String> {
         .as_ref()
         .is_some_and(|round| round.entries.iter().any(|e| e.unit == unit && !e.waiting));
     let movement = mover.movement;
-    Ok(Options { unit, movement, can_wait, shots, shoots_areas, strikes, paths, mover })
+    Ok(Options { unit, movement, can_wait, shots, shoots_areas, spells: battle.castable(unit)?, strikes, paths, mover })
 }
 
 /// Where an area shot meant for a unit falls.
@@ -355,6 +361,13 @@ fn perform_unchecked(battle: &mut BattleState, options: &Options, action: Action
             }
             let at = battle.aim_area(unit, at).ok_or("a shot there hits no enemy")?;
             ActionReport::Shot(area_attack(battle, unit, cell_center(at))?)
+        }
+        Action::Cast { spell, target } => {
+            let option = options.spells.iter().find(|s| s.spell == spell).ok_or("the unit can't cast this spell now")?;
+            if option.aim == Aim::Unit && !target.is_some_and(|t| option.targets.contains(&t)) {
+                return Err("the spell can't be aimed there".into());
+            }
+            ActionReport::Cast(battle.cast(unit, spell, target)?)
         }
         Action::Shoot { target } if options.shoots_areas => {
             let at = aim_at_unit(battle, unit, target).ok_or("this target can't be shot")?;

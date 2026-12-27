@@ -34,7 +34,7 @@ use crate::random::{CombatDice, CombatRandom};
 use crate::spells::SpellTable;
 
 /// Version of our JSON fixture, not the original game's saved-battle format.
-pub const SNAPSHOT_VERSION: u32 = 13;
+pub const SNAPSHOT_VERSION: u32 = 14;
 
 /// Stable within one battle. Also the occupant ID in the collision grid and the
 /// ID passed to combat dice. IDs are never vector indices or adventure army IDs.
@@ -87,6 +87,8 @@ pub struct Body {
     /// Creatures that died from damage flagged as permanent.
     pub permanent_deaths: i32,
     pub shots: i32,
+    /// Spell points left (`+0xd0`).
+    pub spell_points: i32,
     /// "Already retaliated" and when it is forgotten (`battle::melee`).
     pub retaliation: RetaliationFlag,
     /// Spells and other effects on the unit, in the order they came
@@ -106,12 +108,16 @@ pub struct Body {
     /// Poison, plague have already hurt it this round.
     pub poison_done: bool,
     pub plague_done: bool,
+    /// It has already healed itself this round (`+0xa4d`).
+    pub regenerated: bool,
+    /// Who gets half of the spell points it spends (`magic leech`, `+0xad0`).
+    pub leech: Option<UnitId>,
     /// Whom it holds in place (`binding`).
     pub holds: Option<UnitId>,
 }
 
 impl Body {
-    fn new(count: i32, shots: i32) -> Body {
+    fn new(count: i32, shots: i32, spell_points: i32) -> Body {
         Body {
             initial_count: count,
             count,
@@ -120,6 +126,7 @@ impl Body {
             pending_permanent: false,
             permanent_deaths: 0,
             shots,
+            spell_points,
             retaliation: RetaliationFlag::default(),
             effects: Vec::new(),
             influence: Influence::default(),
@@ -129,6 +136,8 @@ impl Body {
             pending_poison: 0,
             poison_done: false,
             plague_done: false,
+            regenerated: false,
+            leech: None,
             holds: None,
         }
     }
@@ -392,6 +401,18 @@ pub enum CombatEvent {
         effect: u8,
         unit: UnitId,
     },
+    /// A spell was cast and paid for. `target` is `None` if it works on more than one unit.
+    SpellCast {
+        unit: UnitId,
+        spell: u8,
+        cost: i32,
+        target: Option<UnitId>,
+    },
+    /// Spell points somebody got from another's spell.
+    SpellPointsTaken {
+        unit: UnitId,
+        points: i32,
+    },
     /// Hit points and creatures that came back.
     Healed {
         unit: UnitId,
@@ -579,12 +600,12 @@ impl BattleState {
                                 format!("missing creature stats for {}", stack.creature)
                             })?
                             .clone();
-                        let body = Body::new(stack.count, stats.shots);
+                        let body = Body::new(stack.count, stats.shots, stats.spell_points);
                         (UnitKind::Creature { creature: stack.creature, stats }, body)
                     }
                     Slot::Hero(hero) => {
                         let stats = stats_of_hero(hero)?;
-                        let mut body = Body::new(1, stats.shots);
+                        let mut body = Body::new(1, stats.shots, hero.spell_points);
                         // What is left of an earlier battle today.
                         body.wounds = hero.wounds;
                         body.absorbs_hits = artifact_effects::sum(hero, |does| match does {
@@ -677,10 +698,11 @@ impl BattleState {
         };
         let mut left = [[None; SLOTS]; 2];
         for unit in &self.data.units {
+            let spell_points = unit.body.spell_points;
             // Effects end with the battle. How the game carries the wounds of a hero over then
             // isn't read: taken as when an effect ends earlier.
             let (count, wounds) = (unit.body.count, unit.wounds_without_effects());
-            left[side_index(unit.side)][unit.slot] = Some(Left { count, wounds });
+            left[side_index(unit.side)][unit.slot] = Some(Left { count, wounds, spell_points });
         }
         Some(BattleResult { winner, left })
     }
@@ -1231,6 +1253,7 @@ impl BattleState {
     fn new_round_for_retaliation(&mut self) {
         for unit in &mut self.data.units {
             unit.body.retaliation.new_round();
+            unit.body.regenerated = false;
             unit.body.poison_done = false;
             unit.body.plague_done = false;
         }
@@ -1539,6 +1562,7 @@ impl BattleState {
                 || !(0..=initial_count).contains(&count)
                 || hit_points <= 0
                 || !(0..=full_shots).contains(&shots)
+                || unit.body.spell_points < 0
                 || wounds < 0
                 || (count == 0 && wounds != 0)
                 || (count > 0 && wounds >= hit_points)
@@ -1832,7 +1856,11 @@ impl BattleState {
                 | CombatEvent::EffectAdded { unit, .. }
                 | CombatEvent::EffectRemoved { unit, .. }
                 | CombatEvent::TurnSkipped { unit, .. }
+                | CombatEvent::SpellPointsTaken { unit, .. }
                 | CombatEvent::Healed { unit, .. } => ids.contains(unit),
+                CombatEvent::SpellCast { unit, target, .. } => {
+                    ids.contains(unit) && target.is_none_or(|t| ids.contains(&t))
+                }
                 CombatEvent::RoundStarted { order, .. } => order.iter().all(|id| ids.contains(id)),
                 CombatEvent::InitiativeStarted { state } => {
                     state.entries.iter().all(|entry| ids.contains(&entry.unit))

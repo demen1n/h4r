@@ -7,7 +7,8 @@
 //!   defender's stacks (creature keyword : count, up to 7 each). A hero is its class and
 //!   level: `hero.archer:5`, a woman with `hero.archer.female:5`; it has the starting
 //!   skills of the class, others are added as `+skill=mastery`, 0 basic .. 4 grandmaster:
-//!   `hero.archer:5+archery=4+toughness=2`;
+//!   `hero.archer:5+archery=4+toughness=2`, and so are spells: `+chaos=1+magic arrow` (only
+//!   the computer casts them here, there is no spell book);
 //! - `H4_SEED` — the battle's random seed (default 1); it also decides the obstacles;
 //! - `H4_GROUND=grass` — the ground under the field: grass, rough, swamp, volcanic, snow,
 //!   sand, dirt, subterranean. Several joined by `+` make a small map with a battle where
@@ -33,9 +34,9 @@
 //! long weapon and hydra strike for moves, zones and threats; ranged for shooting; the
 //! retaliation and damage abilities; undead and mechanical for morale.
 //! What is not: no backdrop (#202), no sieges or bridges; abilities whose rules aren't
-//! ported do nothing (breath, area attacks, poison, regeneration, spellcasting…); no
+//! ported do nothing; no
 //! native terrain or hero skill in the terrain costs, heroes have no artifacts and give
-//! their army nothing (tactics, offense, defense, leadership), no spells; the
+//! their army nothing (tactics, offense, defense, leadership); the
 //! draw order of units and scenery is our own (by the near corner), not the game's.
 
 use h4_battle_view::files::BattleData;
@@ -57,6 +58,8 @@ use h4_rules::combat_ai::decide_with;
 use h4_rules::creatures::{self, CreatureStats};
 use h4_rules::hero_stats::{starting_skills, SKILLS};
 use h4_rules::heroes::BASE_CLASSES;
+use h4_rules::magic::most_points;
+use h4_rules::spells::KEYWORDS;
 use h4_state::army::{Army, ArmyId, Hero, MapArmy, Slot, Stack, SLOTS};
 use h4_state::map::AdventureMap;
 use h4_state::Pos;
@@ -87,13 +90,21 @@ fn parse_hero(text: &str) -> Result<Hero, String> {
         .ok_or(format!("unknown hero class {class_name:?}"))?;
     let level = level.trim().parse().map_err(|_| format!("hero {text:?}: bad level"))?;
     let mut skills = starting_skills(class);
+    let mut spells = Vec::new();
     for item in parts {
-        let (skill, mastery) = item.split_once('=').ok_or(format!("{item:?}: expected skill=mastery"))?;
+        if let Some(spell) = KEYWORDS.iter().position(|spell| *spell == item) {
+            spells.push(u8::try_from(spell).expect("there are 218 spells"));
+            continue;
+        }
+        let (skill, mastery) = item.split_once('=').ok_or(format!("{item:?}: expected skill=mastery or a spell"))?;
         let number = SKILLS.iter().position(|s| *s == skill).ok_or(format!("unknown skill {skill:?}"))?;
         let number = u8::try_from(number).expect("there are 36 skills");
         skills.insert(number, mastery.parse().map_err(|_| format!("{item:?}: bad mastery"))?);
     }
-    Ok(Hero { level, skills, ..Hero::new(class, male) })
+    let mut hero = Hero { level, skills, ..Hero::new(class, male) };
+    hero.spells.extend(spells);
+    hero.spell_points = most_points(&hero);
+    Ok(hero)
 }
 
 /// `"orc:30,hero.archer:5"` → stacks by creature keyword, and heroes.
@@ -358,7 +369,7 @@ async fn main() {
                     if screenshot.is_some() && (screenshot_at.is_none() || !orders.is_empty()) {
                         view.skip(&battle);
                     }
-                    format!("{who}: {}", describe(&report))
+                    format!("{who}: {}", describe(&battle, &report))
                 }
                 Err(e) => format!("{who}: {e}"),
             };

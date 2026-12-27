@@ -35,6 +35,8 @@ pub struct Cursors {
     walk: Layers,
     fly: Layers,
     shoot: Layers,
+    cast: Layers,
+    no_cast: Layers,
     strikes: Vec<Layers>,
 }
 
@@ -47,6 +49,8 @@ impl Cursors {
             walk: load("walk")?,
             fly: load("fly")?,
             shoot: load("shoot")?,
+            cast: load("cast_spell")?,
+            no_cast: load("no_cast")?,
             strikes: STRIKES.iter().map(|side| load(&format!("melee.{side}"))).collect::<Result<_, _>>()?,
         })
     }
@@ -64,6 +68,8 @@ impl Cursors {
             Pointer::Walk { turns } => (&self.walk, turns.to_string()),
             Pointer::Fly { turns } => (&self.fly, turns.to_string()),
             Pointer::Shoot { penalty } => (&self.shoot, penalty.to_string()),
+            Pointer::Cast => (&self.cast, "Layer 1".to_string()),
+            Pointer::NoCast => (&self.no_cast, "Layer 1".to_string()),
             Pointer::Strike { angle, turns } => (&self.strikes[strike_picture(angle)], turns.to_string()),
         };
         // The point of the picture that points; the plain arrow has none, it is its corner.
