@@ -8,6 +8,7 @@ use h4_rules::battle::casting::CastReport;
 use h4_rules::battle::state::{BattleState, CombatEvent, UnitId, UnitPosition};
 use h4_rules::battle::moving_spells::push_direction;
 use h4_rules::battlefield::{BattlefieldGrid, CellSurface};
+use h4_rules::combat_ai::decide;
 use h4_rules::creatures::{CreatureStats, KEYWORDS};
 use h4_rules::effects::{effect, flag};
 use h4_rules::spells::{self, SpellRecord, SpellTable};
@@ -85,7 +86,13 @@ fn mage(known: &[&str]) -> Slot {
 
 /// Two armies in two rows facing each other, on the turn of the first of ours.
 fn battle(ours: Vec<Slot>, theirs: Vec<Slot>) -> (BattleState, Vec<UnitId>) {
-    let count = ours.len();
+    let row = |x, count: usize| (0..count as i32).map(move |i| (x, 45 + 5 * i));
+    let places: Vec<_> = row(60, ours.len()).chain(row(45, theirs.len())).collect();
+    battle_at(ours, theirs, &places)
+}
+
+/// The same, everybody at these places.
+fn battle_at(ours: Vec<Slot>, theirs: Vec<Slot>, places: &[(i32, i32)]) -> (BattleState, Vec<UnitId>) {
     let army = |id, slots: Vec<Slot>| {
         let mut army = Army::default();
         army.slots.iter_mut().zip(slots).for_each(|(place, slot)| *place = Some(slot));
@@ -103,8 +110,7 @@ fn battle(ours: Vec<Slot>, theirs: Vec<Slot>) -> (BattleState, Vec<UnitId>) {
     let mut state = BattleState::from_armies(&army(1, ours), &army(2, theirs), &creatures(), field, 5).unwrap();
     state.set_spells(table());
     let ids: Vec<_> = state.units().iter().map(|u| u.id).collect();
-    for (i, &id) in ids.iter().enumerate() {
-        let at = if i < count { (60, 45 + 5 * i as i32) } else { (45, 45 + 5 * (i - count) as i32) };
+    for (&id, &at) in ids.iter().zip(places) {
         state.deploy(id, UnitPosition { at, size: 3 }).unwrap();
     }
     turn_of(&mut state, ids[0]);
@@ -255,4 +261,62 @@ fn sacred_ground_keeps_the_dead_from_being_raised_but_not_from_coming_back_to_li
         assert!(!can_cast(&state, "animate dead", dead));
     }
     assert!(can_cast(&state, "resurrection", u[1]));
+}
+
+/// What the computer does on the turn of the first of ours.
+fn decision(state: &BattleState) -> Action {
+    decide(state).unwrap().action
+}
+
+#[test]
+fn the_computer_teleports_its_own_to_the_enemy_if_that_saves_turns() {
+    // Many squires far from the only enemy, who hardly matters.
+    let (mut state, ids) = battle_at(vec![mage(&["teleport"]), stack("squire", 200)], vec![stack("squire", 10)], &[(60, 45), (85, 50), (20, 50)]);
+    let action = decision(&state);
+    let Action::Cast { target: SpellTarget::Teleport { unit, to }, .. } = action else { panic!("{action:?}") };
+    assert_eq!(unit, ids[1]);
+    assert!((to.0 - 20).abs() <= 10 && (to.1 - 50).abs() <= 10, "{to:?}");
+    act(&mut state, action).unwrap();
+}
+
+#[test]
+fn the_computer_sends_a_strong_enemy_away() {
+    let (state, ids) = battle_at(vec![mage(&["teleport"]), stack("squire", 10)], vec![stack("squire", 200)], &[(60, 45), (62, 60), (55, 50)]);
+    let action = decision(&state);
+    let Action::Cast { target: SpellTarget::Teleport { unit, to }, .. } = action else { panic!("{action:?}") };
+    assert_eq!(unit, ids[2]);
+    assert!((to.0 - 60).abs() + (to.1 - 50).abs() > 20, "{to:?}");
+}
+
+#[test]
+fn the_computer_pushes_a_strong_enemy_back() {
+    let (mut state, ids) = battle_at(vec![mage(&["displacement"]), stack("squire", 10)], vec![stack("squire", 200)], &[(60, 45), (62, 60), (50, 50)]);
+    let action = decision(&state);
+    assert!(matches!(action, Action::Cast { target: SpellTarget::Push { unit, .. }, .. } if unit == ids[2]), "{action:?}");
+    act(&mut state, action).unwrap();
+    assert!(at(&state, ids[2]).0 < 50);
+}
+
+#[test]
+fn the_computer_surrounds_a_strong_enemy_with_quicksand() {
+    let (mut state, _) = battle_at(vec![mage(&["quicksand"]), stack("squire", 10)], vec![stack("squire", 200)], &[(60, 45), (70, 60), (50, 50)]);
+    let action = decision(&state);
+    let Action::Cast { target: SpellTarget::Sand(cells), .. } = &action else { panic!("{action:?}") };
+    assert!(cells.iter().all(|c| (46..=55).contains(&c.0) && (46..=55).contains(&c.1)), "{cells:?}");
+    act(&mut state, action).unwrap();
+}
+
+#[test]
+fn the_computer_guards_the_dead_from_those_who_raise_them() {
+    let sacred = |theirs: &[&str], ours: &[&str]| {
+        let known = [&["sacred ground"], ours].concat();
+        let (mut state, ids) = battle_at(vec![mage(&known), stack("squire", 50)], vec![mage(theirs)], &[(60, 45), (60, 50), (20, 50)]);
+        state.add_damage(ids[1], 300, false).unwrap();
+        state.apply_damage(ids[1]).unwrap();
+        matches!(decision(&state), Action::Cast { target: SpellTarget::Nobody, .. })
+    };
+    assert!(sacred(&["animate dead"], &[]));
+    assert!(!sacred(&["teleport"], &[]));
+    // We would lose as much by it.
+    assert!(!sacred(&["animate dead"], &["animate dead"]));
 }

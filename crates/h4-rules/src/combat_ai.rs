@@ -17,6 +17,8 @@
 //! - while its own shooters can shoot and the enemy has none, it lets the enemy come;
 //! - spells are tried the same way and compared with the attacks; as an effect that stays on
 //!   a unit takes nothing at once, it counts as a share of what that unit is worth;
+//! - spells that move units or make quicksand count by the turns both sides lose on the way
+//!   (the module `places`);
 //! - otherwise, out of reach, it first waits for the enemy to come closer, then walks to the nearest
 //!   target; it defends only when it can't get anywhere.
 
@@ -30,6 +32,10 @@ use crate::battle::path::flags;
 use crate::battle::state::{BattleState, BattleUnit, UnitId, UnitKind};
 use crate::battle::Side;
 use crate::effects::{effect, flag};
+
+mod places;
+
+use places::Places;
 
 /// How good an action is in principle; the score only compares actions of one rank.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -71,6 +77,10 @@ const EFFECT_SHARE: f64 = 0.1;
 const HELPLESS_SHARE: f64 = 0.3;
 const MAKE_HELPLESS: [u8; 3] = [effect::BLIND, effect::HYPNOTIZE, effect::BERSERK];
 
+/// The share of the fallen of a unit that somebody who raises the dead is expected to get:
+/// our guess.
+const RAISED_SHARE: f64 = 0.2;
+
 /// Choose what the active unit does.
 pub fn decide(battle: &BattleState) -> Result<Decision, String> {
     decide_with(battle, &options(battle)?)
@@ -103,12 +113,20 @@ pub fn decide_with(battle: &BattleState, options: &Options) -> Result<Decision, 
         considered.push(Considered { action, rank: Rank::Attack, score });
     }
     for spell in &options.spells {
-        for target in places_to_try(battle, options, spell) {
+        for target in places_to_try(battle, options, spell)? {
             let action = Action::Cast { spell: spell.spell, target };
             let score = try_out(battle, options, &action, unit.controller())?;
             // A useless spell isn't worth the turn; attacks are made even at a loss.
             if score > 0. {
                 considered.push(Considered { action, rank: Rank::Attack, score });
+            }
+        }
+        if spell.aim == Aim::Draw {
+            for (target, score) in places::strokes(battle, options, unit.controller(), spell)? {
+                if score > 0. {
+                    let action = Action::Cast { spell: spell.spell, target };
+                    considered.push(Considered { action, rank: Rank::Attack, score });
+                }
             }
         }
     }
@@ -139,12 +157,17 @@ pub fn decide_with(battle: &BattleState, options: &Options) -> Result<Decision, 
 
 /// Where a spell is worth trying. For one aimed at a place: the middles of the enemies it can
 /// catch and the points halfway between two of them, where it may catch both.
-fn places_to_try(battle: &BattleState, options: &Options, spell: &SpellOption) -> Vec<SpellTarget> {
-    match spell.aim {
+fn places_to_try(battle: &BattleState, options: &Options, spell: &SpellOption) -> Result<Vec<SpellTarget>, String> {
+    Ok(match spell.aim {
         Aim::Unit => spell.targets.iter().map(|&t| SpellTarget::Unit(t)).collect(),
         Aim::All | Aim::Caster => vec![SpellTarget::Nobody],
-        // They change where units stand and walk, and this AI only sees losses.
-        Aim::Push | Aim::Teleport | Aim::Draw => Vec::new(),
+        Aim::Push | Aim::Teleport => {
+            let side = battle.unit(options.unit).ok_or("unknown battle unit")?.controller();
+            // Our own don't go to meet an enemy that has to come to us.
+            places::carries(battle, side, spell, shooters_win(battle, side))?
+        }
+        // Trying it out shows nothing: it is judged apart.
+        Aim::Draw => Vec::new(),
         // Whom to save and at whose cost is beyond it.
         Aim::Martyr => Vec::new(),
         Aim::Front => {
@@ -176,7 +199,7 @@ fn places_to_try(battle: &BattleState, options: &Options, spell: &SpellOption) -
             }
             found
         }
-    }
+    })
 }
 
 /// Whether time is on this side: it has somebody who can shoot now and the enemy has nobody
@@ -206,6 +229,9 @@ fn try_out(battle: &BattleState, options: &Options, action: &Action, side: Side)
         gain += balance(&copy, side) - before;
         if let ActionReport::Cast(report) = report.report {
             gain += report.after.iter().map(|after| promise(battle, &copy, after, side)).sum::<f64>();
+            if report.after.iter().any(|after| matches!(after, AfterHit::Carried { .. })) {
+                gain += Places::new(&copy, side)?.value() - Places::new(battle, side)?.value();
+            }
         }
     }
     Ok(gain / f64::from(TRIALS))
@@ -216,9 +242,13 @@ fn try_out(battle: &BattleState, options: &Options, action: &Action, side: Side)
 fn promise(battle: &BattleState, tried: &BattleState, after: &AfterHit, side: Side) -> f64 {
     let AfterHit::Effect { unit, effect } = *after else { return 0. };
     let Some(target) = battle.unit(unit) else { return 0. };
-    // It only matters to those who raise the dead, and is no blessing for an army.
     if effect == effect::SACRED_GROUND {
-        return 0.;
+        // No blessing for an army: it only keeps the fallen of this unit from being raised.
+        let raises = |ours: bool| {
+            let mut raisers = battle.units().iter().filter(|u| (u.controller() == side) == ours);
+            f64::from(u8::from(raisers.any(|u| battle.can_raise_dead(u.id))))
+        };
+        return RAISED_SHARE * worth_of_fallen(target) * (raises(false) - raises(true));
     }
     let is = |flags| battle.spells().has(effect, flags);
     let good = f64::from(u8::from(is(flag::BLESSING))) - f64::from(u8::from(is(flag::CURSE)));
@@ -241,13 +271,24 @@ fn balance(battle: &BattleState, side: Side) -> f64 {
 /// the creatures and half with the hit points: a wounded creature is worth less, but
 /// finishing it off counts too, as only then does it stop striking.
 fn worth(unit: &BattleUnit) -> f64 {
-    let each = match &unit.kind {
+    let hits = f64::from(unit.total_hits().unwrap_or(0)) / f64::from(unit.hit_points().max(1));
+    worth_of_one(unit) * (f64::from(unit.body.count) + hits) / 2.
+}
+
+fn worth_of_one(unit: &BattleUnit) -> f64 {
+    f64::from(match &unit.kind {
         UnitKind::Creature { stats, .. } => stats.experience,
         // the experience for killing a hero (`battle::rewards`)
         UnitKind::Hero { hero, .. } => i32::try_from(hero.level).unwrap_or(i32::MAX - 1).saturating_add(1).saturating_mul(100),
-    };
-    let hits = f64::from(unit.total_hits().unwrap_or(0)) / f64::from(unit.hit_points().max(1));
-    f64::from(each) * (f64::from(unit.body.count) + hits) / 2.
+    })
+}
+
+/// Of heroes nothing: nobody makes undead of them.
+fn worth_of_fallen(unit: &BattleUnit) -> f64 {
+    if unit.creature().is_none() {
+        return 0.;
+    }
+    worth_of_one(unit) * f64::from(unit.fallen())
 }
 
 /// A move for when no enemy can be reached at all, say because our own troops stand
