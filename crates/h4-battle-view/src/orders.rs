@@ -7,7 +7,7 @@ use h4_rules::battle::action::{
 };
 use h4_rules::battle::area_shot::cell_center;
 use h4_rules::battle::area_spells::SpellTarget;
-use h4_rules::battle::casting::{Aim, SpellOption};
+use h4_rules::battle::casting::{Aim, CastReport, SpellOption};
 use h4_rules::battle::attack_angles::angle_difference;
 use h4_rules::battle::melee::Striker;
 use h4_rules::battle::melee_command::StrikeReport;
@@ -16,6 +16,7 @@ use h4_rules::battle::moving_spells::push_direction;
 use h4_rules::battle::path::PathSearch;
 use h4_rules::battle::state::{BattleState, BattleUnit, CombatEvent, UnitId, UnitKind, UnitPosition};
 use h4_rules::battlefield::CombatFootprint;
+use h4_rules::effects::effect;
 use h4_rules::heroes::BASE_CLASSES;
 use h4_rules::spells::KEYWORDS as SPELLS;
 
@@ -206,17 +207,20 @@ pub fn preview(battle: &BattleState, options: &Options, click: Click) -> Option<
 }
 
 /// A spell the player has chosen and what they have pointed at for it so far. Most spells
-/// need one click; a teleport needs the unit and then the place, and quicksand is drawn.
+/// need one click; a teleport needs the unit and then the place, a martyr needs somebody to
+/// suffer for, and quicksand is drawn.
 pub struct Aimed {
     pub option: SpellOption,
     /// Who is going to be teleported, and the places it fits in.
     traveller: Option<(UnitId, PathSearch)>,
+    /// Who is going to take the damage of another.
+    martyr: Option<UnitId>,
     stroke: Vec<(i32, i32)>,
 }
 
 impl Aimed {
     pub fn new(option: SpellOption) -> Aimed {
-        Aimed { option, traveller: None, stroke: Vec::new() }
+        Aimed { option, traveller: None, martyr: None, stroke: Vec::new() }
     }
 
     /// Whether the mouse draws now, without further clicks.
@@ -236,6 +240,16 @@ impl Aimed {
                 self.traveller = Some((unit, teleport_paths(battle, unit)?));
                 Ok(None)
             }
+            Aim::Martyr => {
+                let unit = self.for_martyr(battle, click).ok_or("nobody to choose here")?;
+                match self.martyr {
+                    Some(martyr) => Ok(Some(self.cast(SpellTarget::Martyr { martyr, ward: unit }))),
+                    None => {
+                        self.martyr = Some(unit);
+                        Ok(None)
+                    }
+                }
+            }
             Aim::Draw => {
                 let action = self.draw(battle, click);
                 if self.stroke.is_empty() {
@@ -253,6 +267,11 @@ impl Aimed {
         battle.field().cell(click.cell.0, click.cell.1)?;
         let is_whole = battle.draw_sand(&mut self.stroke, click.cell, self.option.power);
         is_whole.then(|| self.cast(SpellTarget::Sand(self.stroke.clone())))
+    }
+
+    /// The martyr under the mouse, or once there is one, its ward.
+    fn for_martyr(&self, battle: &BattleState, click: Click) -> Option<UnitId> {
+        target_at(battle, click.cell, &self.option.targets).filter(|&id| self.martyr != Some(id))
     }
 
     fn cast(&self, target: SpellTarget) -> Action {
@@ -279,6 +298,16 @@ impl Aimed {
                 Some(unit) => show(None, vec![unit], Pointer::Cast, name(battle, unit)),
                 None => show(None, Vec::new(), Pointer::NoCast, "choose a target".into()),
             },
+            (Aim::Martyr, _) => {
+                let unit = self.for_martyr(battle, click);
+                let whom = |id: Option<UnitId>| id.map_or("...".into(), |id| name(battle, id));
+                let text = match self.martyr {
+                    None => format!("{} takes the damage of another", whom(unit)),
+                    Some(martyr) => format!("{} takes the damage of {}", whom(Some(martyr)), whom(unit)),
+                };
+                let pointer = if unit.is_some() { Pointer::Cast } else { Pointer::NoCast };
+                show(None, self.martyr.into_iter().chain(unit).collect(), pointer, text)
+            }
             (Aim::Draw, _) => {
                 let can_begin = self.is_drawing() || battle.takes_sand(click.cell);
                 let pointer = if can_begin { Pointer::Sand } else { Pointer::NoCast };
@@ -301,7 +330,7 @@ fn spell_target(battle: &BattleState, options: &Options, option: &SpellOption, c
             let direction = push_direction(pointed_angle(from_middle(battle, unit, click)?));
             battle.push_place(unit, direction).map(|_| SpellTarget::Push { unit, direction })
         }
-        Aim::Teleport | Aim::Draw => None,
+        Aim::Teleport | Aim::Martyr | Aim::Draw => None,
         Aim::Around { .. } | Aim::Ring => battle.aim_spell(options.unit, option.spell, click.cell),
         Aim::Front => {
             let target = on_unit()?;
@@ -390,9 +419,14 @@ fn kind(battle: &BattleState, id: UnitId) -> &str {
     }
 }
 
+/// How somebody came back from the dead.
+fn risen(report: &CastReport) -> &'static str {
+    if report.spell == effect::GUARDIAN_ANGEL { "saved by a guardian angel" } else { "reborn" }
+}
+
 /// An action's result in words, to follow the acting unit's name.
 pub fn describe(battle: &BattleState, done: &Performed) -> String {
-    let reborn: String = done.reborn.iter().map(|r| format!("; {} is reborn", name(battle, r.caster))).collect();
+    let reborn: String = done.reborn.iter().map(|r| format!("; {} is {}", name(battle, r.caster), risen(r))).collect();
     what_happened(battle, &done.report) + &reborn
 }
 
@@ -451,6 +485,7 @@ fn spell_result(battle: &BattleState, after: &AfterHit) -> String {
         AfterHit::Healed { unit, revived, healed } => {
             format!("{}: {revived} back, {healed} hit points healed", name(battle, *unit))
         }
+        AfterHit::Saved { unit, revived } => format!("a guardian angel saves {revived} of {}", name(battle, *unit)),
         AfterHit::Resisted { unit } => format!("{} resists", name(battle, *unit)),
         AfterHit::Appeared { unit, .. } => format!("{} appears", name(battle, *unit)),
         AfterHit::Vanished { .. } => "no bodies are left".into(),
@@ -468,6 +503,7 @@ fn after_hit(s: &StrikeReport, after: &AfterHit) -> String {
             format!("{}{}: {} damage, {} killed", spell_name(*effect), whom(*unit), losses.damage, losses.killed)
         }
         AfterHit::Killed { by_stone: true, losses, .. } => format!("{} turned to stone", losses.killed),
+        AfterHit::Saved { revived, .. } => format!("a guardian angel saves {revived}"),
         AfterHit::Resisted { .. } => "resisted".into(),
         AfterHit::Killed { losses, .. } => format!("{} devoured", losses.killed),
         AfterHit::Healed { revived, healed, .. } => format!("drinks: {revived} back, {healed} hit points healed"),
@@ -645,6 +681,16 @@ mod tests {
             Some(Action::Cast { target, .. }) => target,
             other => panic!("not a spell: {other:?}"),
         };
+
+        // A martyr is chosen first, then somebody else to suffer for.
+        let both = vec![options.unit, target];
+        let mut martyr = Aimed::new(SpellOption { spell: 0x4f, cost: 3, power: 0, aim: Aim::Martyr, targets: both });
+        assert_eq!(martyr.click(&battle, &options, on_enemy).unwrap(), None);
+        assert_eq!(martyr.preview(&battle, &options, on_enemy).pointer, Pointer::NoCast);
+        assert!(martyr.click(&battle, &options, on_enemy).is_err());
+        let own = battle.unit(options.unit).unwrap().position.unwrap().at;
+        let done = martyr.click(&battle, &options, Click::on((own.0 + 1, own.1 + 1))).unwrap();
+        assert_eq!(target_of(done), SpellTarget::Martyr { martyr: target, ward: options.unit });
 
         // A push goes away from the side that was pointed at.
         let above = Click { from_middle: Some((0, -40)), ..on_enemy };

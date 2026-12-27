@@ -72,6 +72,8 @@ pub enum AfterHit {
     Resisted { unit: UnitId },
     /// A vampire drank, or somebody was healed by a spell.
     Healed { unit: UnitId, revived: i32, healed: i32 },
+    /// Its guardian angel brought back so many of those it has just lost.
+    Saved { unit: UnitId, revived: i32 },
     /// A spell brought a new unit.
     Appeared { unit: UnitId, spell: u8 },
     /// The spell used up the last bodies of a stack: nothing is left of it on the field.
@@ -114,11 +116,13 @@ pub fn resolve_hits(state: &mut BattleState, hits: &[Hit]) -> Result<(Vec<Losses
     for hit in hits {
         losses.push(resolve_hit(state, hit, &mut after, &mut delayed)?);
     }
+    state.settle(&mut after)?;
     for hit in hits {
         drink(state, hit, &mut after)?;
     }
     for action in delayed {
         act_later(state, action, &mut after)?;
+        state.settle(&mut after)?;
     }
     Ok((losses, after))
 }

@@ -145,6 +145,8 @@ fn places_to_try(battle: &BattleState, options: &Options, spell: &SpellOption) -
         Aim::All | Aim::Caster => vec![SpellTarget::Nobody],
         // They change where units stand and walk, and this AI only sees losses.
         Aim::Push | Aim::Teleport | Aim::Draw => Vec::new(),
+        // Whom to save and at whose cost is beyond it.
+        Aim::Martyr => Vec::new(),
         Aim::Front => {
             let places = options.strikes.iter().filter(|s| s.now && spell.targets.contains(&s.target));
             places.map(|s| SpellTarget::Near { target: s.target, stand_at: s.stand_at }).collect()
@@ -203,14 +205,15 @@ fn try_out(battle: &BattleState, options: &Options, action: &Action, side: Side)
         let report = perform(&mut copy, options, action.clone())?;
         gain += balance(&copy, side) - before;
         if let ActionReport::Cast(report) = report.report {
-            gain += report.after.iter().map(|after| promise(battle, after, side)).sum::<f64>();
+            gain += report.after.iter().map(|after| promise(battle, &copy, after, side)).sum::<f64>();
         }
     }
     Ok(gain / f64::from(TRIALS))
 }
 
-/// What an effect left by a spell is going to bring, as [`balance`] counts.
-fn promise(battle: &BattleState, after: &AfterHit, side: Side) -> f64 {
+/// What an effect left by a spell is going to bring, as [`balance`] counts. `tried` is the
+/// battle after the spell.
+fn promise(battle: &BattleState, tried: &BattleState, after: &AfterHit, side: Side) -> f64 {
     let AfterHit::Effect { unit, effect } = *after else { return 0. };
     let Some(target) = battle.unit(unit) else { return 0. };
     // It only matters to those who raise the dead, and is no blessing for an army.
@@ -221,6 +224,11 @@ fn promise(battle: &BattleState, after: &AfterHit, side: Side) -> f64 {
     let good = f64::from(u8::from(is(flag::BLESSING))) - f64::from(u8::from(is(flag::CURSE)));
     let ours = if target.controller() == side { 1. } else { -1. };
     let share = if MAKE_HELPLESS.contains(&effect) { HELPLESS_SHARE } else { EFFECT_SHARE };
+    if effect == effect::GUARDIAN_ANGEL {
+        // Half of the creatures it can bring back: they may not fall at all.
+        let lives = tried.unit(unit).and_then(|u| u.effect(effect)).map_or(0, |angel| angel.strength);
+        return ours * worth(target) * f64::from(lives) / f64::from(target.body.count.max(1)) / 2.;
+    }
     good * ours * share * worth(target)
 }
 

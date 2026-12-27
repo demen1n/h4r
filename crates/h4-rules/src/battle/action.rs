@@ -301,8 +301,8 @@ pub fn options(battle: &BattleState) -> Result<Options, String> {
         let target = enemy.id;
         let penalty = if shoots_areas {
             // Everybody hit has a penalty of his own; this is only "it can be aimed at".
-            i32::from(aim_at_unit(battle, unit, target).is_some())
-        } else if at_peace {
+            i32::from(!battle.is_cowed_by(unit, target) && aim_at_unit(battle, unit, target).is_some())
+        } else if at_peace || battle.is_cowed_by(unit, target) {
             0
         } else {
             battle.shot_penalty(unit, target, &shot_rules)?
@@ -371,6 +371,9 @@ fn perform_unchecked(battle: &mut BattleState, options: &Options, action: Action
         return Err("these options belong to another turn".into());
     }
     let rules = options.mover.rules();
+    if matches!(action, Action::Strike { .. } | Action::Shoot { .. } | Action::ShootArea { .. } | Action::Cast { .. }) {
+        battle.leave_sanctuary(unit)?;
+    }
     let report = match action {
         // These two end the turn themselves.
         Action::Wait => return battle.wait().map(|_| ActionReport::Waited),
@@ -418,6 +421,9 @@ fn perform_unchecked(battle: &mut BattleState, options: &Options, action: Action
                         && battle.unit(unit).and_then(|u| u.position).is_some_and(is_free)
                         && teleport_paths(battle, unit)?.map.cell(to).is_some_and(|c| c.flags & flags::REACHED != 0)
                 }
+                (Aim::Martyr, SpellTarget::Martyr { martyr, ward }) => {
+                    martyr != ward && [martyr, ward].iter().all(|id| option.targets.contains(id))
+                }
                 (Aim::Draw, SpellTarget::Sand(cells)) => battle.is_stroke(&cells, option.power),
                 _ => false,
             };
@@ -435,6 +441,9 @@ fn perform_unchecked(battle: &mut BattleState, options: &Options, action: Action
             ActionReport::Cast(CastReport { walked, ..battle.cast(unit, spell, target)? })
         }
         Action::Shoot { target } if options.shoots_areas => {
+            if !options.shots.iter().any(|s| s.target == target) {
+                return Err("this target can't be shot".into());
+            }
             let at = aim_at_unit(battle, unit, target).ok_or("this target can't be shot")?;
             ActionReport::Shot(area_attack(battle, unit, cell_center(at))?)
         }

@@ -24,6 +24,7 @@ use super::outcome::{BattleResult, Left};
 use super::summoning::Summon;
 use super::unit_effects::{stays_on_dead, UnitEffect};
 use super::wounds;
+use super::guarding_spells::{Aside, SanctuaryPause};
 use super::influence::Influence;
 use super::Side;
 use crate::battlefield::{BattlefieldGrid, CellOccupant, CombatFootprint, PlacedObstacle};
@@ -36,7 +37,7 @@ use crate::random::{CombatDice, CombatRandom};
 use crate::spells::SpellTable;
 
 /// Version of our JSON fixture, not the original game's saved-battle format.
-pub const SNAPSHOT_VERSION: u32 = 17;
+pub const SNAPSHOT_VERSION: u32 = 18;
 
 /// Stable within one battle. Also the occupant ID in the collision grid and the
 /// ID passed to combat dice. IDs are never vector indices or adventure army IDs.
@@ -88,6 +89,8 @@ pub struct Body {
     pub pending_permanent: bool,
     /// Creatures that died from damage flagged as permanent.
     pub permanent_deaths: i32,
+    /// Creatures killed by the latest damage (`+0xa68`): a guardian angel brings back no more.
+    pub last_losses: i32,
     pub shots: i32,
     /// Spell points left (`+0xd0`).
     pub spell_points: i32,
@@ -116,6 +119,8 @@ pub struct Body {
     pub leech: Option<UnitId>,
     /// Whom it holds in place (`binding`).
     pub holds: Option<UnitId>,
+    /// Who takes its damage (`martyr`, `+0xae4`).
+    pub martyr: Option<UnitId>,
 }
 
 impl Body {
@@ -127,6 +132,7 @@ impl Body {
             pending_damage: 0,
             pending_permanent: false,
             permanent_deaths: 0,
+            last_losses: 0,
             shots,
             spell_points,
             retaliation: RetaliationFlag::default(),
@@ -141,6 +147,7 @@ impl Body {
             regenerated: false,
             leech: None,
             holds: None,
+            martyr: None,
         }
     }
 }
@@ -330,6 +337,12 @@ pub enum CombatEvent {
     TurnFinished {
         unit: UnitId,
     },
+    /// A martyr is going to take this damage instead of the unit it was meant for.
+    DamagePassed {
+        unit: UnitId,
+        martyr: UnitId,
+        damage: i32,
+    },
     InitiativeStarted {
         state: RoundInitiative,
     },
@@ -511,6 +524,10 @@ struct BattleData {
     spells: SpellTable,
     /// The creatures that the spells of this battle can bring (v16).
     summons: Vec<Summon>,
+    /// When each side can cast a sanctuary again (v18).
+    sanctuary_pauses: [Option<SanctuaryPause>; 2],
+    /// What angels and martyrs did and no report has yet; empty between actions.
+    asides: VecDeque<Aside>,
 }
 
 /// What the battlefield keeps for the morale of the two sides (index 0 attacker).
@@ -552,7 +569,7 @@ fn initial_facing(side: Side) -> u8 {
     }
 }
 
-fn side_index(side: Side) -> usize {
+pub(super) fn side_index(side: Side) -> usize {
     usize::from(side == Side::Defender)
 }
 
@@ -720,6 +737,8 @@ impl BattleState {
                 morale: MoraleLosses::default(),
                 spells: SpellTable::default(),
                 summons: Vec::new(),
+                sanctuary_pauses: [None; 2],
+                asides: VecDeque::new(),
             },
         };
         for unit in &mut state.data.units {
@@ -735,7 +754,8 @@ impl BattleState {
     /// empty log, as no rule reads it, so it can't be saved.
     pub(crate) fn with_other_dice(&self, trial: u32) -> BattleState {
         // Every field by name: `clone()` would copy the log and the old dice for nothing.
-        let BattleData { version, field, armies, units, turns, random, events: _, morale, spells, summons } = &self.data;
+        let BattleData { version, field, armies, units, turns, random, events: _, morale, spells, summons, sanctuary_pauses, asides } =
+            &self.data;
         BattleState {
             data: BattleData {
                 version: *version,
@@ -749,6 +769,8 @@ impl BattleState {
                 morale: *morale,
                 spells: spells.clone(),
                 summons: summons.clone(),
+                sanctuary_pauses: *sanctuary_pauses,
+                asides: asides.clone(),
             },
         }
     }
@@ -809,6 +831,22 @@ impl BattleState {
     pub(super) fn unit_mut(&mut self, id: UnitId) -> Result<&mut BattleUnit, String> {
         self.data.units.iter_mut().find(|u| u.id == id).ok_or_else(|| "unknown battle unit".into())
     }
+    pub(super) fn sanctuary_pauses(&self) -> &[Option<SanctuaryPause>; 2] {
+        &self.data.sanctuary_pauses
+    }
+
+    pub(super) fn sanctuary_pauses_mut(&mut self) -> &mut [Option<SanctuaryPause>; 2] {
+        &mut self.data.sanctuary_pauses
+    }
+
+    pub(super) fn push_aside(&mut self, aside: Aside) {
+        self.data.asides.push_back(aside);
+    }
+
+    pub(super) fn next_aside(&mut self) -> Option<Aside> {
+        self.data.asides.pop_front()
+    }
+
     pub(super) fn log(&mut self, event: CombatEvent) {
         self.data.events.push(event);
     }
@@ -1368,20 +1406,28 @@ impl BattleState {
     /// stack has left, so the returned accepted damage can be less than asked.
     /// `permanent` marks the kills of this damage as permanent deaths.
     ///
-    /// Not here yet: the martyr redirect.
+    /// A living martyr of the target takes the damage instead, but only as much as it has
+    /// hit points: the rest stays. It is hurt later, by `settle`; the returned damage counts
+    /// its part, too.
     pub fn add_damage(
         &mut self,
         target: UnitId,
         damage: i32,
         permanent: bool,
     ) -> Result<i32, String> {
-        let unit = self
-            .data
-            .units
-            .iter_mut()
-            .find(|u| u.id == target)
-            .ok_or("unknown battle unit")?;
-        let total = unit.total_hits();
+        self.add_damage_from(target, damage, permanent, Vec::new())
+    }
+
+    /// The same for damage that martyrs have already passed on: `from` are those it was
+    /// meant for.
+    pub(super) fn add_damage_from(
+        &mut self,
+        target: UnitId,
+        damage: i32,
+        permanent: bool,
+        mut from: Vec<UnitId>,
+    ) -> Result<i32, String> {
+        let unit = self.unit_mut(target)?;
         // The exe ignores a hit below 1 before it touches anything.
         if damage < 1 {
             return Ok(0);
@@ -1391,7 +1437,19 @@ impl BattleState {
             self.data.events.push(CombatEvent::HitAbsorbed { unit: target, damage });
             return Ok(0);
         }
-        let total = total.ok_or("stack hit points overflow")?;
+        let mut passed = 0;
+        if let Some((martyr, taken)) = self.martyr_takes(target, damage, &from) {
+            from.push(target);
+            passed = taken;
+            self.log(CombatEvent::DamagePassed { unit: target, martyr, damage: taken });
+            self.push_aside(Aside::Passed { martyr, damage: taken, from });
+        }
+        let damage = damage - passed;
+        if damage == 0 {
+            return Ok(passed);
+        }
+        let unit = self.unit_mut(target)?;
+        let total = unit.total_hits().ok_or("stack hit points overflow")?;
         let Body { pending_damage, pending_permanent, .. } = &mut unit.body;
         let accepted = wounds::accept_damage(damage, *pending_damage, total)?;
         *pending_damage += accepted;
@@ -1402,7 +1460,7 @@ impl BattleState {
             accepted,
             permanent,
         });
-        Ok(accepted)
+        Ok(accepted + passed)
     }
 
     /// [`Self::add_damage`] with the target's luck roll first (the exe does it
@@ -1474,6 +1532,7 @@ impl BattleState {
             wounds,
             pending_permanent,
             permanent_deaths,
+            last_losses,
             ..
         } = &mut unit.body;
         if pending == 0 {
@@ -1487,6 +1546,7 @@ impl BattleState {
         let resolved = wounds::resolve_damage(*count, *wounds, damage, hit_points)?;
         *count = resolved.count;
         *wounds = resolved.wounds;
+        *last_losses = resolved.killed;
         if *pending_permanent {
             *permanent_deaths += resolved.killed;
         }
@@ -1504,6 +1564,7 @@ impl BattleState {
         } else {
             // Pain opens the eyes (`1eee40`).
             self.remove_effect(target, effect::BLIND)?;
+            self.call_angel(target)?;
         }
         Ok(Losses {
             damage,
@@ -1531,11 +1592,12 @@ impl BattleState {
             .iter_mut()
             .find(|u| u.id == target)
             .ok_or("unknown battle unit")?;
-        let Body { count, wounds, .. } = &mut unit.body;
+        let Body { count, wounds, last_losses, .. } = &mut unit.body;
         let before = *count;
         let resolved = wounds::kill(*count, *wounds, number);
         *count = resolved.count;
         *wounds = resolved.wounds;
+        *last_losses = resolved.killed;
         // Our own bookkeeping, not the exe's: keep "pending <= hit points left".
         let total = unit.total_hits().ok_or("stack hit points overflow")?;
         unit.body.pending_damage = unit.body.pending_damage.min(total);
@@ -1547,6 +1609,8 @@ impl BattleState {
         let died = before > 0 && resolved.count == 0;
         if died {
             self.unit_died(target)?;
+        } else {
+            self.call_angel(target)?;
         }
         Ok(Losses {
             damage: 0,
@@ -1735,6 +1799,12 @@ impl BattleState {
             }
             if !unit.alive() && (unit.body.effects.iter().any(|e| !stays_on_dead(e.id)) || unit.body.holds.is_some()) {
                 return Err("effects on a dead battle unit".into());
+            }
+            let martyr = unit.body.martyr;
+            if martyr.is_some() != unit.has_effect(effect::MARTYR)
+                || martyr.is_some_and(|id| !data.units.iter().any(|u| u.id == id && u.alive()))
+            {
+                return Err("a battle unit without its martyr".into());
             }
             // `add_damage` never lets pending damage exceed what is left.
             let total = unit.total_hits().ok_or("stack hit points overflow")?;
@@ -2059,6 +2129,7 @@ impl BattleState {
                 | CombatEvent::Rose { unit }
                 | CombatEvent::BodiesUsed { unit, .. }
                 | CombatEvent::Vanished { unit } => ids.contains(unit),
+                CombatEvent::DamagePassed { unit, martyr, .. } => ids.contains(unit) && ids.contains(martyr),
                 CombatEvent::JoinedRound { entry } => ids.contains(&entry.unit),
                 CombatEvent::SpellCast { unit, target, .. } => {
                     ids.contains(unit) && target.unit().is_none_or(|t| ids.contains(&t))

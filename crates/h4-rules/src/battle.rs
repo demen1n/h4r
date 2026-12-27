@@ -18,6 +18,7 @@ pub mod facing;
 pub mod fire_field;
 pub mod ground;
 pub mod ground_heights;
+pub mod guarding_spells;
 pub mod influence;
 pub mod initiative;
 pub mod luck;

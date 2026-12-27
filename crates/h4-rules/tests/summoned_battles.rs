@@ -1,5 +1,5 @@
 //! Whole battles with the game's own creatures and spells, where both sides summon, raise and
-//! resurrect. Skips itself without the game.
+//! resurrect, or guard their units and rob the enemy. Skips itself without the game.
 
 use h4_formats::archive::{data_dir, Resources};
 use h4_formats::combat_actor::CombatActorModel;
@@ -29,11 +29,40 @@ const LIFE_SPELLS: [&str; 10] = [
     "resurrection",
 ];
 
+const GUARDING_SPELLS: [&str; 10] = [
+    "bless",
+    "bloodlust",
+    "cowardice",
+    "divine intervention",
+    "guardian angel",
+    "magic arrow",
+    "sanctuary",
+    "steal all enchantments",
+    "steal enchantment",
+    "stoneskin",
+];
+
 #[test]
 fn battles_of_summoners_end_and_can_be_saved_at_any_moment() {
+    let Some((_, reborn, vanished)) = fight(&LIFE_SPELLS, true) else { return };
+    assert!(reborn > 0 && vanished > 0);
+}
+
+#[test]
+fn battles_of_guardians_end_and_can_be_saved_at_any_moment() {
+    let Some((cast, ..)) = fight(&GUARDING_SPELLS, false) else { return };
+    for name in ["guardian angel", "sanctuary", "steal all enchantments"] {
+        let id = spells::KEYWORDS.iter().position(|k| *k == name).unwrap();
+        assert!(cast[id] > 0, "nobody cast {name}");
+    }
+}
+
+/// Play 16 battles between heroes with these spells. Returns how many times each spell was
+/// cast, how many units came back from the dead and how many vanished; `None` without the game.
+fn fight(known: &[&str], summoners: bool) -> Option<([usize; 256], usize, usize)> {
     let Ok(res) = Resources::open(data_dir(None)) else {
         eprintln!("skipped: no game data");
-        return;
+        return None;
     };
     let table = |name: &str| Table::read(&res.read(&format!("table.{name}.h4d")).unwrap(), name).unwrap();
     let stats = creatures::in_enum_order(&creatures::from_table(&table("creatures")).unwrap()).unwrap();
@@ -52,14 +81,16 @@ fn battles_of_summoners_end_and_can_be_saved_at_any_moment() {
     eprintln!("{} summoning spells: {:?}", summons.len(), summons.iter().map(|&i| spells::KEYWORDS[usize::from(i)]).collect::<Vec<_>>());
 
     let number = |name: &str| KEYWORDS.iter().position(|k| *k == name).unwrap();
-    let (mut cast, mut reborn, mut vanished) = ([0; 256], 0, 0);
+    let (mut cast, mut reborn, mut vanished) = ([0usize; 256], 0, 0);
     for n in 0..16 {
-        // Everybody knows two of the summons and all the spells on the dead.
+        // Everybody knows all these spells; summoners two of the summons besides.
         let hero = |n: usize| {
             let mut hero = Hero::new(n % 6, true);
             hero.level = 15;
-            hero.spells = LIFE_SPELLS.iter().map(|s| spells::KEYWORDS.iter().position(|k| k == s).unwrap() as u8).collect();
-            hero.spells.extend([summons[n % summons.len()], summons[(n * 7 + 1) % summons.len()]]);
+            hero.spells = known.iter().map(|s| spells::KEYWORDS.iter().position(|k| k == s).unwrap() as u8).collect();
+            if summoners {
+                hero.spells.extend([summons[n % summons.len()], summons[(n * 7 + 1) % summons.len()]]);
+            }
             hero.spell_points = 100;
             hero.skills = (4..9).map(|school| (school, 4)).collect();
             hero
@@ -75,6 +106,15 @@ fn battles_of_summoners_end_and_can_be_saved_at_any_moment() {
         let ours = game.add_army(Some(0), from, army(n, "archangel"));
         let theirs = game.add_army(Some(1), to, army(n + 11, "phoenix"));
         let mut battle = MapBattle::begin(&game, ours, theirs, &stats, &files, &mut GlobalRandom::new(n as u32)).unwrap();
+        if !summoners {
+            // Something to steal from the start.
+            for unit in battle.battle.units().iter().map(|u| u.id).collect::<Vec<_>>() {
+                for name in ["bless", "guardian angel"] {
+                    let id = spells::KEYWORDS.iter().position(|k| *k == name).unwrap() as u8;
+                    battle.battle.add_effect(unit, id, 2).unwrap();
+                }
+            }
+        }
         while let Some(done) = battle.play_turn().unwrap_or_else(|e| panic!("battle {n}: {e}")) {
             if let ActionReport::Cast(report) = &done.report {
                 cast[usize::from(report.spell)] += 1;
@@ -90,5 +130,5 @@ fn battles_of_summoners_end_and_can_be_saved_at_any_moment() {
         eprintln!("{} cast {times} times", spells::KEYWORDS[id]);
     }
     eprintln!("{reborn} reborn, {vanished} vanished");
-    assert!(reborn > 0 && vanished > 0);
+    Some((cast, reborn, vanished))
 }

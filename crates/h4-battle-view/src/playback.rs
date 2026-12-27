@@ -213,7 +213,7 @@ enum Step {
     /// at the end.
     Spell { unit: UnitId, spell: u8, losses: Option<Losses> },
     /// A dead unit comes back to life by itself.
-    Rebirth { unit: UnitId, revived: i32, healed: i32 },
+    Rebirth { unit: UnitId, spell: u8, revived: i32, healed: i32 },
 }
 
 /// One animation being played on the spot.
@@ -474,9 +474,14 @@ impl Playback {
         let mut reborn = None;
         for event in events {
             match *event {
-                CombatEvent::SpellCast { unit, spell: effect::REBIRTH, .. } => reborn = Some(unit),
-                CombatEvent::Healed { unit, revived, healed } if reborn == Some(unit) => {
-                    self.steps.push_back(Step::Rebirth { unit, revived, healed });
+                CombatEvent::SpellCast { unit, spell, .. } if [effect::REBIRTH, effect::GUARDIAN_ANGEL].contains(&spell) => {
+                    reborn = Some((unit, spell));
+                }
+                CombatEvent::Healed { unit, revived, healed } => {
+                    // Healing without such a spell is only a troll's.
+                    if let Some((_, spell)) = reborn.filter(|&(who, _)| who == unit) {
+                        self.steps.push_back(Step::Rebirth { unit, spell, revived, healed });
+                    }
                 }
                 CombatEvent::DamageApplied { unit, damage, killed, count, .. } => {
                     let losses = Losses { damage, killed, count, died: killed > 0 && count == 0 };
@@ -493,8 +498,10 @@ impl Playback {
 
     /// Play how those who died of an action came back to life by themselves.
     pub fn play_rebirths(&mut self, reborn: &[CastReport]) {
-        self.steps.extend(reborn.iter().flat_map(|report| &report.after).filter_map(|after| match *after {
-            AfterHit::Healed { unit, revived, healed } => Some(Step::Rebirth { unit, revived, healed }),
+        let after = reborn.iter().flat_map(|report| report.after.iter().map(|after| (report.spell, after)));
+        self.steps.extend(after.filter_map(|(spell, after)| match *after {
+            AfterHit::Healed { unit, revived, healed } => Some(Step::Rebirth { unit, spell, revived, healed }),
+            AfterHit::Saved { unit, revived } => Some(Step::Rebirth { unit, spell, revived, healed: 0 }),
             _ => None,
         }));
     }
@@ -516,6 +523,7 @@ impl Playback {
                     Some(Step::Spell { unit, spell, losses: Some(losses) })
                 }
                 AfterHit::Effect { .. } | AfterHit::Healed { .. } | AfterHit::Resisted { .. } => None,
+                AfterHit::Saved { .. } => None,
                 // no blow does these
                 AfterHit::Appeared { .. } | AfterHit::Vanished { .. } => None,
                 AfterHit::Carried { .. } | AfterHit::Quicksand => None,
@@ -616,9 +624,9 @@ impl Playback {
                 }
                 Running::Acts(scene)
             }
-            Step::Rebirth { unit, revived, healed } => {
+            Step::Rebirth { unit, spell, revived, healed } => {
                 let rises = self.show_healed(battle, unit, revived, healed);
-                let flashes = vec![flash(clips, unit, effect::REBIRTH, None)];
+                let flashes = vec![flash(clips, unit, spell, None)];
                 Running::Acts(Scene { flashes, rising: rises.then_some(unit).into_iter().collect(), ..Default::default() })
             }
         }
@@ -849,10 +857,20 @@ impl Playback {
                     AfterHit::Effect { unit, effect: effect::FROZEN } => {
                         fades.push(Fade { unit, tint: Tint::Ice, clock: 0. });
                     }
+                    // One picture over the martyr, another over whom it suffers for (`38b970`).
+                    AfterHit::Effect { unit, effect: effect::MARTYR } => {
+                        let martyr = battle.unit(unit).and_then(|u| u.body.martyr);
+                        flashes.extend(martyr.map(|martyr| flash(clips, martyr, effect::MARTYR, None)));
+                        flashes.push(flash(clips, unit, effect::MARTYR_CLIENT, None));
+                    }
                     AfterHit::Effect { unit, effect } => flashes.push(flash(clips, unit, effect, None)),
                     AfterHit::Healed { unit, revived, healed } => {
                         self.show_healed(battle, unit, revived, healed);
                         flashes.push(flash(clips, unit, effect::VAMPIRISM, None));
+                    }
+                    AfterHit::Saved { unit, revived } => {
+                        self.show_healed(battle, unit, revived, 0);
+                        flashes.push(flash(clips, unit, effect::GUARDIAN_ANGEL, None));
                     }
                     // These have steps of their own.
                     AfterHit::Damage { .. } | AfterHit::Killed { .. } => {}
