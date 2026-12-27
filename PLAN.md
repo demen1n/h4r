@@ -335,6 +335,7 @@ Real maps, the state model, the vertical slice and the minimal testbench already
 - [x] Animations in battle (#58): walks, flights, blows, shots, flinches and deaths from the action's report, with the game's timing (`h4_battle_view::playback`, `decomp/combat_animation.md`), with missiles (#243, `decomp/missiles.md`)
 - [x] Strikes at several targets (#220): breaths, hydra, three heads (`battle::area_strike`, `decomp/area_strike.md`), checked against the executed exe
 - [x] Area shots (#209): cyclops, gargantuan, catapult (`battle::area_shot`, `decomp/area_shot.md`), aiming and the circle checked against the executed exe
+- [x] Spells in battle: ordinary (#76), on an area (#328), summoning and resurrection (#329), teleport and quicksand (#330), sanctuary, martyr and guardian angel (#331); the computer casts them too (#340). What is left is listed in #8
 - [x] The interface foundation and fonts (#108, #109, #24): `h4-ui`, `h4_formats::font`, `decomp/font.md`
 - [x] Buttons, window layouts from the data, the battle panel and the results window (#110, #113, #115): `decomp/battle_window.md`
 - [x] CI for macOS, Linux and Windows: build of all targets and tests without game data
@@ -362,7 +363,7 @@ Real maps, the state model, the vertical slice and the minimal testbench already
 - [x] Restore the effectiveness function `1f1de0`: resistance flags, sides, abilities 0x52/0x1f, general resistance selection; 320 exe cases, 0 discrepancies, vectors in CI. Eligibility and resistance values remain inputs
 - [x] Port the immunity filters `1b3540`/`1b3a10`, the 0x98 branch in `1b4770` and the ban at resistance ≥100 (`1b5750`): 7088 scenarios, 0 discrepancies, exe answers in CI. Effect flags, abilities/effects and virtual resistance are inputs; these are separate filters for now, not full eligibility
 - [x] Build `Ability42Target` through `StoneGazeContext`: a shared context for filters and effectiveness, an explicit result of the other checks (unknown → `None`); 896 connected eligibility → effectiveness → final damage scenarios verified against the exe. The battle still provides no spell inputs
-- [ ] Connect the real rules for effect 0x98 eligibility, immunities and resistance resolution; numeric verification doesn't substitute for this
+- [x] The real rules for effect 0x98 eligibility, immunities and resistance (#69): the battle works them out itself (`BattleState::can_be_affected`, `effectiveness`)
 - [x] Full battlefield attack command: luck roll, shooting penalties, applying losses, effects and retaliation (`battle::melee_command`); not verified against the exe as a whole, see #70
 - [x] Minimal state model: the `h4-state` crate (players, day, map with passability, objects, armies), built from `.h4c` by `h4_rules::new_game`, tested on all 106 maps
 - [x] Army movement by the exe's rules (`h4_rules::movement`, `decomp/movement.md`): step cost, movement points, pathfinding, stopping at an enemy
@@ -391,5 +392,5 @@ Real maps, the state model, the vertical slice and the minimal testbench already
 - [x] Terrain shading from heights by the exe's formula (`decomp/heights.md`, `shade_by_height`); stretching the light across a tile is our guess (linear over two triangles); compared by eye with the starts of «Земли наших пращуров»
 - [x] Elevation of terrain, objects and armies from heights (`decomp/heights.md`, `h4-game/src/relief.rs`); map heights are terrain only. Compared by eye with the starts of «Земли наших пращуров». Remaining: bridges ("bridge height"), the tile flag in the object height, verifying against the game how a hero rises while walking and whether the draw order accounts for height
 - [ ] Some spruces on "Beebee" (near the barrel house at the start) are drawn semi-transparent; verify against the game
-- [ ] Choosing who plays which color at map start (currently every playable color is a human and the rest skip their turn)
+- [ ] Choosing who plays which color at map start (now by `H4_HUMANS`: one person by default, the computer plays the rest; no window for it yet)
 - [ ] Music and footstep sounds in the prototype: cheap and brings it to life, if it doesn't slow the critical path
