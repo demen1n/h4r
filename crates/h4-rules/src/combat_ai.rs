@@ -24,7 +24,8 @@ use crate::abilities;
 use crate::battle::action::{options, perform, Action, ActionReport, Options};
 use crate::battle::after_hit::AfterHit;
 use crate::battle::area_strike::spread;
-use crate::battle::casting::Aim;
+use crate::battle::area_spells::SpellTarget;
+use crate::battle::casting::{Aim, SpellOption};
 use crate::battle::path::flags;
 use crate::battle::state::{BattleState, BattleUnit, UnitId, UnitKind};
 use crate::battle::Side;
@@ -102,11 +103,7 @@ pub fn decide_with(battle: &BattleState, options: &Options) -> Result<Decision, 
         considered.push(Considered { action, rank: Rank::Attack, score });
     }
     for spell in &options.spells {
-        let targets: Vec<_> = match spell.aim {
-            Aim::Unit => spell.targets.iter().map(|&t| Some(t)).collect(),
-            Aim::All | Aim::Caster => vec![None],
-        };
-        for target in targets {
+        for target in places_to_try(battle, options, spell) {
             let action = Action::Cast { spell: spell.spell, target };
             let score = try_out(battle, options, action, unit.controller())?;
             // A useless spell isn't worth the turn; attacks are made even at a loss.
@@ -138,6 +135,44 @@ pub fn decide_with(battle: &BattleState, options: &Options) -> Result<Decision, 
         .find(|&action| perform(&mut battle.clone(), options, action).is_ok())
         .ok_or("the unit can't even defend")?;
     Ok(Decision { unit: options.unit, action, considered })
+}
+
+/// Where a spell is worth trying. For one aimed at a place: the middles of the enemies it can
+/// catch and the points halfway between two of them, where it may catch both.
+fn places_to_try(battle: &BattleState, options: &Options, spell: &SpellOption) -> Vec<SpellTarget> {
+    match spell.aim {
+        Aim::Unit => spell.targets.iter().map(|&t| SpellTarget::Unit(t)).collect(),
+        Aim::All | Aim::Caster => vec![SpellTarget::Nobody],
+        Aim::Front => {
+            let places = options.strikes.iter().filter(|s| s.now && spell.targets.contains(&s.target));
+            places.map(|s| SpellTarget::Near { target: s.target, stand_at: s.stand_at }).collect()
+        }
+        Aim::Around { .. } | Aim::Ring => {
+            let middles: Vec<(i32, i32)> = spell
+                .targets
+                .iter()
+                .filter_map(|&id| battle.unit(id)?.position)
+                .map(|p| (p.at.0 + i32::from(p.size) / 2, p.at.1 + i32::from(p.size) / 2))
+                .collect();
+            let mut found = Vec::new();
+            if spell.aim == Aim::Ring {
+                // Around anybody, of ours too: enemies often stand around them.
+                let units = battle.units().iter().map(|u| u.id);
+                found.extend(units.filter(|&id| battle.can_ring(options.unit, spell.spell, id)).map(SpellTarget::Unit));
+            }
+            for (i, a) in middles.iter().enumerate() {
+                for b in &middles[i..] {
+                    let cell = ((a.0 + b.0) / 2, (a.1 + b.1) / 2);
+                    if let Some(target) = battle.aim_spell(options.unit, spell.spell, cell) {
+                        if !found.contains(&target) {
+                            found.push(target);
+                        }
+                    }
+                }
+            }
+            found
+        }
+    }
 }
 
 /// Whether time is on this side: it has somebody who can shoot now and the enemy has nobody

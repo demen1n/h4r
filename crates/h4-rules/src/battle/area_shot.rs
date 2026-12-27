@@ -53,7 +53,7 @@ fn center_of(unit: &BattleUnit) -> Option<(i32, i32)> {
 
 /// Whether a shot at a cell gets there (`1704b0`): no wall refuses it, and the first unit on
 /// the way, if any, stands no nearer than the cell.
-fn reaches<F: FireField>(field: &F, shooter: F::Ref, cell: (i32, i32)) -> bool {
+pub(super) fn reaches<F: FireField>(field: &F, shooter: F::Ref, cell: (i32, i32)) -> bool {
     let (from, to) = (field.stack(shooter).center, cell_center(cell));
     let (hit, verdict) = trace_line_of_fire(field, shooter, from, to, false, None);
     if verdict == LineOfFire::Blocked {

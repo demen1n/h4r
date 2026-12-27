@@ -8,6 +8,7 @@
 //! alive. What comes back at the attacker, and kills that aren't damage, waits until the
 //! whole list is through; vampires drink in between.
 
+use super::area_spells::half;
 use super::luck::TargetLuck;
 use super::state::{BattleState, Losses, UnitId, UnitKind};
 use super::unit_effects::damage_through_resistance;
@@ -76,6 +77,8 @@ pub enum AfterHit {
 /// What has to wait until the whole list of hits is through.
 enum Delayed {
     Damage { unit: UnitId, effect: u8, damage: i32 },
+    /// What the magic mirror of `mirror` sends back, if it is still alive then.
+    Reflected { mirror: UnitId, unit: UnitId, effect: u8, damage: i32 },
     Kill { unit: UnitId, by_stone: bool, number: i32 },
     Effect { unit: UnitId, effect: u8 },
 }
@@ -278,23 +281,21 @@ fn resolve_hit(
 }
 
 /// Lightning with a hit: a spell like any other (`21ae60`, `2146f0`), resisted, and a mirror
-/// sends it back.
+/// sends half of it back.
 fn lightning(state: &BattleState, striker: UnitId, victim: UnitId, power: i32, delayed: &mut Vec<Delayed>) {
     if !state.can_be_affected(None, effect::LIGHTNING, victim) {
         return;
     }
-    let mut strike = |unit| {
-        let damage = resisted(state, unit, effect::LIGHTNING, power);
-        delayed.push(Delayed::Damage { unit, effect: effect::LIGHTNING, damage });
-    };
-    strike(victim);
+    let damage = resisted(state, victim, effect::LIGHTNING, power);
+    delayed.push(Delayed::Damage { unit: victim, effect: effect::LIGHTNING, damage });
     let are_enemies = |a: UnitId, b: UnitId| state.unit(a).map(|u| u.controller()) != state.unit(b).map(|u| u.controller());
     if state.unit(victim).is_some_and(|u| u.has_magic_mirror())
         && are_enemies(striker, victim)
         && is_alive(state, striker)
         && state.can_be_affected(None, effect::LIGHTNING, striker)
     {
-        strike(striker);
+        let damage = resisted(state, striker, effect::LIGHTNING, half(power));
+        delayed.push(Delayed::Reflected { mirror: victim, unit: striker, effect: effect::LIGHTNING, damage });
     }
 }
 
@@ -355,6 +356,9 @@ fn act_later(state: &mut BattleState, action: Delayed, after: &mut Vec<AfterHit>
             state.add_damage(unit, damage, false)?;
             let losses = state.apply_damage(unit)?;
             after.push(AfterHit::Damage { unit, effect, losses });
+        }
+        Delayed::Reflected { mirror, unit, effect, damage } if is_alive(state, mirror) => {
+            act_later(state, Delayed::Damage { unit, effect, damage }, after)?;
         }
         Delayed::Kill { unit, by_stone, number } if is_alive(state, unit) && number > 0 => {
             let losses = state.kill(unit, number)?;

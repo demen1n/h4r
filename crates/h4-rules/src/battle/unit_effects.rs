@@ -13,6 +13,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use super::area_spells::half;
 use super::influence::Influence;
 use super::initiative::defending_defense;
 use super::state::{BattleState, BattleUnit, CombatEvent, UnitId, UnitKind};
@@ -539,7 +540,8 @@ impl BattleState {
     }
 
     /// A creature's ability casts `id` (`365810`): it can be resisted, and a magic mirror
-    /// sends it back at the caster too. Returns who has the effect now.
+    /// sends it back with half the strength, which can be resisted as well. Returns who has the
+    /// effect now.
     pub(super) fn cast_by_ability(&mut self, caster: UnitId, id: u8, target: UnitId) -> Result<Vec<UnitId>, String> {
         let mirror = self.unit(target).is_some_and(|u| u.has_magic_mirror());
         if !self.gets_through(caster, id, target) {
@@ -548,8 +550,8 @@ impl BattleState {
         let strength = self.spells().creature_power(id);
         self.add_effect(target, id, strength)?;
         let mut affected = vec![target];
-        if mirror && self.can_be_affected(None, id, caster) {
-            self.add_effect(caster, id, strength)?;
+        if mirror && self.can_be_affected(None, id, caster) && self.gets_through(target, id, caster) {
+            self.add_effect(caster, id, half(strength))?;
             affected.push(caster);
         }
         Ok(affected)
