@@ -43,6 +43,8 @@ pub enum SpellTarget {
     Push { unit: UnitId, direction: (i32, i32) },
     /// A unit and the footprint corner it is taken to.
     Teleport { unit: UnitId, to: (i32, i32) },
+    /// Who takes all the damage of whom.
+    Martyr { martyr: UnitId, ward: UnitId },
     /// The cells a stroke of quicksand covers, in the order it was drawn.
     Sand(Vec<(i32, i32)>),
 }
@@ -53,6 +55,7 @@ impl SpellTarget {
             SpellTarget::Unit(unit)
             | SpellTarget::Near { target: unit, .. }
             | SpellTarget::Push { unit, .. }
+            | SpellTarget::Martyr { ward: unit, .. }
             | SpellTarget::Teleport { unit, .. } => Some(unit),
             SpellTarget::Nobody | SpellTarget::Cell(_) | SpellTarget::Sand(_) => None,
         }
@@ -86,7 +89,9 @@ impl BattleState {
                 Some(unit) => return self.can_ring(caster, spell, unit).then_some(SpellTarget::Unit(unit)),
                 None => reaches(&field, caster, cell).then_some(SpellTarget::Cell(cell))?,
             },
-            Aim::Unit | Aim::All | Aim::Caster | Aim::Front | Aim::Push | Aim::Teleport | Aim::Draw => return None,
+            Aim::Unit | Aim::All | Aim::Caster | Aim::Front | Aim::Push | Aim::Teleport | Aim::Martyr | Aim::Draw => {
+                return None
+            },
         };
         self.catches_enemy(caster, spell, &target).then_some(target)
     }

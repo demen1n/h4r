@@ -4,9 +4,10 @@
 //! In the exe every group of spells is a class of its own. The ordinary ones differ in little,
 //! so here a spell is a line of [`rules_of`]: what it does to one unit ([`Works`]), on whom
 //! ([`Aim`]), and for a mass spell which single spell it repeats. Spells that aren't in that
-//! list (sanctuary, martyr...) can't be cast yet: [`BattleState::castable`] leaves
+//! list can't be cast yet: [`BattleState::castable`] leaves
 //! them out. How spells work on a place is in [`super::area_spells`], how they bring new
-//! units or raise the dead in [`super::summoning`], and how they move units and change the
+//! units or raise the dead in [`super::summoning`], how they guard units and steal in
+//! [`super::guarding_spells`], and how they move units and change the
 //! ground in [`super::moving_spells`].
 
 use super::after_hit::AfterHit;
@@ -53,6 +54,8 @@ pub enum Aim {
     Push,
     /// One unit and a place for it.
     Teleport,
+    /// One friend that will suffer for another.
+    Martyr,
     /// A stroke over free cells, as many of them as the spell is strong.
     Draw,
 }
@@ -96,6 +99,14 @@ pub(super) enum Works {
     Carry,
     /// Makes quicksand.
     Sand,
+    /// One unit takes the damage of another.
+    Martyr,
+    /// Takes curses off, closes wounds and raises dead heroes.
+    Intervene,
+    /// Takes a blessing from an enemy for a friend.
+    Steal,
+    /// Takes all of them from everybody.
+    StealAll,
 }
 
 impl Works {
@@ -129,6 +140,7 @@ pub(super) fn rules_of(id: u8) -> Option<Rules> {
         | effect::BLOODLUST
         | effect::CANCELLATION
         | effect::CONFUSION
+        | effect::COWARDICE
         | effect::CURSE
         | effect::DISPEL
         | effect::DRAGON_STRENGTH
@@ -139,6 +151,7 @@ pub(super) fn rules_of(id: u8) -> Option<Rules> {
         | effect::FORGETFULNESS
         | effect::FORTUNE
         | effect::GIANT_STRENGTH
+        | effect::GUARDIAN_ANGEL
         | effect::HASTE
         | effect::HOLY_ARMOR
         | effect::HOLY_RETRIBUTION
@@ -177,7 +190,8 @@ pub(super) fn rules_of(id: u8) -> Option<Rules> {
         | effect::EVIL_HOUR
         | effect::MANA_FLARE
         | effect::PRAYER
-        | effect::SACRED_GROUND => {
+        | effect::SACRED_GROUND
+        | effect::SANCTUARY => {
             on(Aim::All, Works::Effect, id)
         }
         // disintegrate, fire bolt, holy word, ice bolt, implosion, lightning, magic arrow, magic fist
@@ -216,6 +230,10 @@ pub(super) fn rules_of(id: u8) -> Option<Rules> {
         effect::REBIRTH => on(Aim::Caster, Works::Resurrect, id),
         spell::DISPLACEMENT => on(Aim::Push, Works::Carry, id),
         spell::TELEPORT => on(Aim::Teleport, Works::Carry, id),
+        effect::MARTYR => on(Aim::Martyr, Works::Martyr, id),
+        effect::DIVINE_INTERVENTION => on(Aim::All, Works::Intervene, id),
+        effect::STEAL_ENCHANTMENT => on(Aim::Unit, Works::Steal, id),
+        effect::STEAL_ALL => on(Aim::All, Works::StealAll, id),
         spell::QUICKSAND => on(Aim::Draw, Works::Sand, id),
         // banish
         0x05 => on(Aim::Unit, Works::Banish, id),
@@ -376,10 +394,14 @@ impl BattleState {
             if self.spells().get(spell).is_some_and(|r| r.creature.is_some()) && self.summon_of(spell).is_none() {
                 continue;
             }
+            if spell == effect::SANCTUARY && self.sanctuary_is_too_soon(caster) {
+                continue;
+            }
             let works_on = |target: UnitId| match rules.aim {
                 Aim::Caster if rules.works == Works::Summon => target == caster,
-                Aim::Unit | Aim::Push | Aim::Teleport => self.can_aim_spell(caster, spell, target),
+                Aim::Unit | Aim::Push | Aim::Teleport | Aim::Martyr => self.can_aim_spell(caster, spell, target),
                 Aim::Draw => target == caster,
+                Aim::All if rules.works == Works::StealAll => self.can_be_robbed(caster, spell, target),
                 Aim::All => self.can_be_affected(Some(caster), rules.single, target),
                 Aim::Caster => target == caster && self.can_be_affected(Some(caster), spell, caster),
                 Aim::Front => self.can_aim_spell(caster, spell, target),
@@ -392,7 +414,9 @@ impl BattleState {
             if rules.works.needs_room() {
                 targets.retain(|&id| self.has_room_for(caster, spell, id));
             }
-            if !targets.is_empty() {
+            // Nobody is a martyr for itself.
+            let enough = if rules.aim == Aim::Martyr { 2 } else { 1 };
+            if targets.len() >= enough {
                 options.push(SpellOption { spell, cost, power: self.spell_power(caster, spell), aim: rules.aim, targets });
             }
         }
@@ -402,7 +426,7 @@ impl BattleState {
     /// Whether the caster may choose this target (`1b73d0`): it works there, it isn't a
     /// kindness to an enemy or harm to a friend, and the caster sees the target if the spell
     /// needs that.
-    fn can_aim_spell(&self, caster: UnitId, spell: u8, target: UnitId) -> bool {
+    pub(super) fn can_aim_spell(&self, caster: UnitId, spell: u8, target: UnitId) -> bool {
         if !self.can_be_affected(Some(caster), spell, target) {
             return false;
         }
@@ -413,8 +437,7 @@ impl BattleState {
         if if friends { !helps } else { !harms } {
             return false;
         }
-        // `1f52f0`: a coward doesn't touch an enemy who has no fewer hit points.
-        if !friends && from.has_effect(effect::COWARDICE) && from.total_hits() <= to.total_hits() {
+        if self.is_cowed_by(caster, target) {
             return false;
         }
         !self.spells().has(spell, flag::LINE_OF_SIGHT) || self.sees(from, to)
@@ -445,14 +468,19 @@ impl BattleState {
         unit.body.spell_points -= cost;
         let targets = match rules.aim {
             Aim::Unit => vec![target.unit().ok_or("the spell needs a target")?],
+            // It looks for them itself.
+            Aim::All if rules.works == Works::StealAll => Vec::new(),
             Aim::All => self.units().iter().map(|u| u.id).collect(),
             Aim::Caster => vec![caster],
             // These have a list of their own.
             Aim::Around { .. } | Aim::Ring | Aim::Front => Vec::new(),
-            Aim::Push | Aim::Teleport | Aim::Draw => Vec::new(),
+            Aim::Push | Aim::Teleport | Aim::Martyr | Aim::Draw => Vec::new(),
         };
         self.log(CombatEvent::SpellCast { unit: caster, spell, cost, target: target.clone() });
         self.turn_to_cast(caster, &target)?;
+        if spell == effect::SANCTUARY {
+            self.sanctuary_was_cast(caster)?;
+        }
 
         let mut after = Vec::new();
         let bursts = match rules.aim {
@@ -463,9 +491,19 @@ impl BattleState {
                 self.carry(caster, spell, &target, &mut after)?;
                 Vec::new()
             }
+            Aim::Martyr => {
+                let SpellTarget::Martyr { martyr, ward } = target else { return Err("a martyr needs a ward".into()) };
+                self.make_martyr(martyr, ward)?;
+                after.push(AfterHit::Effect { unit: ward, effect: spell });
+                Vec::new()
+            }
             Aim::Draw => {
                 self.lay_sand(&target)?;
                 after.push(AfterHit::Quicksand);
+                Vec::new()
+            }
+            Aim::All if rules.works == Works::StealAll => {
+                self.steal_all(caster, spell, &mut after)?;
                 Vec::new()
             }
             Aim::Unit | Aim::All | Aim::Caster => Vec::new(),
@@ -487,6 +525,7 @@ impl BattleState {
             self.take_life(caster, drained, &mut after)?;
         }
         self.pay_others(caster, cost, &mut after)?;
+        self.settle(&mut after)?;
         Ok(CastReport { caster, spell, cost, target, walked: None, bursts, after })
     }
 
@@ -566,8 +605,14 @@ impl BattleState {
                 let damage = self.harm(caster, target, id, power) / hit_points * hit_points;
                 return self.lose(target, id, damage, after);
             }
-            // These have a way of their own (`super::moving_spells`).
-            Works::Carry | Works::Sand => return Err("this spell doesn't work on a unit by itself".into()),
+            Works::Intervene => self.intervene(target, id, power, after)?,
+            Works::Steal => {
+                if !self.steal(caster, target, after)? {
+                    return Ok(None);
+                }
+            }
+            // These don't work on one unit at a time.
+            Works::Carry | Works::Sand | Works::Martyr | Works::StealAll => return Err("this spell doesn't work on a unit by itself".into()),
             Works::Exorcism => {
                 let curses = self.unit(target).map_or(Vec::new(), |u| self.curses_to_lift(u));
                 curses.into_iter().try_for_each(|curse| self.remove_effect(target, curse))?;
@@ -602,6 +647,7 @@ impl BattleState {
         let accepted = self.add_damage(target, damage, false)?;
         let losses = self.apply_damage(target)?;
         after.push(AfterHit::Damage { unit: target, effect: spell, losses });
+        self.settle(after)?;
         Ok(Some(accepted))
     }
 

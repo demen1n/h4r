@@ -95,7 +95,7 @@ fn duration(id: u8) -> u8 {
 
 /// Whether an effect works on the dead and isn't lost with the unit's life (`1f4f70`).
 pub(super) fn stays_on_dead(id: u8) -> bool {
-    id == effect::SACRED_GROUND
+    matches!(id, effect::SACRED_GROUND | effect::GUARDIAN_ANGEL)
 }
 
 /// Effects that a new one takes off first (`1efdd0`).
@@ -472,6 +472,7 @@ impl BattleState {
             && self.can_give_life(caster.map(|c| c.id), id, unit)
             && meant_for_it
             && is_new
+            && self.has_loot(caster.map(|c| c.id), id, target)
     }
 
     /// Conditions of single spells (`1b4770`), only of those that are in use here.
@@ -615,6 +616,11 @@ impl BattleState {
             _ => strength,
         };
         let mut turns = duration(id);
+        // An angel can guard no more creatures than there are.
+        let strength = match self.unit(unit) {
+            Some(target) if id == effect::GUARDIAN_ANGEL => strength.min(target.body.count),
+            _ => strength,
+        };
         // The turn it is on now doesn't count.
         if turns > 0 && self.turns().active == Some(unit) {
             turns += 1;
@@ -667,7 +673,13 @@ impl BattleState {
         target.body.wounds = rescale(target.body.wounds, hit_points, target.hit_points());
         let left = target.total_hits().ok_or("stack hit points overflow")?;
         target.body.pending_damage = target.body.pending_damage.min(left);
+        if id == effect::MARTYR {
+            target.body.martyr = None;
+        }
         self.log(CombatEvent::EffectRemoved { unit, effect: id });
+        if id == effect::SANCTUARY {
+            self.sanctuary_has_ended(unit, obeyed);
+        }
         if LIFE_BY_MAGIC.contains(&id) {
             // Nothing else kept it in the world.
             let count = self.unit(unit).map_or(0, |u| u.body.count);
@@ -732,7 +744,11 @@ impl BattleState {
         self.release_held(unit)?;
         let obeyed = self.unit(unit).ok_or("unknown battle unit")?.controller();
         let dead = self.unit_mut(unit)?;
-        dead.body.effects.retain(|e| stays_on_dead(e.id));
+        let had_sanctuary = dead.has_effect(effect::SANCTUARY);
+        // Nothing brings a phantom back, no angel either.
+        let is_phantom = dead.has_effect(effect::CLONE);
+        dead.body.effects.retain(|e| stays_on_dead(e.id) && !(is_phantom && e.id == effect::GUARDIAN_ANGEL));
+        dead.body.martyr = None;
         dead.body.influence = Influence::default();
         dead.body.pending_poison = 0;
         dead.update_abilities();
@@ -740,6 +756,12 @@ impl BattleState {
         let holders: Vec<UnitId> = self.units().iter().filter(|u| u.body.holds == Some(unit)).map(|u| u.id).collect();
         for holder in holders {
             self.unit_mut(holder)?.body.holds = None;
+        }
+        // Whom it was a martyr for has to suffer for itself.
+        let wards: Vec<UnitId> = self.units().iter().filter(|u| u.body.martyr == Some(unit)).map(|u| u.id).collect();
+        wards.into_iter().try_for_each(|ward| self.remove_effect(ward, effect::MARTYR))?;
+        if had_sanctuary {
+            self.sanctuary_has_ended(unit, obeyed);
         }
         Ok(())
     }
@@ -815,7 +837,10 @@ impl BattleState {
                 continue;
             }
             self.add_damage(unit, strength, false)?;
-            if self.apply_damage(unit)?.died {
+            let died = self.apply_damage(unit)?.died;
+            // What a martyr or an angel did is in the log.
+            self.settle(&mut Vec::new())?;
+            if died {
                 return Ok(false);
             }
         }

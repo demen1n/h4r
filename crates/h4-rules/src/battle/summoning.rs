@@ -272,7 +272,7 @@ impl BattleState {
     }
 
     /// Bring the dead of a stack back to life (`403fc0`).
-    fn resurrect(&mut self, target: UnitId, spell: u8, power: i32, after: &mut Vec<AfterHit>) -> Result<(), String> {
+    pub(super) fn resurrect(&mut self, target: UnitId, spell: u8, power: i32, after: &mut Vec<AfterHit>) -> Result<(), String> {
         let unit = self.unit(target).ok_or("unknown battle unit")?;
         let was_dead = !unit.alive();
         let needed = unit.fallen().saturating_mul(unit.hit_points()).saturating_add(unit.body.wounds);
@@ -317,6 +317,7 @@ impl BattleState {
             Some(Works::Resurrect) => {
                 target.fallen() > 0 && target.position.is_some_and(|p| target.alive() || self.can_deploy(target.id, p))
             }
+            Some(Works::Intervene) => self.needs_intervention(target.id),
             Some(Works::Phantom) => is_creature && power.is_none_or(|p| p >= target.hit_points() / 2),
             // It has to be enough for one creature.
             Some(Works::Banish) => {
@@ -327,10 +328,10 @@ impl BattleState {
         }
     }
 
-    /// Whether a dead unit is going to come back to life by itself (`1f4f70`): phoenixes cast
-    /// rebirth when they die, if they have the spell points.
+    /// Whether a dead unit is going to come back to life by itself (`1f4f70`): a guardian
+    /// angel sees to it, or it is a phoenix, which casts rebirth if it has the spell points.
     pub(super) fn will_rise(&self, id: UnitId) -> bool {
-        self.unit(id).is_some_and(|u| {
+        self.has_angel_waiting(id) || self.unit(id).is_some_and(|u| {
             !u.alive()
                 && u.position.is_some()
                 && u.own_abilities().contains(&abilities::REBIRTH)
@@ -342,7 +343,7 @@ impl BattleState {
     /// Those who can come back by themselves do so. The game puts that off until the action
     /// that killed them is over, and so must the caller.
     pub(super) fn rise_again(&mut self) -> Result<Vec<CastReport>, String> {
-        let mut reports = Vec::new();
+        let mut reports = self.call_angels_of_the_dead()?;
         let dead: Vec<UnitId> = self.units().iter().map(|u| u.id).filter(|&id| self.will_rise(id)).collect();
         for id in dead {
             let (spell, target) = (effect::REBIRTH, SpellTarget::Nobody);

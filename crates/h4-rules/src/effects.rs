@@ -28,6 +28,7 @@ pub mod effect {
     pub const DEATH_CALL: u8 = 0x18;
     pub const DESPAIR: u8 = 0x19;
     pub const DISPEL: u8 = 0x1b;
+    pub const DIVINE_INTERVENTION: u8 = 0x1e;
     pub const DIVINE_PROTECTION: u8 = 0x1f;
     pub const DRAGON_STRENGTH: u8 = 0x21;
     pub const EVIL_HOUR: u8 = 0x22;
@@ -43,6 +44,7 @@ pub mod effect {
     pub const FREEZE: u8 = 0x31;
     pub const CHOKING_GAS: u8 = 0x32;
     pub const GIANT_STRENGTH: u8 = 0x33;
+    pub const GUARDIAN_ANGEL: u8 = 0x35;
     pub const HASTE: u8 = 0x37;
     pub const HEALTH_BOOST: u8 = 0x39;
     pub const HOLY_ARMOR: u8 = 0x3a;
@@ -56,6 +58,7 @@ pub mod effect {
     pub const MAGIC_MIRROR: u8 = 0x4a;
     pub const MAGIC_RESISTANCE: u8 = 0x4b;
     pub const MANA_FLARE: u8 = 0x4d;
+    pub const MARTYR: u8 = 0x4f;
     pub const MISFORTUNE: u8 = 0x66;
     pub const NATURE_HASTE: u8 = 0x68;
     pub const ORDER_SLOW: u8 = 0x69;
@@ -91,6 +94,8 @@ pub mod effect {
     pub const SPEED: u8 = 0x92;
     pub const SPELL_SHACKLE: u8 = 0x93;
     pub const SPIRITUAL_FERVOR: u8 = 0x94;
+    pub const STEAL_ALL: u8 = 0x95;
+    pub const STEAL_ENCHANTMENT: u8 = 0x96;
     pub const STONESKIN: u8 = 0x97;
     pub const STONE_GAZE: u8 = 0x98;
     pub const STRENGTH: u8 = 0x99;
@@ -108,6 +113,8 @@ pub mod effect {
     pub const DEVOUR: u8 = 0xbe;
     pub const HYPNOTIZE_SIGN: u8 = 0xc0;
     pub const VAMPIRISM: u8 = 0xc3;
+    /// Only a picture: over the one who has a [`MARTYR`].
+    pub const MARTYR_CLIENT: u8 = 0xc1;
 }
 
 /// Bits of an effect record's +0x3c word, one for each yes/no column of `table.Spells`

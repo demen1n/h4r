@@ -31,8 +31,7 @@
 //! ([`attack_positions_against`], `10c870`).
 //!
 //! Not supported yet: castles (gates, walls and towers are not in the state), a start in a
-//! tower, cowardice and effect 0x89 (they matter only when the path is searched for an
-//! attack, which a plain move doesn't do).
+//! tower.
 
 use crate::battle::attack_angles::{attack_positions, AngleAttacker, AngleTarget, AttackPosition};
 use crate::battle::facing;
@@ -157,7 +156,7 @@ pub fn search_for(
             Some(FieldObject {
                 kind: FieldObjectKind::Creature {
                     hostile: other.controller() != unit.controller(),
-                    cowardly: false,
+                    cowardly: state.is_cowed_by(id, other.id),
                     effect_89: other.has_effect(effect::SANCTUARY),
                     tower: None,
                 },
@@ -422,6 +421,9 @@ pub(super) fn attack_positions_on(
     target: UnitId,
     rules: &MoveRules,
 ) -> Result<Vec<AttackPosition>, String> {
+    if state.is_cowed_by(attacker, target) {
+        return Ok(Vec::new());
+    }
     let size = |id: UnitId| state.unit(id).and_then(|u| u.position).ok_or("the unit is not on the field");
     let has = |id: UnitId, effect| state.unit(id).is_some_and(|u| u.has_effect(effect));
     let (own, other) = (size(attacker)?, size(target)?);
