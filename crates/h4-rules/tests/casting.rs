@@ -24,6 +24,7 @@ const LIFE: u8 = 0;
 const ORDER: u8 = 1;
 const DEATH: u8 = 2;
 const CHAOS: u8 = 3;
+const NATURE: u8 = 4;
 
 fn spell(name: &str) -> u8 {
     spells::KEYWORDS.iter().position(|k| *k == name).unwrap() as u8
@@ -67,6 +68,8 @@ fn table() -> SpellTable {
         row("confusion", 2, 3, CHAOS, CURSE | flag::RESISTIBLE, none),
         row("choking gas", 1, 2, DEATH, CURSE | flag::FRIENDS | flag::RESISTIBLE, none),
         row("quicksand", 3, 5, CHAOS, DAMAGE, none),
+        row("town gate", 3, 5, ORDER, BLESSING, none),
+        row("summon stinkbug", 2, 3, NATURE, flag::AFFECTS_ELEMENTALS | flag::ENEMIES | flag::CURSE | flag::RESISTIBLE, none),
     ])
 }
 
@@ -213,8 +216,9 @@ fn a_spell_needs_skill_points_and_rules() {
     let (state, _) = battle(vec![Slot::Hero(poor)], vec![stack("orc", 9)], 0);
     assert!(can(&state).is_empty());
 
-    let (state, _) = battle(vec![Slot::Hero(mage(&known, &[]))], vec![stack("orc", 9)], 0);
-    assert!(!can(&state).contains(&spell("sacrifice")), "no rules for it yet");
+    let (state, u) = battle(vec![Slot::Hero(mage(&["town gate"], &[]))], vec![stack("orc", 9)], 0);
+    assert_eq!(state.known_spells(u[0]), [spell("town gate")]);
+    assert!(can(&state).is_empty(), "no rules for it yet");
 }
 
 #[test]
@@ -570,4 +574,25 @@ fn the_computer_throws_a_fireball_where_there_are_more() {
     let (state, u) = battle(vec![Slot::Hero(mage(&["fireball"], &[]))], orcs(3), 0);
     let Action::Cast { target, .. } = decide(&state).unwrap().action else { panic!("a spell") };
     assert_eq!(state.spell_catches(u[0], spell("fireball"), &target).len(), 3);
+}
+
+/// Its name says that it summons somebody, but the wasps are only a curse.
+#[test]
+fn a_swarm_of_wasps_costs_the_enemy_a_turn() {
+    let hero = Slot::Hero(mage(&["summon stinkbug"], &[]));
+    let (mut state, u) = battle(vec![hero], vec![stack("orc", 9), stack("skeleton", 9)], 0);
+    assert_eq!(targets(&state, "summon stinkbug"), [u[1]], "the undead don't mind wasps");
+    cast(&mut state, "summon stinkbug", Some(u[1])).unwrap();
+    assert!(state.unit(u[1]).unwrap().has_effect(effect::SUMMON_STINKBUG));
+    let round = state.turns().round;
+    let mut acted = Vec::new();
+    while let Some(unit) = next_turn(&mut state).unwrap() {
+        if state.turns().round > round {
+            break;
+        }
+        acted.push(unit);
+        state.finish_turn().unwrap();
+    }
+    assert_eq!(acted, [u[2]]);
+    assert!(!state.unit(u[1]).unwrap().has_effect(effect::SUMMON_STINKBUG), "for one turn only");
 }

@@ -45,6 +45,8 @@ pub enum SpellTarget {
     Teleport { unit: UnitId, to: (i32, i32) },
     /// Who takes all the damage of whom.
     Martyr { martyr: UnitId, ward: UnitId },
+    /// Who dies, and who gets twice its hit points.
+    Sacrifice { victim: UnitId, heir: UnitId },
     /// The cells a stroke of quicksand covers, in the order it was drawn.
     Sand(Vec<(i32, i32)>),
 }
@@ -56,6 +58,8 @@ impl SpellTarget {
             | SpellTarget::Near { target: unit, .. }
             | SpellTarget::Push { unit, .. }
             | SpellTarget::Martyr { ward: unit, .. }
+            // the caster looks at the one who dies (`408660`)
+            | SpellTarget::Sacrifice { victim: unit, .. }
             | SpellTarget::Teleport { unit, .. } => Some(unit),
             SpellTarget::Nobody | SpellTarget::Cell(_) | SpellTarget::Sand(_) => None,
         }
@@ -89,9 +93,8 @@ impl BattleState {
                 Some(unit) => return self.can_ring(caster, spell, unit).then_some(SpellTarget::Unit(unit)),
                 None => reaches(&field, caster, cell).then_some(SpellTarget::Cell(cell))?,
             },
-            Aim::Unit | Aim::All | Aim::Caster | Aim::Front | Aim::Push | Aim::Teleport | Aim::Martyr | Aim::Draw => {
-                return None
-            },
+            Aim::Unit | Aim::All | Aim::Caster | Aim::Front | Aim::Push | Aim::Teleport => return None,
+            Aim::Martyr | Aim::Sacrifice | Aim::Draw => return None,
         };
         self.catches_enemy(caster, spell, &target).then_some(target)
     }

@@ -285,6 +285,30 @@ impl BattleState {
         Ok(())
     }
 
+    /// Who can get the life of `victim` if it is sacrificed (`407c90`): friends with somebody to
+    /// bring back. A dead one needs its place free, and the victim still stands on its own.
+    /// Empty if this unit can't be sacrificed.
+    pub fn heirs(&self, caster: UnitId, victim: UnitId) -> Vec<UnitId> {
+        if !self.can_aim_spell(caster, effect::SACRIFICE, victim) {
+            return Vec::new();
+        }
+        let others = self.units().iter().map(|u| u.id).filter(|&id| id != victim);
+        others.filter(|&id| self.can_aim_spell(caster, effect::SACRIFICE_CLIENT, id)).collect()
+    }
+
+    /// One stack dies, never to come back, and another gets twice the hit points it had
+    /// (`4080d0`, `407ff0`).
+    pub(super) fn sacrifice(&mut self, victim: UnitId, heir: UnitId, after: &mut Vec<AfterHit>) -> Result<(), String> {
+        let unit = self.unit(victim).ok_or("unknown battle unit")?;
+        let life = unit.total_hits().ok_or("stack hit points overflow")?.saturating_mul(2);
+        let number = unit.body.count;
+        // The angel would bring them back.
+        self.remove_effect(victim, effect::GUARDIAN_ANGEL)?;
+        let losses = self.kill_forever(victim, number)?;
+        after.push(AfterHit::Damage { unit: victim, effect: effect::SACRIFICE, losses });
+        self.resurrect(heir, effect::RESURRECTION, life, after)
+    }
+
     /// The spells of this module at work on one unit.
     pub(super) fn cast_life(
         &mut self,
@@ -307,7 +331,12 @@ impl BattleState {
     pub(super) fn can_give_life(&self, caster: Option<UnitId>, spell: u8, target: &BattleUnit) -> bool {
         let is_creature = target.creature().is_some();
         let power = caster.map(|c| self.spell_power(c, spell));
-        match rules_of(spell).map(|r| r.works) {
+        // The second half of a sacrifice is a resurrection (`1b30a0`).
+        let works = match spell {
+            effect::SACRIFICE_CLIENT => Some(Works::Resurrect),
+            _ => rules_of(spell).map(|r| r.works),
+        };
+        match works {
             Some(Works::Raise) => {
                 let protected = target.has_effect(effect::SACRED_GROUND)
                     && !target.abilities().contains(&abilities::SPELL_VULNERABILITY);
@@ -317,6 +346,8 @@ impl BattleState {
             Some(Works::Resurrect) => {
                 target.fallen() > 0 && target.position.is_some_and(|p| target.alive() || self.can_deploy(target.id, p))
             }
+            // `1b531a`
+            Some(Works::Sacrifice) => is_creature && !target.summoned(),
             Some(Works::Intervene) => self.needs_intervention(target.id),
             Some(Works::Phantom) => is_creature && power.is_none_or(|p| p >= target.hit_points() / 2),
             // It has to be enough for one creature.

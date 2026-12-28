@@ -170,6 +170,13 @@ fn places_to_try(battle: &BattleState, options: &Options, spell: &SpellOption) -
         Aim::Draw => Vec::new(),
         // Whom to save and at whose cost is beyond it.
         Aim::Martyr => Vec::new(),
+        Aim::Sacrifice => {
+            let pairs = |&victim: &UnitId| {
+                let heirs = battle.heirs(options.unit, victim);
+                heirs.into_iter().map(move |heir| SpellTarget::Sacrifice { victim, heir })
+            };
+            spell.targets.iter().flat_map(pairs).collect()
+        }
         Aim::Front => {
             let places = options.strikes.iter().filter(|s| s.now && spell.targets.contains(&s.target));
             places.map(|s| SpellTarget::Near { target: s.target, stand_at: s.stand_at }).collect()

@@ -16,7 +16,7 @@ use h4_state::army::{Army, Hero, Slot, Stack};
 use h4_state::map::AdventureMap;
 use h4_state::{GameState, Pos};
 
-const LIFE_SPELLS: [&str; 10] = [
+const LIFE_SPELLS: [&str; 11] = [
     "animate dead",
     "banish",
     "clone",
@@ -27,6 +27,7 @@ const LIFE_SPELLS: [&str; 10] = [
     "raise skeletons",
     "raise vampires",
     "resurrection",
+    "sacrifice",
 ];
 
 const GUARDING_SPELLS: [&str; 10] = [
@@ -46,8 +47,10 @@ const MOVING_SPELLS: [&str; 5] = ["displacement", "quicksand", "raise skeletons"
 
 #[test]
 fn battles_of_summoners_end_and_can_be_saved_at_any_moment() {
-    let Some((_, reborn, vanished)) = fight(&LIFE_SPELLS, true) else { return };
+    let Some((cast, reborn, vanished)) = fight(&LIFE_SPELLS, true) else { return };
     assert!(reborn > 0 && vanished > 0);
+    let sacrifice = spells::KEYWORDS.iter().position(|k| *k == "sacrifice").unwrap();
+    assert!(cast[sacrifice] > 0, "nobody was sacrificed");
 }
 
 #[test]

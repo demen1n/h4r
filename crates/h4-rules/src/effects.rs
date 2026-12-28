@@ -84,6 +84,7 @@ pub mod effect {
     pub const REGENERATION: u8 = 0x83;
     pub const RESURRECTION: u8 = 0x85;
     pub const SACRED_GROUND: u8 = 0x87;
+    pub const SACRIFICE: u8 = 0x88;
     pub const SANCTUARY: u8 = 0x89;
     pub const SHORT_HYPNOTISM: u8 = 0x8a;
     pub const SLAYER: u8 = 0x8c;
@@ -115,6 +116,8 @@ pub mod effect {
     pub const VAMPIRISM: u8 = 0xc3;
     /// Only a picture: over the one who has a [`MARTYR`].
     pub const MARTYR_CLIENT: u8 = 0xc1;
+    /// Nobody casts it: its row of the table says who can get the life of a [`SACRIFICE`].
+    pub const SACRIFICE_CLIENT: u8 = 0xc2;
 }
 
 /// Bits of an effect record's +0x3c word, one for each yes/no column of `table.Spells`

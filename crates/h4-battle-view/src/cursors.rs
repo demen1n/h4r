@@ -42,6 +42,8 @@ pub struct Cursors {
     arrows: Vec<Layers>,
     teleport: Layers,
     sand: Layers,
+    victim: Layers,
+    heir: Layers,
 }
 
 impl Cursors {
@@ -59,6 +61,8 @@ impl Cursors {
             arrows: STRIKES.iter().map(|side| load(&format!("arrow.{side}"))).collect::<Result<_, _>>()?,
             teleport: load("teleport")?,
             sand: load("quicksand")?,
+            victim: load("sacrifice")?,
+            heir: load("sacrifice_client")?,
         })
     }
 
@@ -80,6 +84,8 @@ impl Cursors {
             Pointer::Push { angle } => (&self.arrows[strike_picture(angle)], "1".to_string()),
             Pointer::Teleport => (&self.teleport, "1".to_string()),
             Pointer::Sand => (&self.sand, "1".to_string()),
+            Pointer::Victim => (&self.victim, "1".to_string()),
+            Pointer::Heir => (&self.heir, "1".to_string()),
             Pointer::Strike { angle, turns } => (&self.strikes[strike_picture(angle)], turns.to_string()),
         };
         // The point of the picture that points; the plain arrow has none, it is its corner.
