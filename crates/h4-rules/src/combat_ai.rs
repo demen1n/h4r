@@ -91,7 +91,9 @@ pub fn decide_with(battle: &BattleState, options: &Options) -> Result<Decision, 
     let unit = battle.unit(options.unit).ok_or("unknown battle unit")?;
     let mut considered = vec![Considered { action: Action::Defend, rank: Rank::Hold, score: 0. }];
 
-    let mut attacks: Vec<Action> = options.shots.iter().map(|s| Action::Shoot { target: s.target }).collect();
+    // The rules also let it attack its own berserk units and those it has hypnotized.
+    let foe = |id| battle.unit(id).is_some_and(|u| u.controller() != unit.controller());
+    let mut attacks: Vec<Action> = options.shots.iter().filter(|s| foe(s.target)).map(|s| Action::Shoot { target: s.target }).collect();
     for enemy in battle.units().iter().filter(|u| u.controller() != unit.controller()) {
         // One place per enemy is enough for most: the nearest. They differ only in who can
         // reach us there afterwards, and this AI doesn't look that far. Who hits several
@@ -301,7 +303,8 @@ fn worth_of_fallen(unit: &BattleUnit) -> f64 {
 /// A move for when no enemy can be reached at all, say because our own troops stand
 /// around it: the reachable corner nearest to an enemy, if it's nearer than here.
 fn step_closer(battle: &BattleState, options: &Options, unit: &BattleUnit) -> Option<Considered> {
-    if !options.strikes.is_empty() {
+    let foe = |id| battle.unit(id).is_some_and(|u| u.controller() != unit.controller());
+    if options.strikes.iter().any(|s| foe(s.target)) {
         return None;
     }
     let here = unit.position?;

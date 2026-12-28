@@ -444,19 +444,21 @@ impl BattleState {
             target_abilities: unit.abilities(),
             target_effects: &effects,
         };
-        // Berserk would tell enemies from the other side; it isn't here.
         let same_side = caster.is_some_and(|c| c.controller() == unit.controller());
         let gate = ResistanceGate {
             immunities,
-            hostile: !same_side,
+            hostile: caster.is_some_and(|c| c.has_enemy(unit)),
             same_side,
             resistance: unit.resistance(record.school),
         };
         // `1b3cf0`: the spell has to be meant for enemies, or for friends.
         let meant_for_it = caster.is_none_or(|c| {
+            let (friend, enemy) = (c.has_friend(unit), c.has_enemy(unit));
             let peaceful = c.has_effect(effect::SONG_OF_PEACE)
                 && record.flags & (flag::CURSE | flag::DAMAGE | flag::SUMMONING) != 0;
-            record.flags & if same_side { flag::FRIENDS } else { flag::ENEMIES } != 0 && (same_side || !peaceful)
+            // Who is neither (berserk, hypnotized) can be reached by both kinds.
+            let wrong = (enemy && record.flags & flag::ENEMIES == 0) || (friend && record.flags & flag::FRIENDS == 0);
+            !wrong && (friend || !peaceful)
         });
         // `1b5a80`: once is enough, unless this one is stronger.
         let is_new = match unit.effect(id) {
@@ -607,6 +609,9 @@ impl BattleState {
             self.remove_effect(unit, effect::HYPNOTIZE)?;
             return self.remove_effect(unit, effect::SHORT_HYPNOTISM);
         }
+        if is_hypnotism(id) {
+            self.abandon_wards(unit)?;
+        }
         for &other in cancels(id) {
             self.remove_effect(unit, other)?;
         }
@@ -636,6 +641,10 @@ impl BattleState {
         target.update_abilities();
         self.log(CombatEvent::EffectAdded { unit, effect: id, strength, turns });
         self.control_changed(unit, obeyed)?;
+        if id == effect::BERSERK {
+            // It has no friends now, or has them again, and that is whom artifacts help.
+            self.refresh_influence()?;
+        }
         self.speed_changed(unit, before)
     }
 
@@ -680,6 +689,9 @@ impl BattleState {
         if id == effect::SANCTUARY {
             self.sanctuary_has_ended(unit, obeyed);
         }
+        if is_hypnotism(id) {
+            self.abandon_wards(unit)?;
+        }
         if LIFE_BY_MAGIC.contains(&id) {
             // Nothing else kept it in the world.
             let count = self.unit(unit).map_or(0, |u| u.body.count);
@@ -687,6 +699,10 @@ impl BattleState {
             return Ok(());
         }
         self.control_changed(unit, obeyed)?;
+        if id == effect::BERSERK {
+            // It has no friends now, or has them again, and that is whom artifacts help.
+            self.refresh_influence()?;
+        }
         self.speed_changed(unit, before)
     }
 
@@ -757,13 +773,18 @@ impl BattleState {
         for holder in holders {
             self.unit_mut(holder)?.body.holds = None;
         }
-        // Whom it was a martyr for has to suffer for itself.
-        let wards: Vec<UnitId> = self.units().iter().filter(|u| u.body.martyr == Some(unit)).map(|u| u.id).collect();
-        wards.into_iter().try_for_each(|ward| self.remove_effect(ward, effect::MARTYR))?;
+        self.abandon_wards(unit)?;
         if had_sanctuary {
             self.sanctuary_has_ended(unit, obeyed);
         }
         Ok(())
+    }
+
+    /// Whom `martyr` suffered for has to suffer for itself: the martyr died or changed sides
+    /// (`1f57d0`), and it doesn't matter to which.
+    fn abandon_wards(&mut self, martyr: UnitId) -> Result<(), String> {
+        let wards: Vec<UnitId> = self.units().iter().filter(|u| u.body.martyr == Some(martyr)).map(|u| u.id).collect();
+        wards.into_iter().try_for_each(|ward| self.remove_effect(ward, effect::MARTYR))
     }
 
     /// `holder` grabs `target` and lets go of whom it held (`1f4610`). The target can't

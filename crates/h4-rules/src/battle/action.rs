@@ -286,7 +286,6 @@ pub(super) fn initiative_stats(battle: &BattleState, id: UnitId) -> Result<Initi
 /// What the unit whose turn it is can do.
 pub fn options(battle: &BattleState) -> Result<Options, String> {
     let unit = battle.turns().active.ok_or("there is no active turn")?;
-    let side = battle.unit(unit).ok_or("unknown battle unit")?.controller();
     let mover = PreparedMover::new(battle, unit)?;
     let rules = mover.rules();
     let paths = search_for(battle, unit, &rules, zones(battle, unit)?)?;
@@ -303,8 +302,9 @@ pub fn options(battle: &BattleState) -> Result<Options, String> {
     };
 
     let (mut shots, mut strikes) = (Vec::new(), Vec::new());
-    for enemy in battle.units().iter().filter(|u| u.controller() != side && u.alive() && u.position.is_some()) {
-        let target = enemy.id;
+    // Whoever is no friend may be attacked: also our own berserk and anybody hypnotized.
+    for other in battle.units().iter().filter(|u| !me.has_friend(u) && u.alive() && u.position.is_some()) {
+        let target = other.id;
         let penalty = if shoots_areas {
             // Everybody hit has a penalty of his own; this is only "it can be aimed at".
             i32::from(!battle.is_cowed_by(unit, target) && aim_at_unit(battle, unit, target).is_some())
@@ -388,8 +388,27 @@ fn aim_at_unit(battle: &BattleState, shooter: UnitId, target: UnitId) -> Option<
 /// same battle, unchanged since: the unit walks along the paths found there. An error
 /// leaves the battle as it was.
 pub fn perform(battle: &mut BattleState, options: &Options, action: Action) -> Result<Performed, String> {
+    attempt(battle, |battle| perform_unchecked(battle, options, action))
+}
+
+/// The active unit shoots at somebody it may not even be able to choose itself (a berserk
+/// unit does), and its turn ends.
+pub(super) fn shoot_at(battle: &mut BattleState, unit: UnitId, target: UnitId, penalty: i32) -> Result<Performed, String> {
+    attempt(battle, |battle| {
+        battle.leave_sanctuary(unit)?;
+        let report = shoot_one(battle, unit, target, penalty)?;
+        end_turn_of(battle, unit)?;
+        Ok(report)
+    })
+}
+
+/// Do something with the battle, or leave it as it was if that fails.
+fn attempt(
+    battle: &mut BattleState,
+    act: impl FnOnce(&mut BattleState) -> Result<ActionReport, String>,
+) -> Result<Performed, String> {
     let before = battle.clone();
-    let result = perform_unchecked(battle, options, action)
+    let result = act(battle)
         .and_then(|report| Ok(Performed { report, reborn: battle.rise_again()? }));
     if result.is_err() {
         *battle = before;
@@ -482,26 +501,36 @@ fn perform_unchecked(battle: &mut BattleState, options: &Options, action: Action
         }
         Action::Shoot { target } => {
             let shot = options.shots.iter().find(|s| s.target == target).ok_or("this target can't be shot")?;
-            let abilities = |id| abilities_of(battle, id);
-            let effects = |id| effects_of(battle, id);
-            let shot_rules = ShotRules { abilities: &abilities, effects: &effects };
-            let threats = battle.threats_against(target, &abilities, &effects)?.len();
-            let luck = |id| battle.luck(id);
-            let context = RangedContext {
-                attacker: StackRules::of_unit(battle, unit),
-                target: StackRules::of_unit(battle, target),
-                penalty: shot.penalty,
-                return_penalty: battle.shot_penalty(target, unit, &shot_rules)?,
-                target_threats: i32::try_from(threats).expect("a battle has few units"),
-                attacker_luck: luck(unit),
-                target_luck: luck(target),
-            };
-            ActionReport::Shot(ranged_attack(battle, unit, target, &context)?)
+            shoot_one(battle, unit, target, shot.penalty)?
         }
     };
-    // A unit killed by the answer to its attack has no turn left to finish.
+    end_turn_of(battle, unit)?;
+    Ok(report)
+}
+
+/// A unit killed by the answer to its attack has no turn left to finish.
+fn end_turn_of(battle: &mut BattleState, unit: UnitId) -> Result<(), String> {
     if battle.turns().active == Some(unit) {
         battle.finish_turn()?;
     }
-    Ok(report)
+    Ok(())
+}
+
+/// An ordinary ranged attack, not at an area.
+fn shoot_one(battle: &mut BattleState, unit: UnitId, target: UnitId, penalty: i32) -> Result<ActionReport, String> {
+    let abilities = |id| abilities_of(battle, id);
+    let effects = |id| effects_of(battle, id);
+    let shot_rules = ShotRules { abilities: &abilities, effects: &effects };
+    let threats = battle.threats_against(target, &abilities, &effects)?.len();
+    let luck = |id| battle.luck(id);
+    let context = RangedContext {
+        attacker: StackRules::of_unit(battle, unit),
+        target: StackRules::of_unit(battle, target),
+        penalty,
+        return_penalty: battle.shot_penalty(target, unit, &shot_rules)?,
+        target_threats: i32::try_from(threats).expect("a battle has few units"),
+        attacker_luck: luck(unit),
+        target_luck: luck(target),
+    };
+    Ok(ActionReport::Shot(ranged_attack(battle, unit, target, &context)?))
 }

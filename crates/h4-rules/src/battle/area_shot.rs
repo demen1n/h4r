@@ -131,7 +131,7 @@ impl BattleState {
     }
 
     /// Aim an area shot at a cell (`1710d0`): the cell it will fall on. `None` when it
-    /// doesn't get there or hits no enemy. Whether the unit may shoot at all is
+    /// doesn't get there or hits only friends. Whether the unit may shoot at all is
     /// [`crate::battle::action::options`]'s to say.
     pub fn aim_area(&self, shooter: UnitId, cell: (i32, i32)) -> Option<(i32, i32)> {
         let blast = self.blast(shooter)?;
@@ -141,7 +141,7 @@ impl BattleState {
         let under_mouse = self.field().cell(cell.0, cell.1).and_then(|_| field.cell(cell.0, cell.1).creature);
         let at = aim(&field, shooter, cell, under_mouse)?;
         let point = cell_center(at);
-        let hits_enemy = |id| self.unit(id).is_some_and(|u| u.controller() != me.controller());
+        let hits_enemy = |id| self.unit(id).is_some_and(|u| !me.has_friend(u));
         self.caught_in(blast, point).into_iter().any(hits_enemy).then_some(at)
     }
 

@@ -179,6 +179,8 @@ impl BattleState {
         let mut own = Aura::default();
         for (unit, hero) in heroes {
             let same_side = unit.controller() == target.controller();
+            // Artifacts ask for a friend: nobody helps the berserk and the hypnotized.
+            let friend = unit.has_friend(target);
             let itself = unit.id == target.id;
             if same_side && !is_hero {
                 skills = skills.best(Aura::of_hero(hero, at_sea));
@@ -188,7 +190,7 @@ impl BattleState {
                 let works = if itself {
                     matches!(whom, Whom::Wearer | Whom::Everybody)
                 } else {
-                    reaches(whom, same_side, is_hero)
+                    reaches(whom, friend, is_hero)
                 };
                 if !works {
                     continue;

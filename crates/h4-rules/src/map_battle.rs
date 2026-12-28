@@ -13,6 +13,7 @@ use h4_state::army::ArmyId;
 use h4_state::GameState;
 
 use crate::battle::action::{next_turn, options, perform, Performed};
+use crate::battle::berserk;
 use crate::battle::ground::{BattleGround, BattlePlace};
 use crate::battle::ground_heights::Heights;
 use crate::battle::scenery::Scenery;
@@ -95,6 +96,9 @@ impl MapBattle {
             return Err(format!("no winner after {MAX_ROUNDS} rounds"));
         }
         let options = options(&self.battle)?;
+        if let Some(done) = berserk::take_turn(&mut self.battle, &options)? {
+            return Ok(Some(done));
+        }
         let decision = decide_with(&self.battle, &options)?;
         perform(&mut self.battle, &options, decision.action).map(Some)
     }

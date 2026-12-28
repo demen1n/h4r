@@ -115,7 +115,7 @@ pub fn action_at(battle: &BattleState, options: &Options, click: Click) -> Resul
     if under == Some(active.id) {
         return Err("this is where the unit stands (W waits, D defends)".into());
     }
-    let target = under.filter(|&t| battle.unit(t).is_some_and(|u| u.controller() != active.controller()));
+    let target = under.filter(|&t| battle.unit(t).is_some_and(|u| !active.has_friend(u)));
     match target {
         Some(target) if !click.melee && options.shots.iter().any(|s| s.target == target) => Ok(Action::Shoot { target }),
         Some(target) => {

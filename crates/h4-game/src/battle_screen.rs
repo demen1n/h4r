@@ -173,8 +173,9 @@ impl BattleScreen {
         if self.options.is_some() {
             return Ok(false);
         }
-        let side = battle.battle.unit(unit).ok_or("unknown battle unit")?.controller();
-        if self.by_hand.contains(&side) && !self.auto {
+        let mover = battle.battle.unit(unit).ok_or("unknown battle unit")?;
+        // The berserk take no orders.
+        if self.by_hand.contains(&mover.controller()) && !mover.acts_by_itself() && !self.auto {
             let options = options(&battle.battle)?;
             self.reach = options.reach(&battle.battle);
             self.options = Some(options);

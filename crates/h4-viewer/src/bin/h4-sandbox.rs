@@ -49,6 +49,7 @@ use h4_formats::archive::{data_dir, Resources};
 use h4_formats::table::Table;
 use h4_rules::abilities;
 use h4_rules::battle::action::{next_turn, options, perform, ActionReport, Performed, Options};
+use h4_rules::battle::berserk;
 use h4_rules::battle::ground::{BattleGround, BattlePlace, RIVER};
 use h4_rules::battle::ground_heights::Heights;
 use h4_rules::battle::scenery::Scenery;
@@ -230,6 +231,9 @@ fn cast(battle: &mut BattleState, order: &str) -> Result<Performed, String> {
 /// Let the AI act for the active unit.
 fn ai_turn(battle: &mut BattleState) -> Result<Performed, String> {
     let options = options(battle)?;
+    if let Some(done) = berserk::take_turn(battle, &options)? {
+        return Ok(done);
+    }
     let decision = decide_with(battle, &options)?;
     // What it chose from, to see why: `H4_AI_LOG=1`.
     if std::env::var("H4_AI_LOG").is_ok() {
@@ -346,7 +350,7 @@ async fn main() {
         }
         // One order per frame: from H4_ORDERS, the keyboard or the mouse.
         let ai_acts = over.is_none()
-            && active.and_then(|a| battle.unit(a)).is_some_and(|u| ai_sides.contains(&u.controller()));
+            && active.and_then(|a| battle.unit(a)).is_some_and(|u| u.acts_by_itself() || ai_sides.contains(&u.controller()));
         let mut clicked = None;
         let order = if playing {
             None

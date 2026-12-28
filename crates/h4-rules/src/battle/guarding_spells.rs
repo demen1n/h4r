@@ -45,7 +45,7 @@ impl BattleState {
     /// who have fewer hit points than itself.
     pub fn is_cowed_by(&self, from: UnitId, enemy: UnitId) -> bool {
         let (Some(from), Some(enemy)) = (self.unit(from), self.unit(enemy)) else { return false };
-        from.controller() != enemy.controller()
+        !from.has_friend(enemy)
             && from.has_effect(effect::COWARDICE)
             && from.total_hits() <= enemy.total_hits()
     }

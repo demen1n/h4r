@@ -421,8 +421,8 @@ impl BattleState {
                 Aim::Caster => target == caster && self.can_be_affected(Some(caster), spell, caster),
                 Aim::Front => self.can_aim_spell(caster, spell, target),
                 Aim::Around { .. } | Aim::Ring => {
-                    let side = |id| self.unit(id).map(|u| u.controller());
-                    side(caster) != side(target) && self.can_be_affected(Some(caster), spell, target)
+                    let friends = self.unit(caster).zip(self.unit(target)).is_some_and(|(a, b)| a.has_friend(b));
+                    !friends && self.can_be_affected(Some(caster), spell, target)
                 }
             };
             let mut targets: Vec<UnitId> = self.units().iter().map(|u| u.id).filter(|&id| works_on(id)).collect();
@@ -446,10 +446,10 @@ impl BattleState {
             return false;
         }
         let (Some(from), Some(to)) = (self.unit(caster), self.unit(target)) else { return false };
-        let friends = from.controller() == to.controller();
         let harms = self.spells().has(spell, flag::CURSE | flag::DAMAGE | flag::SUMMONING);
         let helps = self.spells().has(spell, flag::BLESSING | flag::SUMMONING);
-        if if friends { !helps } else { !harms } {
+        // Who is neither (berserk, hypnotized) may be both blessed and cursed.
+        if (from.has_enemy(to) && !harms) || (from.has_friend(to) && !helps) {
             return false;
         }
         if self.is_cowed_by(caster, target) {
