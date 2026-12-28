@@ -35,7 +35,7 @@ The screenshots show original game data rendered by h4r. The data is read from a
 | Original maps (`.h4c`) | ✅ All 106 in the reference installation are read; scripts are not executed |
 | Adventure map rendering | 🟡 Terrain, roads, elevation, objects, and armies; not yet compared pixel-for-pixel with the original |
 | Movement and turns | 🟡 Movement costs, paths, new days, neutral growth, and overnight healing of heroes; no ships or skills |
-| Combat | 🟡 Battles of the adventure map are played by hand against a simple AI; there is also a separate sandbox. Ordinary spells, those on an area, summoning, raising the dead, resurrection, teleport and quicksand, sanctuary, martyr and guardian angel work; no smoke or sacrifice yet, no sieges |
+| Combat | 🟡 Battles of the adventure map are played by hand against a simple AI; there is also a separate sandbox. Ordinary spells, those on an area, summoning, raising the dead, resurrection, teleport and quicksand, sacrifice, sanctuary, martyr and guardian angel work; no smoke yet, no sieges |
 | Heroes | 🟡 Fight in battles, gain experience and levels, learn skills and change class, wear artifacts, learn spells and cast many of them in battle |
 | Towns | 🟡 Building, population, hiring, garrisons, capture, income; mage guilds teach heroes; taverns have new ones; most special buildings work; no caravans or sieges |
 | Adventure objects | 🟡 Mines, mills, dwellings, resources, chests, gems, wagons, artifacts; the rest cannot be visited |

@@ -56,6 +56,8 @@ pub enum Aim {
     Teleport,
     /// One friend that will suffer for another.
     Martyr,
+    /// One friend that dies, and another that gets its life.
+    Sacrifice,
     /// A stroke over free cells, as many of them as the spell is strong.
     Draw,
 }
@@ -101,6 +103,8 @@ pub(super) enum Works {
     Sand,
     /// One unit takes the damage of another.
     Martyr,
+    /// One stack dies so that the dead of another come back.
+    Sacrifice,
     /// Takes curses off, closes wounds and raises dead heroes.
     Intervene,
     /// Takes a blessing from an enemy for a friend.
@@ -231,6 +235,7 @@ pub(super) fn rules_of(id: u8) -> Option<Rules> {
         spell::DISPLACEMENT => on(Aim::Push, Works::Carry, id),
         spell::TELEPORT => on(Aim::Teleport, Works::Carry, id),
         effect::MARTYR => on(Aim::Martyr, Works::Martyr, id),
+        effect::SACRIFICE => on(Aim::Sacrifice, Works::Sacrifice, id),
         effect::DIVINE_INTERVENTION => on(Aim::All, Works::Intervene, id),
         effect::STEAL_ENCHANTMENT => on(Aim::Unit, Works::Steal, id),
         effect::STEAL_ALL => on(Aim::All, Works::StealAll, id),
@@ -290,7 +295,8 @@ pub struct SpellOption {
     pub aim: Aim,
     /// Whom it can be aimed at; for [`Aim::All`] everybody it is going to work on. For spells
     /// aimed at a place, the enemies it works on: whether it gets to them is
-    /// [`BattleState::aim_spell`]'s to say. For a drawn one, the caster. Never empty.
+    /// [`BattleState::aim_spell`]'s to say. For a drawn one, the caster. For a sacrifice, those
+    /// who can die; who can get their life is [`BattleState::heirs`]. Never empty.
     pub targets: Vec<UnitId>,
 }
 
@@ -408,6 +414,7 @@ impl BattleState {
             let works_on = |target: UnitId| match rules.aim {
                 Aim::Caster if rules.works == Works::Summon => target == caster,
                 Aim::Unit | Aim::Push | Aim::Teleport | Aim::Martyr => self.can_aim_spell(caster, spell, target),
+                Aim::Sacrifice => !self.heirs(caster, target).is_empty(),
                 Aim::Draw => target == caster,
                 Aim::All if rules.works == Works::StealAll => self.can_be_robbed(caster, spell, target),
                 Aim::All => self.can_be_affected(Some(caster), rules.single, target),
@@ -482,7 +489,7 @@ impl BattleState {
             Aim::Caster => vec![caster],
             // These have a list of their own.
             Aim::Around { .. } | Aim::Ring | Aim::Front => Vec::new(),
-            Aim::Push | Aim::Teleport | Aim::Martyr | Aim::Draw => Vec::new(),
+            Aim::Push | Aim::Teleport | Aim::Martyr | Aim::Sacrifice | Aim::Draw => Vec::new(),
         };
         self.log(CombatEvent::SpellCast { unit: caster, spell, cost, target: target.clone() });
         self.turn_to_cast(caster, &target)?;
@@ -503,6 +510,11 @@ impl BattleState {
                 let SpellTarget::Martyr { martyr, ward } = target else { return Err("a martyr needs a ward".into()) };
                 self.make_martyr(martyr, ward)?;
                 after.push(AfterHit::Effect { unit: ward, effect: spell });
+                Vec::new()
+            }
+            Aim::Sacrifice => {
+                let SpellTarget::Sacrifice { victim, heir } = target else { return Err("a sacrifice needs two units".into()) };
+                self.sacrifice(victim, heir, &mut after)?;
                 Vec::new()
             }
             Aim::Draw => {
@@ -620,7 +632,9 @@ impl BattleState {
                 }
             }
             // These don't work on one unit at a time.
-            Works::Carry | Works::Sand | Works::Martyr | Works::StealAll => return Err("this spell doesn't work on a unit by itself".into()),
+            Works::Carry | Works::Sand | Works::Martyr | Works::Sacrifice | Works::StealAll => {
+                return Err("this spell doesn't work on a unit by itself".into())
+            }
             Works::Exorcism => {
                 let curses = self.unit(target).map_or(Vec::new(), |u| self.curses_to_lift(u));
                 curses.into_iter().try_for_each(|curse| self.remove_effect(target, curse))?;

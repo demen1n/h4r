@@ -44,6 +44,9 @@ fn table() -> SpellTable {
         row("clone", 4, 8, 1, flag::SUMMONING | EVERY_KIND | ANYBODY, (80, 8, 1), None),
         row("resurrection", 5, 20, 0, REVIVES, (92, 0, 0), None),
         row("rebirth", 5, 12, 0, REVIVES, (55, 0, 0), None),
+        row("sacrifice", 5, 12, 2, flag::BLESSING | flag::FRIENDS | flag::AFFECTS_UNDEAD, (0, 0, 0), None),
+        row("sacrifice_client", 5, 12, 2, REVIVES | flag::AFFECTS_UNDEAD, (0, 0, 0), None),
+        row("guardian angel", 5, 12, 0, flag::BLESSING | flag::FRIENDS, (2, 0, 0), None),
         row("banish", 3, 5, 1, flag::CURSE | EVERY_KIND | flag::ENEMIES, (110, 11, 1), None),
         row("dispel", 1, 2, 1, flag::BLESSING | flag::CURSE | EVERY_KIND | ANYBODY, (0, 0, 0), None),
         row("implosion", 4, 8, 3, flag::DAMAGE | EVERY_KIND | ANYBODY, (90, 9, 1), None),
@@ -386,4 +389,51 @@ fn a_damaged_log_of_newcomers_is_refused() {
     events.retain(|e| e.get("Appeared").is_none());
     assert!(BattleState::from_json(&value.to_string()).is_err());
     assert_eq!(effect::RAISE_SKELETONS, spell("raise skeletons"));
+}
+
+#[test]
+fn a_sacrifice_gives_twice_the_life_of_one_stack_to_another() {
+    let ours = vec![mage(&["sacrifice"]), stack("peasant", 8), stack("troll", 30), stack("squire", 5)];
+    let (mut state, u) = battle(ours, vec![stack("orc", 50)]);
+    // Nobody has fallen yet, so there is nobody to die for.
+    assert!(targets(&state, "sacrifice").is_empty());
+    state.kill(u[2], 30).unwrap();
+    state.kill(u[1], 3).unwrap();
+    // Not a hero, not the dead, not an enemy.
+    assert_eq!(targets(&state, "sacrifice"), [u[1], u[3]]);
+    // Peasants have losses of their own, but not to die for themselves.
+    assert_eq!(state.heirs(u[0], u[1]), [u[2]]);
+    assert_eq!(state.heirs(u[0], u[3]), [u[1], u[2]]);
+    let sacrifice = |victim, heir| Action::Cast { spell: spell("sacrifice"), target: SpellTarget::Sacrifice { victim, heir } };
+    for (victim, heir) in [(u[1], u[1]), (u[0], u[2]), (u[2], u[1]), (u[1], u[3]), (u[4], u[2])] {
+        assert!(act(&mut state.clone(), sacrifice(victim, heir)).is_err());
+    }
+
+    state.add_effect(u[1], effect::GUARDIAN_ANGEL, 5).unwrap();
+    act(&mut state, sacrifice(u[1], u[2])).unwrap();
+    // 5 peasants of 10 hit points: 100 for the trolls.
+    assert_eq!((count(&state, u[1]), count(&state, u[2])), (0, 10));
+    assert!(state.unit(u[2]).unwrap().alive());
+    assert!(state.events().contains(&CombatEvent::Rose { unit: u[2] }));
+    // The angel didn't save them, and only those who fell before can still be raised.
+    let victim = &state.unit(u[1]).unwrap();
+    assert_eq!((victim.fallen(), victim.body.permanent_deaths), (3, 5));
+}
+
+#[test]
+fn whoever_is_sacrificed_whole_leaves_no_body_and_not_more_come_back_than_fell() {
+    let (mut state, u) = battle(
+        vec![mage(&["sacrifice", "summon wolf"]), stack("peasant", 20), stack("troll", 30)],
+        vec![stack("orc", 50)],
+    );
+    state.kill(u[2], 7).unwrap();
+    cast(&mut state, "summon wolf", None).unwrap();
+    let wolves = newcomer(&state);
+    turn_of(&mut state, u[0]);
+    // The summoned have no life of their own to give.
+    assert!(!targets(&state, "sacrifice").contains(&wolves));
+    let target = SpellTarget::Sacrifice { victim: u[1], heir: u[2] };
+    act(&mut state, Action::Cast { spell: spell("sacrifice"), target }).unwrap();
+    assert_eq!(count(&state, u[2]), 30);
+    assert_eq!(state.unit(u[1]).unwrap().position, None);
 }

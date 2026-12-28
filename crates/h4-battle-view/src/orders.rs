@@ -149,6 +149,9 @@ pub enum Pointer {
     Teleport,
     /// Quicksand is being drawn.
     Sand,
+    /// Who is sacrificed, and then who gets its life.
+    Victim,
+    Heir,
     /// The direction of the blow in degrees, and in how many turns it can fall.
     Strike { angle: i32, turns: i32 },
 }
@@ -207,20 +210,20 @@ pub fn preview(battle: &BattleState, options: &Options, click: Click) -> Option<
 }
 
 /// A spell the player has chosen and what they have pointed at for it so far. Most spells
-/// need one click; a teleport needs the unit and then the place, a martyr needs somebody to
-/// suffer for, and quicksand is drawn.
+/// need one click; a teleport needs the unit and then the place, a martyr and a sacrifice need
+/// somebody to suffer for, and quicksand is drawn.
 pub struct Aimed {
     pub option: SpellOption,
     /// Who is going to be teleported, and the places it fits in.
     traveller: Option<(UnitId, PathSearch)>,
-    /// Who is going to take the damage of another.
-    martyr: Option<UnitId>,
+    /// The first of two units: who is going to take the damage of another, or to die for it.
+    first: Option<UnitId>,
     stroke: Vec<(i32, i32)>,
 }
 
 impl Aimed {
     pub fn new(option: SpellOption) -> Aimed {
-        Aimed { option, traveller: None, martyr: None, stroke: Vec::new() }
+        Aimed { option, traveller: None, first: None, stroke: Vec::new() }
     }
 
     /// Whether the mouse draws now, without further clicks.
@@ -240,12 +243,15 @@ impl Aimed {
                 self.traveller = Some((unit, teleport_paths(battle, unit)?));
                 Ok(None)
             }
-            Aim::Martyr => {
-                let unit = self.for_martyr(battle, click).ok_or("nobody to choose here")?;
-                match self.martyr {
-                    Some(martyr) => Ok(Some(self.cast(SpellTarget::Martyr { martyr, ward: unit }))),
+            Aim::Martyr | Aim::Sacrifice => {
+                let unit = self.one_of_two(battle, options, click).ok_or("nobody to choose here")?;
+                match self.first {
+                    Some(martyr) if self.option.aim == Aim::Martyr => {
+                        Ok(Some(self.cast(SpellTarget::Martyr { martyr, ward: unit })))
+                    }
+                    Some(victim) => Ok(Some(self.cast(SpellTarget::Sacrifice { victim, heir: unit }))),
                     None => {
-                        self.martyr = Some(unit);
+                        self.first = Some(unit);
                         Ok(None)
                     }
                 }
@@ -269,9 +275,12 @@ impl Aimed {
         is_whole.then(|| self.cast(SpellTarget::Sand(self.stroke.clone())))
     }
 
-    /// The martyr under the mouse, or once there is one, its ward.
-    fn for_martyr(&self, battle: &BattleState, click: Click) -> Option<UnitId> {
-        target_at(battle, click.cell, &self.option.targets).filter(|&id| self.martyr != Some(id))
+    /// The martyr or the victim under the mouse, or once there is one, whom it suffers for.
+    fn one_of_two(&self, battle: &BattleState, options: &Options, click: Click) -> Option<UnitId> {
+        match (self.option.aim, self.first) {
+            (Aim::Sacrifice, Some(victim)) => target_at(battle, click.cell, &battle.heirs(options.unit, victim)),
+            _ => target_at(battle, click.cell, &self.option.targets).filter(|&id| self.first != Some(id)),
+        }
     }
 
     fn cast(&self, target: SpellTarget) -> Action {
@@ -298,15 +307,22 @@ impl Aimed {
                 Some(unit) => show(None, vec![unit], Pointer::Cast, name(battle, unit)),
                 None => show(None, Vec::new(), Pointer::NoCast, "choose a target".into()),
             },
-            (Aim::Martyr, _) => {
-                let unit = self.for_martyr(battle, click);
+            (Aim::Martyr | Aim::Sacrifice, _) => {
+                let unit = self.one_of_two(battle, options, click);
                 let whom = |id: Option<UnitId>| id.map_or("...".into(), |id| name(battle, id));
-                let text = match self.martyr {
-                    None => format!("{} takes the damage of another", whom(unit)),
-                    Some(martyr) => format!("{} takes the damage of {}", whom(Some(martyr)), whom(unit)),
+                let text = match (self.option.aim, self.first) {
+                    (Aim::Martyr, None) => format!("{} takes the damage of another", whom(unit)),
+                    (Aim::Martyr, martyr) => format!("{} takes the damage of {}", whom(martyr), whom(unit)),
+                    (_, None) => format!("{} dies for another", whom(unit)),
+                    (_, victim) => format!("{} dies for {}", whom(victim), whom(unit)),
                 };
-                let pointer = if unit.is_some() { Pointer::Cast } else { Pointer::NoCast };
-                show(None, self.martyr.into_iter().chain(unit).collect(), pointer, text)
+                let pointer = match (self.option.aim, self.first) {
+                    _ if unit.is_none() => Pointer::NoCast,
+                    (Aim::Martyr, _) => Pointer::Cast,
+                    (_, None) => Pointer::Victim,
+                    (_, Some(_)) => Pointer::Heir,
+                };
+                show(None, self.first.into_iter().chain(unit).collect(), pointer, text)
             }
             (Aim::Draw, _) => {
                 let can_begin = self.is_drawing() || battle.takes_sand(click.cell);
@@ -330,7 +346,7 @@ fn spell_target(battle: &BattleState, options: &Options, option: &SpellOption, c
             let direction = push_direction(pointed_angle(from_middle(battle, unit, click)?));
             battle.push_place(unit, direction).map(|_| SpellTarget::Push { unit, direction })
         }
-        Aim::Teleport | Aim::Martyr | Aim::Draw => None,
+        Aim::Teleport | Aim::Martyr | Aim::Sacrifice | Aim::Draw => None,
         Aim::Around { .. } | Aim::Ring => battle.aim_spell(options.unit, option.spell, click.cell),
         Aim::Front => {
             let target = on_unit()?;

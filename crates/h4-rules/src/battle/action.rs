@@ -454,6 +454,9 @@ fn perform_unchecked(battle: &mut BattleState, options: &Options, action: Action
                 (Aim::Martyr, SpellTarget::Martyr { martyr, ward }) => {
                     martyr != ward && [martyr, ward].iter().all(|id| option.targets.contains(id))
                 }
+                (Aim::Sacrifice, SpellTarget::Sacrifice { victim, heir }) => {
+                    option.targets.contains(&victim) && battle.heirs(unit, victim).contains(&heir)
+                }
                 (Aim::Draw, SpellTarget::Sand(cells)) => battle.is_stroke(&cells, option.power),
                 _ => false,
             };

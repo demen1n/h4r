@@ -1583,6 +1583,15 @@ impl BattleState {
     /// ends. Death animations, effects ending with the stack and abilities that
     /// react to a death are not part of this.
     pub fn kill(&mut self, target: UnitId, number: i32) -> Result<Losses, String> {
+        self.take_creatures(target, number, false)
+    }
+
+    /// The same, and nobody can bring them back (`1f38d0`).
+    pub(super) fn kill_forever(&mut self, target: UnitId, number: i32) -> Result<Losses, String> {
+        self.take_creatures(target, number, true)
+    }
+
+    fn take_creatures(&mut self, target: UnitId, number: i32, forever: bool) -> Result<Losses, String> {
         if number < 0 {
             return Err("cannot kill a negative number of creatures".into());
         }
@@ -1592,9 +1601,12 @@ impl BattleState {
             .iter_mut()
             .find(|u| u.id == target)
             .ok_or("unknown battle unit")?;
-        let Body { count, wounds, last_losses, .. } = &mut unit.body;
+        let Body { count, wounds, last_losses, permanent_deaths, .. } = &mut unit.body;
         let before = *count;
         let resolved = wounds::kill(*count, *wounds, number);
+        if forever {
+            *permanent_deaths += resolved.killed;
+        }
         *count = resolved.count;
         *wounds = resolved.wounds;
         *last_losses = resolved.killed;
