@@ -3,7 +3,6 @@
 
 use h4_rules::abilities;
 use h4_rules::battle::area_strike::{others_hit, spread, Stander};
-use h4_rules::battle::Side;
 
 const VECTORS: &str = include_str!("area_strike_vectors.tsv");
 
@@ -19,7 +18,7 @@ fn creature(text: &str) -> (Stander, Vec<u8>) {
     let stander = Stander {
         at: (n[0], n[1]),
         size: n[2] as u8,
-        side: if n[3] == 0 { Side::Attacker } else { Side::Defender },
+        friend: n[3] == 0,
         alive: n[4] != 0,
         sanctuary: n[5] != 0,
         fire_resistance: own.contains(&abilities::FIRE_RESISTANCE),

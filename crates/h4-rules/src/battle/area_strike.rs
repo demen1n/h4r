@@ -14,7 +14,6 @@ use crate::abilities;
 use crate::battle::facing;
 use crate::battle::state::{BattleState, UnitId};
 use crate::battle::zone_of_control::ThreatFootprint;
-use crate::battle::Side;
 use crate::battlefield::CombatFootprint;
 use crate::effects::effect;
 
@@ -42,7 +41,8 @@ pub fn spread(own: &[u8]) -> Option<Spread> {
 /// Somebody standing on the field.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Stander {
-    pub side: Side,
+    /// The striker's friend: a blow spares it, a breath doesn't.
+    pub friend: bool,
     /// Footprint corner and size in cells.
     pub at: (i32, i32),
     pub size: u8,
@@ -102,7 +102,7 @@ fn arc(standers: &[Stander], striker: usize, victim: usize, degrees: i32, breath
             }
             let Some(who) = on_cell(standers, (me.at.0 - radius + i, me.at.1 - radius + j)) else { continue };
             let other = &standers[who];
-            let spared = if breath { other.fire_resistance } else { other.side == me.side };
+            let spared = if breath { other.fire_resistance } else { other.friend };
             if who != striker && who != victim && !spared && !other.sanctuary && !hit.contains(&who) {
                 hit.push(who);
             }
@@ -157,13 +157,14 @@ fn line(
 /// Who else the blow of `striker` at `victim` hits now, in the order of the damage rolls.
 pub fn others_struck(battle: &BattleState, striker: UnitId, victim: UnitId, own: &[u8]) -> Vec<UnitId> {
     let Some(spread) = spread(own) else { return Vec::new() };
+    let Some(me) = battle.unit(striker) else { return Vec::new() };
     let mut ids = Vec::new();
     let mut standers = Vec::new();
     for unit in battle.units() {
         let Some(position) = unit.position else { continue };
         ids.push(unit.id);
         standers.push(Stander {
-            side: unit.controller(),
+            friend: me.has_friend(unit),
             at: position.at,
             size: position.size,
             alive: unit.alive(),

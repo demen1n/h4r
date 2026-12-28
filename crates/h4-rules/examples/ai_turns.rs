@@ -11,6 +11,7 @@ use h4_formats::combat_actor::CombatActorModel;
 use h4_formats::combat_object::{CombatHeaderTable, CombatObject};
 use h4_formats::table::Table;
 use h4_rules::battle::action::{options, perform};
+use h4_rules::battle::berserk;
 use h4_rules::battle::start::{BattleFiles, SceneryFiles};
 use h4_rules::battlefield::PlacedObstacle;
 use h4_rules::combat_ai::decide_with;
@@ -70,6 +71,11 @@ fn main() -> Result<(), String> {
             // The same steps as `MapBattle::play_turn`, to see the decision.
             let started = Instant::now();
             let options = options(&battle.battle)?;
+            if let Some(report) = berserk::take_turn(&mut battle.battle, &options)? {
+                turns.push(started.elapsed());
+                format!("{report:?}").hash(&mut fingerprint);
+                continue;
+            }
             let decision = decide_with(&battle.battle, &options)?;
             let report = perform(&mut battle.battle, &options, decision.action.clone())?;
             turns.push(started.elapsed());

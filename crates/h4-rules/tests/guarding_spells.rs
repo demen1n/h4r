@@ -251,6 +251,23 @@ fn a_martyr_takes_the_damage_and_what_it_cannot_take_stays() {
 }
 
 #[test]
+fn a_martyr_who_changes_sides_suffers_for_nobody() {
+    let ours = vec![mage(&["martyr"]), stack("squire", 10), stack("squire", 10)];
+    let (mut state, ids) = battle(ours, vec![stack("squire", 10)]);
+    cast(&mut state, "martyr", SpellTarget::Martyr { martyr: ids[1], ward: ids[2] }).unwrap();
+    assert!(has(&state, ids[2], "martyr"));
+    // It is the martyr that counts: the ward keeps it even under the enemy's orders.
+    let mut other = state.clone();
+    other.add_effect(ids[2], effect::HYPNOTIZE, 0).unwrap();
+    assert!(has(&other, ids[2], "martyr"));
+
+    state.add_effect(ids[1], effect::HYPNOTIZE, 0).unwrap();
+    assert!(!has(&state, ids[2], "martyr"));
+    assert_eq!(state.unit(ids[2]).unwrap().body.martyr, None);
+    assert_eq!(BattleState::from_json(&state.to_json().unwrap()).unwrap(), state);
+}
+
+#[test]
 fn a_stolen_martyr_suffers_for_the_enemy() {
     let (mut state, u) = battle(
         vec![stack("squire", 10), stack("pikeman", 10), mage(&["martyr"])],

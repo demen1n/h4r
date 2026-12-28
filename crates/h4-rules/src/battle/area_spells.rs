@@ -106,10 +106,10 @@ impl BattleState {
         to.alive() && self.sees(from, to) && self.catches_enemy(caster, spell, &SpellTarget::Unit(unit))
     }
 
-    /// `1b70e0`: a spell isn't cast at a place where it catches no enemy.
+    /// `1b70e0`: a spell isn't cast at a place where it catches only friends.
     fn catches_enemy(&self, caster: UnitId, spell: u8, target: &SpellTarget) -> bool {
-        let side = |id| self.unit(id).map(|u| u.controller());
-        self.spell_catches(caster, spell, target).into_iter().any(|id| side(id) != side(caster))
+        let Some(me) = self.unit(caster) else { return false };
+        self.spell_catches(caster, spell, target).into_iter().filter_map(|id| self.unit(id)).any(|u| !me.has_friend(u))
     }
 
     /// Everybody a spell aimed at a place is going to hit, in the game's order. Empty for

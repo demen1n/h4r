@@ -1,5 +1,6 @@
 //! Whole battles with the game's own creatures and spells, where both sides summon, raise and
-//! resurrect, guard their units and rob the enemy, or move units about. Skips itself without the game.
+//! resurrect, guard their units and rob the enemy, move units about, or drive
+//! them mad. Skips itself without the game.
 
 use h4_formats::archive::{data_dir, Resources};
 use h4_formats::combat_actor::CombatActorModel;
@@ -43,6 +44,8 @@ const GUARDING_SPELLS: [&str; 10] = [
     "stoneskin",
 ];
 
+const MADDENING_SPELLS: [&str; 5] = ["berserk", "cowardice", "hypnotize", "magic arrow", "weakness"];
+
 const MOVING_SPELLS: [&str; 5] = ["displacement", "quicksand", "raise skeletons", "sacred ground", "teleport"];
 
 #[test]
@@ -68,6 +71,15 @@ fn battles_of_movers_end_and_can_be_saved_at_any_moment() {
 fn battles_of_guardians_end_and_can_be_saved_at_any_moment() {
     let Some((cast, ..)) = fight(&GUARDING_SPELLS, false) else { return };
     for name in ["guardian angel", "sanctuary", "steal all enchantments"] {
+        let id = spells::KEYWORDS.iter().position(|k| *k == name).unwrap();
+        assert!(cast[id] > 0, "nobody cast {name}");
+    }
+}
+
+#[test]
+fn battles_of_the_berserk_and_hypnotized_end_and_can_be_saved_at_any_moment() {
+    let Some((cast, ..)) = fight(&MADDENING_SPELLS, false) else { return };
+    for name in ["berserk", "hypnotize"] {
         let id = spells::KEYWORDS.iter().position(|k| *k == name).unwrap();
         assert!(cast[id] > 0, "nobody cast {name}");
     }

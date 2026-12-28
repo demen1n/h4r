@@ -286,15 +286,15 @@ fn a_hypnotized_unit_fights_for_the_other_side_for_one_turn() {
     assert!(options(&state).unwrap().strikes.iter().any(|s| s.target == t));
     state.add_effect(t, effect::SHORT_HYPNOTISM, 0).unwrap();
     assert_eq!(controller(&state), Side::Attacker);
-    // Nobody is left to fight, and still nobody has won.
-    assert!(options(&state).unwrap().strikes.is_empty());
+    // No enemy is left, and still nobody has won. Its new side doesn't trust it and may strike.
     assert!(state.result().is_none());
+    assert_eq!(options(&state).unwrap().strikes.first().map(|s| s.target), Some(t));
     let context = MeleeContext {
         attacker: StackRules::of_unit(&state, a),
         target: StackRules::of_unit(&state, t),
         moved: 0,
     };
-    assert!(melee_attack(&mut state.clone(), a, t, &context).is_err());
+    assert!(melee_attack(&mut state.clone(), a, t, &context).is_ok());
 
     state.finish_turn().unwrap();
     while next_turn(&mut state).unwrap() != Some(t) {
