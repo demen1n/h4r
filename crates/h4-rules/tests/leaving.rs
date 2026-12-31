@@ -224,6 +224,24 @@ fn the_nearest_town_with_room() {
     assert_eq!(refuge(&g, a, d), Err(Refusal::TownsBlocked));
 }
 
+/// The game's own reason for it, and it is told before the towns that are full (`3e4700`).
+#[test]
+fn no_refuge_beside_an_enemy() {
+    let mut g = players();
+    let refuge = |g: &GameState, a, d| begin(g, a, d).ways_out[0].retreat;
+    let (a, d) = against_player(&mut g, vec![hero(1, &[])]);
+    let home = put(&mut g, Some(0), at(5, 5), town("Home"));
+    // two tiles from the only door
+    let monster = g.add_army(None, at(8, 5), army(vec![soldiers(1, 1)]));
+    assert_eq!(refuge(&g, a, d), Err(Refusal::TownsThreatened));
+    let other = put(&mut g, Some(0), at(50, 50), town("Other"));
+    assert_eq!(refuge(&g, a, d).unwrap().town, other);
+    g.add_army(Some(0), at(51, 50), army(vec![soldiers(1, 1)]));
+    assert_eq!(refuge(&g, a, d), Err(Refusal::TownsThreatened));
+    g.army_mut(monster).unwrap().at = at(9, 5);
+    assert_eq!(refuge(&g, a, d).unwrap().town, home);
+}
+
 #[test]
 fn who_may_not_leave() {
     let ways = |g: &GameState, a, d, side: Side| {

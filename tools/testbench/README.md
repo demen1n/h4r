@@ -650,3 +650,12 @@ until the battle, movement for some days, a new day, the end of a battle, mergin
 `map_vision.py`: which tiles armies and buildings see, and how well they notice hidden armies
 there (`fabb0`, `decomp/fog.md`): 300 sets of one to three lookers on a small map. Who has which
 radius and the footprint's size are supplied values.
+
+```sh
+.venv/bin/python tools/testbench/monster_zones.py --exe bin/heroes4.exe \
+  --out crates/h4-rules/tests/monster_zones_vectors.tsv
+```
+
+`monster_zones.py`: the zones of one to three armies on the adventure map (`97b90`,
+`decomp/monster_zones.md`), 300 small maps with trees, water, doors and other armies. The place
+and the scouting of an army are supplied values, the fog is off.

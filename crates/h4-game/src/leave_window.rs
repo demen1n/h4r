@@ -190,6 +190,7 @@ pub fn refusal_text(texts: &Texts, how: Leaving, refusal: Refusal, places: &Plac
         }
         Refusal::InTown => texts.get("no_retreat_from_town.combat").to_string(),
         Refusal::ToNeutral => texts.get("no_surrender_to_neutral.misc").to_string(),
+        Refusal::TownsThreatened => by_kind("town_blocked_by_enemy_retreat.combat", "town_blocked_by_enemy_surrender.combat"),
         Refusal::TownsBlocked => by_kind("town_blocked_retreat.combat", "town_blocked_surrender.combat"),
         Refusal::TownTooNear => texts.get("town_too_close.combat").to_string(),
         // an army of nobody has no player to read this

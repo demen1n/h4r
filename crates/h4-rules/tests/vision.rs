@@ -212,7 +212,9 @@ fn a_hidden_army_is_run_into() {
     let way = movement::find_known_path(&g, walker, at(30, 36), &creatures(), &g.sight[&0]).unwrap();
     assert_eq!(way.len(), 6, "straight through: nothing is seen there");
     let events = movement::move_army(&mut g, walker, &way, &creatures()).unwrap();
-    assert_eq!(events.last(), Some(&MoveEvent::Attack { defender: thief }));
+    // on the first tile near them the bandits fall upon it
+    assert_eq!(events, [MoveEvent::Stepped { to: at(30, 31), cost: 100 }]);
+    assert_eq!(movement::who_attacks(&g, walker, &creatures()), Some(thief));
 }
 
 #[test]

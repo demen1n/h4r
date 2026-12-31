@@ -7,7 +7,8 @@
 //!
 //! The one who runs the game asks [`MapAi::next`] for an order, carries it out with
 //! [`MapAi::carry_out`], fights the battles a walk leads to, and visits objects with
-//! [`visit`], which also answers the questions objects ask. No order means that the turn is
+//! [`visit`], which also answers the questions objects ask. When an army has come somewhere
+//! ([`Order::sends`]), an enemy may attack it there ([`movement::who_attacks`]). No order means that the turn is
 //! over.
 //!
 //! How this one thinks:
@@ -18,7 +19,7 @@
 //! - every army goes where it gets the most for the time and the losses it takes. All is
 //!   counted in gold, by rough prices.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use h4_state::army::{Army, ArmyId, Boost, MapArmy, Slot, SLOTS};
 use h4_state::map::{Content, MapObject, ObjectId};
@@ -27,6 +28,7 @@ use h4_state::{Color, GameState, Pos};
 
 use crate::armies::{self, Place};
 use crate::bonuses::{self, Gives};
+use crate::monster_zones::Zones;
 use crate::movement::{self, hostile, hostile_garrison, movement_left, Distances, MoveEvent};
 use crate::objects::{self, VisitEvent};
 use crate::random::GlobalRandom;
@@ -49,6 +51,18 @@ pub enum Order {
     MarchOut { object: ObjectId },
     /// The way may be longer than the army can walk today.
     Walk { army: ArmyId, path: Vec<Pos> },
+}
+
+impl Order {
+    /// The army that the order brings to another place on the map. To be asked before the
+    /// order is carried out.
+    pub fn sends(&self, state: &GameState) -> Option<ArmyId> {
+        match self {
+            Order::Walk { army, .. } => Some(*army),
+            Order::MarchOut { object } => state.garrison(*object).map(|g| g.id),
+            _ => None,
+        }
+    }
 }
 
 /// More orders in a turn than any player needs: a guard against going round in circles.
@@ -194,6 +208,8 @@ impl MapAi {
                             self.visited.insert((*army, *object));
                         }
                         Some(MoveEvent::Attack { .. }) => {}
+                        // now that it sees who is there, it may think of something else
+                        Some(MoveEvent::Noticed { .. }) => {}
                         // it came as far as it could
                         _ => {
                             self.tired.insert(*army);
@@ -316,7 +332,19 @@ impl MapAi {
         }
         // creatures alone go only if no hero can come for them
         let led = has_living_hero(&garrison.army) || !field().any(|a| has_living_hero(&a.army));
-        led.then(|| self.allowed(Order::MarchOut { object: object.id }))?
+        if !led {
+            return None;
+        }
+        // nor does it go out to a stronger one who waits at the door
+        let waiting = armies::free_door(state, object).and_then(|at| {
+            let outside = MapArmy { at, garrison_of: None, ..garrison.clone() };
+            let zones = Zones::around(state, &outside, &tables.creatures, |_| true);
+            state.army(zones.holder(state, at)?)
+        });
+        if waiting.is_some_and(|e| strength(&e.army, tables) * SURE_TO_WIN > own) {
+            return None;
+        }
+        self.allowed(Order::MarchOut { object: object.id })
     }
 
     fn army_order(&self, state: &GameState, color: Color, army: &MapArmy, tables: &Tables) -> Option<Order> {
@@ -365,9 +393,18 @@ impl MapAi {
         let objects = state.objects.iter().filter(|o| {
             !o.doors.is_empty() && o.at.level == army.at.level && !self.visited.contains(&(army.id, o.id))
         });
+        // what lies behind an enemy makes it worth beating
+        let mut behind: HashMap<ArmyId, f64> = HashMap::new();
         let places = objects.filter_map(|o| {
             let value = object_value(state, color, army, o, tables);
             if value <= 0. {
+                return None;
+            }
+            if distances.to_object(state, o).is_none() {
+                let (guard, distance) = distances.guard_before(state, o)?;
+                let value = value / (1. + 2. * f64::from((distance - left).max(0)) / day);
+                let best = behind.entry(guard).or_default();
+                *best = best.max(value);
                 return None;
             }
             let guards = hostile_garrison(state, o.id, Some(color)).and_then(|id| state.army(id));
@@ -377,6 +414,7 @@ impl MapAi {
             let more = if town { 1. + REINFORCED * f64::from((distance - left).max(0)) / day } else { 1. };
             score(value, guards * more, distance, o.doors[0].inside)
         });
+        let places: Vec<(f64, Pos)> = places.collect();
         let enemies = state.armies.iter().filter(|a| {
             a.garrison_of.is_none() && a.at.level == army.at.level && hostile(state, Some(color), a.owner)
         });
@@ -385,10 +423,11 @@ impl MapAi {
             // experience for our heroes, and a rival's army is worth its price
             let experience = if has_living_hero(&army.army) { guards } else { guards * 0.2 };
             let value = if a.owner.is_some() { 3000. + guards * GOLD_PER_EXPERIENCE } else { experience };
+            let value = value + behind.get(&a.id).copied().unwrap_or(0.);
             score(value, guards, distances.to_army(state, a.at)?, a.at)
         });
         // the first of equals: the same state always gives the same order
-        let best = places.chain(enemies).reduce(|best, next| if next.0 > best.0 { next } else { best });
+        let best = places.into_iter().chain(enemies).reduce(|best, next| if next.0 > best.0 { next } else { best });
         best.map(|(_, at)| at)
     }
 }

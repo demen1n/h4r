@@ -98,7 +98,7 @@ impl MapBattle {
             beyond: ground.beyond,
             attacker,
             defender,
-            ways_out: leaving::ways_out(state, a, d),
+            ways_out: leaving::ways_out(state, a, d, &tables.creatures),
             costs: [a, d].map(|army| leaving::costs(army, tables)),
             escape: None,
             answers: [false; 2],

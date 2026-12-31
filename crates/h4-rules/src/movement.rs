@@ -5,8 +5,12 @@
 //! an army keeps its own movement left, in its own units, and the army can go as far as
 //! its slowest member.
 //!
-//! Not modelled yet: boats and the sea (everything is on land, nobody needs Seamanship)
-//! and monster zones of control.
+//! Not modelled yet: boats and the sea (everything is on land, nobody needs Seamanship).
+//!
+//! Enemies stop who comes near ([`crate::monster_zones`]): a way that enters a zone ends there
+//! or leads on to the enemy. Whoever ends a walk in a zone is attacked: after every walk, and
+//! after the visit it may end with, ask [`who_attacks`]. The rules are the game's, see
+//! `decomp/monster_zones.md`.
 //!
 //! Objects are entered through their doors (marked edges of the model, `decomp/adv_object.md`):
 //! an army that steps across one stays outside, and the walk ends with
@@ -23,6 +27,7 @@ use h4_state::{Color, GameState, Pos};
 use crate::artifact_effects::{self, worn_effects, Does};
 use crate::creatures::CreatureStats;
 use crate::hero_stats::skill;
+use crate::monster_zones::Zones;
 use crate::vision;
 
 /// Number of terrain types (`h4_formats::map::TERRAIN_NAMES`).
@@ -248,7 +253,13 @@ pub fn refresh_movement(army: &mut MapArmy, creatures: &[CreatureStats]) {
 
 /// The eight neighbours of a tile; odd indices are the diagonals, as in the game's
 /// direction enum (the cost rule checks `direction & 1`).
-const DIRECTIONS: [(i32, i32); 8] = [(-1, 0), (-1, 1), (0, 1), (1, 1), (1, 0), (1, -1), (0, -1), (-1, -1)];
+pub const DIRECTIONS: [(i32, i32); 8] = [(-1, 0), (-1, 1), (0, 1), (1, 1), (1, 0), (1, -1), (0, -1), (-1, -1)];
+
+/// The neighbour of a tile in one of the [`DIRECTIONS`].
+pub(crate) fn step(from: Pos, direction: usize) -> Pos {
+    let (rows, cols) = DIRECTIONS[direction];
+    Pos { row: from.row + rows, col: from.col + cols, ..from }
+}
 
 /// Whether a land army can stand on this tile: inside the map, not under an object,
 /// and not water unless a bridge crosses it.
@@ -307,18 +318,34 @@ pub fn obstacle(state: &GameState, army: &MapArmy, at: Pos) -> Obstacle {
 /// A plain shortest-path search (Dijkstra) on the step costs. The game's search also
 /// weighs days and its own order of neighbours, so on ties it may pick a different but
 /// equally cheap path; that is still to be compared.
+///
+/// It takes the zones of all enemies into account, seen or not. An army that already stands in
+/// one may leave it, as [`move_army`] lets it.
 pub fn find_path(state: &GameState, id: ArmyId, to: Pos, creatures: &[CreatureStats]) -> Option<Vec<Pos>> {
-    path_between(state, id, to, creatures, None)
+    path_between(state, id, to, creatures, Knows::Everything)
 }
 
 /// The same for somebody who knows only what `sight` says: the way doesn't lead through places
-/// never seen (`979b0`), and armies that can't be seen aren't walked around. The army may run
-/// into them.
+/// never seen (`979b0`), and armies that can't be seen aren't walked around, nor are their
+/// zones. The army may run into them.
+///
+/// From inside a zone it finds only the way to the enemy there: so the game does with a
+/// person's clicks (`ff580`).
 pub fn find_known_path(state: &GameState, id: ArmyId, to: Pos, creatures: &[CreatureStats], sight: &Sight) -> Option<Vec<Pos>> {
-    path_between(state, id, to, creatures, Some(sight))
+    path_between(state, id, to, creatures, Knows::Sight(sight))
 }
 
-fn path_between(state: &GameState, id: ArmyId, to: Pos, creatures: &[CreatureStats], sight: Option<&Sight>) -> Option<Vec<Pos>> {
+/// What a search for a way takes into account.
+#[derive(Clone, Copy)]
+enum Knows<'a> {
+    Everything,
+    /// Only what this team sees.
+    Sight(&'a Sight),
+    /// Everything but zones. So walks an army that attacks somebody in its zone.
+    NoZones,
+}
+
+fn path_between(state: &GameState, id: ArmyId, to: Pos, creatures: &[CreatureStats], knows: Knows) -> Option<Vec<Pos>> {
     let army = state.army(id)?;
     let from = army.at;
     if from.level != to.level || !state.map.contains(to) {
@@ -327,7 +354,7 @@ fn path_between(state: &GameState, id: ArmyId, to: Pos, creatures: &[CreatureSta
     if from == to {
         return Some(Vec::new());
     }
-    let search = search(state, army, Some(to), creatures, sight);
+    let search = search(state, army, Some(to), creatures, knows);
     let mut at = search.reached?;
     let mut path = vec![at];
     while let Some(prev) = search.came_from[search.index(at)] {
@@ -345,6 +372,8 @@ fn path_between(state: &GameState, id: ArmyId, to: Pos, creatures: &[CreatureSta
 /// have to compare many of them.
 pub struct Distances {
     search: Search,
+    /// The same if there were no zones.
+    past_zones: Search,
     costs: [i32; TERRAIN_TYPES],
     level: u8,
 }
@@ -352,13 +381,34 @@ pub struct Distances {
 impl Distances {
     pub fn from_army(state: &GameState, id: ArmyId, creatures: &[CreatureStats]) -> Option<Distances> {
         let army = state.army(id)?;
-        let search = search(state, army, None, creatures, None);
-        Some(Distances { search, costs: army_costs(&army.army, creatures), level: army.at.level })
+        let search = search(state, army, None, creatures, Knows::Everything);
+        let past_zones = self::search(state, army, None, creatures, Knows::NoZones);
+        Some(Distances { search, past_zones, costs: army_costs(&army.army, creatures), level: army.at.level })
     }
 
     /// Movement points to come into an object, by its nearest door.
     pub fn to_object(&self, state: &GameState, object: &MapObject) -> Option<i32> {
         object.doors.iter().filter_map(|d| self.with_last_step(state, d.outside, d.inside)).min()
+    }
+
+    /// Who has to be beaten first to come to an object: the first enemy whose zone the way
+    /// there leads through, and how far it is to the object.
+    pub fn guard_before(&self, state: &GameState, object: &MapObject) -> Option<(ArmyId, i32)> {
+        let zones = self.search.zones.as_ref()?;
+        let outside = object.doors.iter().map(|d| d.outside).filter(|at| at.level == self.level && state.map.contains(*at));
+        let (far, door) = outside.map(|at| (self.past_zones.best[self.past_zones.index(at)], at)).min_by_key(|&(far, _)| far)?;
+        let far = i32::try_from(far).ok()?;
+        // back from the door; the last enemy met this way is the first one on the way there
+        let mut guard = None;
+        let mut at = Some(door);
+        while let Some(here) = at {
+            at = self.past_zones.came_from[self.past_zones.index(here)];
+            // the army may leave a zone it stands in
+            if at.is_some() {
+                guard = zones.holder(state, here).or(guard);
+            }
+        }
+        guard.map(|guard| (guard, far))
     }
 
     /// Movement points to attack an army on this tile.
@@ -372,6 +422,10 @@ impl Distances {
             return None;
         }
         let total = self.search.best[self.search.index(from)];
+        let way_on = self.search.zones.as_ref().and_then(|zones| zones.at(from)).filter(|_| total > 0);
+        if way_on.is_some_and(|mark| step(from, mark.toward) != to) {
+            return None;
+        }
         let diagonal = from.row != to.row && from.col != to.col;
         let step = step_cost(&self.costs, state.map.tile(from)?, state.map.tile(to)?, diagonal);
         i32::try_from(total).ok()?.checked_add(step)
@@ -386,6 +440,8 @@ struct Search {
     came_from: Vec<Option<Pos>>,
     /// Where the way to the target ends.
     reached: Option<Pos>,
+    /// The zones it kept to.
+    zones: Option<Zones>,
 }
 
 impl Search {
@@ -395,15 +451,16 @@ impl Search {
 }
 
 /// Search from where the army stands until `to` is reached, or without it all over the level.
-/// With `sight` only what it knows is there.
-fn search(state: &GameState, army: &MapArmy, to: Option<Pos>, creatures: &[CreatureStats], sight: Option<&Sight>) -> Search {
+fn search(state: &GameState, army: &MapArmy, to: Option<Pos>, creatures: &[CreatureStats], knows: Knows) -> Search {
     let from = army.at;
+    let sight = if let Knows::Sight(sight) = knows { Some(sight) } else { None };
     let known = |at: Pos| sight.is_none_or(|s| s.explored(at));
     // an ally's army is always seen
     let sees = |other: &MapArmy| {
         sight.is_none_or(|s| !hostile(state, army.owner, other.owner) || vision::notices(s, other.at, &other.army))
     };
     let army_at = |at: Pos| state.army_at(at).filter(|a| sees(a));
+    let zones = (!matches!(knows, Knows::NoZones)).then(|| Zones::around(state, army, creatures, sees));
     // Doors in the way are walked around: only the target is entered.
     // An army standing on the object (some maps have them) is met first.
     let target = to.filter(|&to| army_at(to).is_none()).and_then(|to| enterable_at(state, to)).map_or(&[][..], |o| &o.doors);
@@ -436,9 +493,11 @@ fn search(state: &GameState, army: &MapArmy, to: Option<Pos>, creatures: &[Creat
             continue;
         }
         let tile = state.map.tile(here).expect("only tiles on the map are queued");
-        for (dir, &(dr, dc)) in DIRECTIONS.iter().enumerate() {
-            let next = Pos { level: from.level, row: row + dr, col: col + dc };
-            if !known(next) {
+        // out of a zone only the way to its army goes on
+        let held = zones.as_ref().and_then(|zones| zones.at(here)).filter(|_| here != from || sight.is_some());
+        for dir in 0..DIRECTIONS.len() {
+            let next = step(here, dir);
+            if held.is_some_and(|mark| mark.toward != dir) || !known(next) {
                 continue;
             }
             let entering = if all_doors.contains(&(here, next)) && army_at(next).is_none() {
@@ -462,7 +521,7 @@ fn search(state: &GameState, army: &MapArmy, to: Option<Pos>, creatures: &[Creat
             }
         }
     }
-    Search { size, best, came_from, reached }
+    Search { size, best, came_from, reached, zones }
 }
 
 /// What happened on a walk, in order.
@@ -474,6 +533,12 @@ pub enum MoveEvent {
     OutOfMovement { at: Pos },
     /// The next tile can't be entered (the map changed since the path was found).
     Blocked { at: Pos },
+    /// The army stopped before `at`: there it would come into the zone of an enemy that it
+    /// hadn't seen and notices now.
+    Noticed { enemy: ArmyId, at: Pos },
+    /// The army stopped before `at`: it is in the zone of this enemy and can only walk on
+    /// towards it.
+    Held { enemy: ArmyId, at: Pos },
     /// The next tile holds an army that isn't ours: the walk ends and a battle should
     /// follow. The army stays where it is.
     Attack { defender: ArmyId },
@@ -512,12 +577,42 @@ fn check_path(start: Pos, path: &[Pos]) -> Result<(), MoveError> {
 /// army ([`MoveEvent::Attack`]), at something in the way, or when movement runs out; the
 /// steps made until then count. An error means the path makes no sense, and then the army
 /// hasn't moved at all.
+///
+/// Zones of enemies stop it as well (`1438f0`). Those its team sees let it only walk on to
+/// the enemy. One that isn't seen, but would be noticed from near, is noticed before its zone
+/// is entered. Those who hide too well for that aren't: neutral ones of them, and players'
+/// armies hiding just a level too well, stop the army on the first tile of the zone.
+///
+/// The walk may leave the army in a zone: see [`who_attacks`].
 pub fn move_army(state: &mut GameState, id: ArmyId, path: &[Pos], creatures: &[CreatureStats]) -> Result<Vec<MoveEvent>, MoveError> {
     let mut events = Vec::new();
     let army = state.army(id).ok_or(MoveError::NoSuchArmy(id))?;
     check_path(army.at, path)?;
     let costs = army_costs(&army.army, creatures);
-    for &next in path {
+    // As in the game, what is seen at the start counts for the whole walk.
+    let zones = Zones::around(state, army, creatures, |_| true);
+    let seen_zones = Zones::around(state, army, creatures, |other| sees(state, army, other));
+    let scouting = vision::army_scouting(&army.army, creatures);
+    let held = held_at(state, path, &zones, &seen_zones);
+    let mut last_step = false;
+    for (i, &next) in path.iter().enumerate() {
+        if last_step {
+            break;
+        }
+        let real = zones.at(next).filter(|mark| mark.distance > 0);
+        let unseen = real.filter(|_| real != seen_zones.at(next)).and_then(|_| zones.holder(state, next));
+        if let Some(enemy) = unseen.and_then(|e| state.army(e)) {
+            let hides_better = vision::army_stealth(&enemy.army) - scouting;
+            if hides_better <= 0 {
+                events.push(MoveEvent::Noticed { enemy: enemy.id, at: next });
+                break;
+            }
+            last_step = hides_better == 1 || enemy.owner.is_none();
+        }
+        if let Some((_, enemy)) = held.filter(|&(at, _)| at == i) {
+            events.push(MoveEvent::Held { enemy, at: next });
+            break;
+        }
         let army = state.army(id).ok_or(MoveError::NoSuchArmy(id))?;
         let here = army.at;
         let (dr, dc) = (next.row - here.row, next.col - here.col);
@@ -557,9 +652,10 @@ pub fn move_army(state: &mut GameState, id: ArmyId, path: &[Pos], creatures: &[C
     Ok(events)
 }
 
-/// How many steps of `path` fit into the movement army `id` has left: what [`move_army`] would
-/// do today if nothing stood in the way. An attack or a door at the end counts as a step, as
-/// there. Only the ground is looked at, so the answer tells nothing about who is on the way.
+/// How many steps of `path` army `id` can make today as far as its team knows: what
+/// [`move_army`] would do if nobody unseen was on the way. An attack or a door at the end counts
+/// as a step, as there. Besides the movement left only the zones of enemies that the team sees
+/// are looked at, so the answer tells nothing about others.
 pub fn steps_today(state: &GameState, id: ArmyId, path: &[Pos], creatures: &[CreatureStats]) -> usize {
     let Some(army) = state.army(id) else { return 0 };
     let costs = army_costs(&army.army, creatures);
@@ -567,7 +663,9 @@ pub fn steps_today(state: &GameState, id: ArmyId, path: &[Pos], creatures: &[Cre
     // a copy walks: each member counts its movement in its own units and rounds it, so adding
     // up the costs and comparing once could differ by a point
     let mut walker = army.clone();
-    for (i, &next) in path.iter().enumerate() {
+    let zones = Zones::around(state, army, creatures, |other| sees(state, army, other));
+    let free = held_at(state, path, &zones, &zones).map_or(path.len(), |(at, _)| at);
+    for (i, &next) in path[..free].iter().enumerate() {
         let diagonal = next.row != walker.at.row && next.col != walker.at.col;
         let cost = step_cost(&costs, &tile(walker.at), &tile(next), diagonal);
         if cost > movement_left(&walker, creatures) {
@@ -576,7 +674,64 @@ pub fn steps_today(state: &GameState, id: ArmyId, path: &[Pos], creatures: &[Cre
         spend_movement(&mut walker, creatures, cost);
         walker.at = next;
     }
-    path.len()
+    free
+}
+
+/// Where on a path the zone of an enemy stops the walk, and which enemy: once inside the zone
+/// each step has to be the one that leads to it.
+fn held_at(state: &GameState, path: &[Pos], zones: &Zones, seen_zones: &Zones) -> Option<(usize, ArmyId)> {
+    // the enemy, where it stands, and the only tile to go on to
+    let mut held: Option<(ArmyId, Pos, Pos)> = None;
+    for (i, &at) in path.iter().enumerate() {
+        let way_on = zones.at(at).map_or(at, |mark| step(at, mark.toward));
+        match &mut held {
+            Some((enemy, stands, next)) if at != *next && at != *stands => return Some((i, *enemy)),
+            Some((_, _, next)) => *next = way_on,
+            None if seen_zones.at(at).is_some() => {
+                let enemy = zones.holder(state, at).and_then(|id| state.army(id));
+                held = enemy.map(|enemy| (enemy.id, enemy.at, way_on));
+            }
+            None => {}
+        }
+    }
+    None
+}
+
+/// What a person means by a click on `at`: right beside an enemy that is that enemy, since the
+/// army couldn't stand there in peace (`f7130`). Without `sight` everything is seen.
+pub fn target_meant(state: &GameState, id: ArmyId, at: Pos, creatures: &[CreatureStats], sight: Option<&Sight>) -> Pos {
+    let seen = |other: &MapArmy| sight.is_none_or(|s| vision::notices(s, other.at, &other.army));
+    let Some(army) = state.army(id).filter(|_| state.map.tile(at).is_some_and(walkable)) else { return at };
+    if state.army_at(at).is_some_and(|a| a.id == id || seen(a)) || enterable_at(state, at).is_some() {
+        return at;
+    }
+    let beside = Zones::around(state, army, creatures, seen).at(at).map(|mark| step(at, mark.toward));
+    beside.filter(|&next| state.army_at(next).is_some_and(|a| seen(a) && hostile(state, army.owner, a.owner))).unwrap_or(at)
+}
+
+/// Whether the team of an army sees another one. Without any fog kept, everybody sees all.
+fn sees(state: &GameState, army: &MapArmy, other: &MapArmy) -> bool {
+    let sight = state.team_of(army.owner).and_then(|team| state.sight.get(&team));
+    sight.is_none_or(|sight| vision::notices(sight, other.at, &other.army))
+}
+
+/// Who attacks this army where it stands: the enemy in whose zone it has ended its walk
+/// (`f85e0`). That enemy is the attacker of the battle, and stays on its tile whatever the
+/// end. Neutral armies always attack, those of players only if the army sees them
+/// (`1260f0`).
+///
+/// To be asked after a walk, a visit it led to, or a march out of an object; not after a battle
+/// and not at the beginning of a turn.
+pub fn who_attacks(state: &GameState, id: ArmyId, creatures: &[CreatureStats]) -> Option<ArmyId> {
+    let army = state.army(id).filter(|a| a.garrison_of.is_none() && living(&a.army).next().is_some())?;
+    let zones = Zones::around(state, army, creatures, |_| true);
+    let enemy = state.army(zones.holder(state, army.at)?)?;
+    if enemy.owner.is_some() && !sees(state, army, enemy) {
+        return None;
+    }
+    // It comes on foot, however far, and no zone stops it.
+    let path = path_between(state, enemy.id, army.at, creatures, Knows::NoZones);
+    path.map(|_| enemy.id)
 }
 
 #[cfg(test)]
@@ -811,10 +966,7 @@ mod tests {
         let events = move_army(&mut g, id, &path, &stats).unwrap();
         assert_eq!(events.last(), Some(&MoveEvent::Attack { defender: monster }));
         assert_ne!(g.army(id).unwrap().at, to);
-        // and nobody walks through it
-        g.map.tile_mut(Pos { level: 0, row: 5, col: 8 }).unwrap().blocked = true;
-        let beyond = Pos { level: 0, row: 5, col: 9 };
-        let around = find_path(&g, id, beyond, &stats).unwrap();
-        assert!(!around.contains(&to));
+        // nobody walks through it, nor past it: its zone reaches to the edge of the map
+        assert_eq!(find_path(&g, id, Pos { level: 0, row: 5, col: 9 }, &stats), None);
     }
 }

@@ -17,7 +17,7 @@ use h4_rules::battle::start::{BattleFiles, SceneryFiles};
 use h4_rules::battlefield::PlacedObstacle;
 use h4_rules::map_ai::{self, MapAi, Order};
 use h4_rules::map_battle::MapBattle;
-use h4_rules::movement::MoveEvent;
+use h4_rules::movement::{self, MoveEvent};
 use h4_rules::new_game::{self, Footprint, GameSetup};
 use h4_rules::obstacle_placement::ObstacleWeights;
 use h4_rules::placement::{place_random_objects, Setup};
@@ -52,6 +52,8 @@ struct Game<'a> {
     rng: GlobalRandom,
     /// Battles, buildings, hired creatures, what visits gave, hired heroes.
     done: [u32; 5],
+    /// How many times an enemy fell upon an army that came near.
+    ambushes: u32,
 }
 
 impl Files {
@@ -67,7 +69,7 @@ impl Files {
         let setup = GameSetup { difficulty: 1, humans: Some(&[]) };
         let mut state = new_game::from_map(map, &placements, &setup, &self.tables, &mut rng, footprint).unwrap();
         turns::begin_game(&mut state, &self.tables.creatures);
-        Game { files: self, state, rng, done: [0; 5] }
+        Game { files: self, state, rng, done: [0; 5], ambushes: 0 }
     }
 }
 
@@ -98,6 +100,7 @@ impl Game<'_> {
         let tables = &self.files.tables;
         let mut ai = MapAi::new();
         while let Some(order) = ai.next(&self.state, tables).filter(|_| !self.is_over()) {
+            let sent = order.sends(&self.state);
             let events = ai.carry_out(&order, &mut self.state, tables, &mut self.rng);
             match order {
                 Order::Build { .. } => self.done[1] += 1,
@@ -115,6 +118,13 @@ impl Game<'_> {
                     _ => {}
                 },
                 Order::Join { .. } | Order::MarchOut { .. } => {}
+            }
+            // whoever waits there attacks, but not in the middle of another battle
+            if let Some(army) = sent.filter(|_| !matches!(events.last(), Some(MoveEvent::Attack { .. }))) {
+                if let Some(enemy) = movement::who_attacks(&self.state, army, &tables.creatures) {
+                    self.fight(enemy, army);
+                    self.ambushes += 1;
+                }
             }
             // nobody is a person here: the heroes choose alone
             assert_eq!(skills::next_choice(&mut self.state, tables, &mut self.rng), None);
@@ -175,11 +185,11 @@ fn beyond_the_lake_from_the_first_day_to_the_victory() {
             panic!("seed {seed}: nobody has won by day {}: {:?}", game.state.day, game.state.standing);
         };
         let [battles, built, hired, visits, heroes] = game.done;
-        println!("seed {seed}: team {team} wins on day {}: {battles} battles, {built} built, {hired} hired, {visits} visits, {heroes} heroes", game.state.day);
+        println!("seed {seed}: team {team} wins on day {}: {battles} battles, {built} built, {hired} hired, {visits} visits, {heroes} heroes, {} attacked on the way", game.state.day, game.ambushes);
         assert!(battles > 0 && hired > 0 && visits > 0);
 
         // the loaded game comes to the very same end
-        let mut again = Game { files: &files, rng: saved.rng(), state: saved.state, done: [0; 5] };
+        let mut again = Game { files: &files, rng: saved.rng(), state: saved.state, done: [0; 5], ambushes: 0 };
         again.play_to(200);
         assert!(again.state == game.state, "seed {seed}: the loaded game went another way");
     }

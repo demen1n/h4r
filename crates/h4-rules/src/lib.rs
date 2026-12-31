@@ -49,6 +49,7 @@ pub mod magic;
 pub mod map_ai;
 pub mod map_battle;
 pub mod missiles;
+pub mod monster_zones;
 pub mod movement;
 pub mod new_game;
 pub mod objects;

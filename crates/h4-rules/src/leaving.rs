@@ -5,20 +5,19 @@
 //! `3fe690`; `decomp/leaving.md`). Where an army could go is worked out once, when the battle
 //! begins ([`ways_out`]); [`crate::map_battle::MapBattle`] keeps the answer and asks about the
 //! battle itself ([`forbidden`], [`price`]) when somebody wants to leave.
-//!
-//! Not modelled: the zones of enemies on the map (#83). The game has another refusal for a
-//! town whose free places are all within reach of an enemy.
 
 use h4_state::army::{Hero, MapArmy, Slot, SLOTS};
 use h4_state::map::{Content, MapObject, ObjectId};
 use h4_state::{GameState, Pos};
 
-use crate::armies::free_door;
+use crate::armies::{free_door, free_door_where};
 use crate::artifact_effects::{effects_of, worn_effects, Does};
 use crate::battle::state::{BattleState, BattleUnit, UnitKind};
 use crate::battle::Side;
 use crate::hero_stats::skill::{CHARM, DIPLOMACY};
+use crate::monster_zones::Zones;
 use crate::movement::hostile;
+use crate::creatures::CreatureStats;
 use crate::tables::Tables;
 
 /// How an army leaves a battle.
@@ -41,6 +40,9 @@ pub enum Refusal {
     InTown,
     /// Monsters take no money.
     ToNeutral,
+    /// There is room at the door of a town, but only in the zone of an enemy
+    /// ([`crate::monster_zones`]).
+    TownsThreatened,
     /// The player's towns are all full of armies around their doors.
     TownsBlocked,
     /// The only towns are nearer than [`TOO_NEAR`] tiles.
@@ -102,7 +104,7 @@ const CHARM_PERCENT: [i32; 5] = [90, 80, 75, 70, 65];
 const DIPLOMACY_PERCENT: [i32; 5] = [80, 70, 60, 55, 50];
 
 /// Where each side of a battle could go: the attacker, the defender (`3e6760`).
-pub fn ways_out(state: &GameState, attacker: &MapArmy, defender: &MapArmy) -> [WayOut; 2] {
+pub fn ways_out(state: &GameState, attacker: &MapArmy, defender: &MapArmy, creatures: &[CreatureStats]) -> [WayOut; 2] {
     let object = defender.garrison_of.and_then(|id| state.object(id));
     // The battle is where the defender is; its garrison is inside the object's door.
     let place = object.map_or(defender.at, door_of);
@@ -116,7 +118,11 @@ pub fn ways_out(state: &GameState, attacker: &MapArmy, defender: &MapArmy) -> [W
         if army.owner.and_then(|c| state.player(c)).is_none() {
             return nowhere(Refusal::NoOwner);
         }
-        let refuge = nearest_town(state, army, place, town.map(|t| t.id));
+        let refuge = {
+            // the enemy it fights now is busy and has no zone
+            let zones_at = |at: Pos| Zones::around(state, &MapArmy { at, ..army.clone() }, creatures, |other| other.id != enemy.id);
+            nearest_town(state, army, place, town.map(|t| t.id), zones_at)
+        };
         WayOut {
             retreat: if defends && town.is_some() { Err(Refusal::InTown) } else { refuge },
             surrender: if enemy.owner.is_none() { Err(Refusal::ToNeutral) } else { refuge },
@@ -130,9 +136,16 @@ fn door_of(object: &MapObject) -> Pos {
     object.doors.first().map_or(object.at, |door| door.inside)
 }
 
-/// The nearest town of the army's team with room at its door (`3e4700`).
-fn nearest_town(state: &GameState, army: &MapArmy, from: Pos, besieged: Option<ObjectId>) -> Result<Refuge, Refusal> {
-    let (mut near, mut blocked) = (false, false);
+/// The nearest town of the army's team with room at its door, where no enemy waits (`3e4700`).
+/// `zones_at` gives the zones of its enemies on the level of a place.
+fn nearest_town(
+    state: &GameState,
+    army: &MapArmy,
+    from: Pos,
+    besieged: Option<ObjectId>,
+    zones_at: impl Fn(Pos) -> Zones,
+) -> Result<Refuge, Refusal> {
+    let (mut near, mut blocked, mut threatened) = (false, false, false);
     let mut best: Option<(i32, Refuge)> = None;
     let friendly = |o: &&MapObject| {
         matches!(o.content, Content::Town(_)) && o.owner.is_some() && !hostile(state, army.owner, o.owner) && Some(o.id) != besieged
@@ -146,16 +159,22 @@ fn nearest_town(state: &GameState, army: &MapArmy, from: Pos, besieged: Option<O
             near = true;
         } else if best.is_some_and(|(nearest, _)| nearest < distance) {
             // of two equally near the game takes the later one
-        } else if let Some(at) = free_door(state, town) {
+        } else if let Some(at) = free_door_where(state, town, |at| zones_at(at).at(at).is_none()) {
             best = Some((distance, Refuge { town: town.id, at }));
+        } else if free_door(state, town).is_some() {
+            threatened = true;
         } else {
             blocked = true;
         }
     }
-    best.map(|(_, refuge)| refuge).ok_or(match (blocked, near) {
-        (true, _) => Refusal::TownsBlocked,
-        (_, true) => Refusal::TownTooNear,
-        _ => Refusal::NoTown,
+    best.map(|(_, refuge)| refuge).ok_or(if threatened {
+        Refusal::TownsThreatened
+    } else if blocked {
+        Refusal::TownsBlocked
+    } else if near {
+        Refusal::TownTooNear
+    } else {
+        Refusal::NoTown
     })
 }
 
