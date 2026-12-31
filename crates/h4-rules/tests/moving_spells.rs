@@ -103,7 +103,7 @@ fn battle_at(ours: Vec<Slot>, theirs: Vec<Slot>, places: &[(i32, i32)]) -> (Batt
             army,
             movement_left: [0.; SLOTS],
             growth_remainder: [0; SLOTS],
-            garrison_of: None,
+            garrison_of: None, goal: None,
         }
     };
     let field = BattlefieldGrid::standard(CellSurface::default());

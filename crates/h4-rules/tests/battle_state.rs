@@ -43,7 +43,7 @@ fn army(id: u32) -> MapArmy {
             count: 12,
         }]),
         movement_left: [123.; SLOTS],
-        growth_remainder: [17; SLOTS], garrison_of: None,
+        growth_remainder: [17; SLOTS], garrison_of: None, goal: None,
     }
 }
 

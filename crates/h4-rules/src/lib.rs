@@ -42,6 +42,7 @@ pub mod creatures;
 pub mod damage;
 pub mod effects;
 pub mod equipment;
+pub mod goals;
 pub mod hero_stats;
 pub mod heroes;
 pub mod leaving;

@@ -27,6 +27,7 @@ use h4_rules::equipment;
 use h4_rules::heroes::CLASSES;
 use h4_rules::leaving::Leaving;
 use h4_rules::magic;
+use h4_rules::goals::{self, Click};
 use h4_rules::map_ai::{self, MapAi};
 use h4_rules::map_battle::MapBattle;
 use h4_rules::movement::{self, MoveEvent, Obstacle};
@@ -74,7 +75,7 @@ pub fn view_pos(p: h4_state::Pos) -> Pos {
     Pos { col: p.col, row: p.row }
 }
 
-/// What a click on a tile would do with the selected army.
+/// What a click on a tile would do with the selected army (the second one, if it takes two).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Hover {
     Walk,
@@ -86,13 +87,13 @@ pub enum Hover {
     Blocked,
 }
 
-/// The way of the selected army to a tile, for the arrows on the map.
+/// The way of the selected army to its goal, for the arrows on the map.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Route {
     army: ArmyId,
     to: h4_state::Pos,
     pub from: Pos,
-    /// The tiles to step on, without `from`. Empty if there is no way.
+    /// The tiles to step on, without `from`.
     pub steps: Vec<Pos>,
     /// How many of the steps can be made today.
     pub today: usize,
@@ -141,9 +142,8 @@ pub struct Play {
     figures: BTreeMap<ArmyId, Mover>,
     /// The army the player moves.
     selected: Option<ArmyId>,
-    /// The way shown last. Finding one takes a while on a large map, so it is kept until the
-    /// mouse is on another tile or something has happened in the game: whatever changes the
-    /// state must empty this.
+    /// The way that arrows show now. Finding one takes a while on a large map, so it is kept
+    /// until something has happened in the game: whatever changes the state must empty this.
     route: Option<Route>,
     /// A battle that waits for the attacker's figure to arrive: (attacker, defender).
     pending_attack: Option<(ArmyId, ArmyId)>,
@@ -168,6 +168,9 @@ pub struct Play {
     battle: Option<Fight>,
     battle_data: BattleData,
     pub battle_settings: BattleSettings,
+    /// The first click shows the way and the second sends the army, as in the game; otherwise
+    /// one click sends it and no way is ever shown.
+    pub two_clicks: bool,
     /// The last thing that happened, for the status line.
     pub message: String,
     /// What the person at the screen may see.
@@ -218,6 +221,7 @@ impl Play {
             battle: None,
             battle_data,
             battle_settings: BattleSettings::default(),
+            two_clicks: true,
             message: String::new(),
             heard: Vec::new(),
             sounds: GameSounds::default(),
@@ -389,23 +393,24 @@ impl Play {
         }
     }
 
-    /// The way a click on `target` would send the selected army, to be shown before the click.
-    /// `None` when there is nothing to show or it isn't the time for a person's orders.
+    /// The way the selected army remembers, to be drawn with arrows. `None` when there is nothing
+    /// to show or it isn't the time for a person's orders.
     ///
     /// It says no more than the person knows: somebody unseen on the way doesn't shorten it,
     /// although the walk will stop there.
-    pub fn route(&mut self, target: Pos) -> Option<&Route> {
-        if self.busy() || self.window.is_some() || self.is_over() {
-            return None;
-        }
-        if !matches!(self.hover(target), Hover::Walk | Hover::Attack | Hover::Enter) {
+    pub fn route(&mut self) -> Option<&Route> {
+        if !self.two_clicks || self.busy() || self.is_over() {
             return None;
         }
         let army = self.selected?;
-        let to = self.target_meant(army, state_pos(self.level, target));
+        let to = self.state.army(army)?.goal?;
         if !self.route.as_ref().is_some_and(|r| (r.army, r.to) == (army, to)) {
             let from = self.state.army(army)?.at;
-            let way = self.way_to(army, to).unwrap_or_default();
+            let Some(way) = self.way_to(army, to).filter(|way| !way.is_empty()) else {
+                // something has closed the way: the game forgets the goal then
+                goals::set(&mut self.state, army, None);
+                return None;
+            };
             let today = movement::steps_today(&self.state, army, &way, &self.tables.creatures);
             let steps = way.into_iter().map(view_pos).collect();
             self.route = Some(Route { army, to, from: view_pos(from), steps, today });
@@ -418,28 +423,69 @@ impl Play {
         movement::target_meant(&self.state, id, to, &self.tables.creatures, self.eyes.sight())
     }
 
-    /// The selected army walks towards `target` as far as its movement goes today, or up
-    /// to an enemy standing there and attacks it.
-    pub fn walk_to(&mut self, target: Pos) {
+    /// A person's click on a tile. The first one shows the selected army's way there, a second
+    /// one on the same tile sends it. An enemy and a building take two clicks as well. Without
+    /// [`Self::two_clicks`] the first one sends it.
+    pub fn click(&mut self, target: Pos) {
+        let Some((id, to)) = self.aim(target) else { return };
+        let way = self.way_to(id, to);
+        match goals::click(&mut self.state, id, to, way.as_deref(), self.two_clicks) {
+            Click::Shown => self.message = "click there again, or press Enter, to send the army".into(),
+            Click::Send => self.walk(id, to),
+            Click::Nothing if way.is_none() => self.message = "no way there".into(),
+            Click::Nothing => {}
+        }
+    }
+
+    /// The selected army goes to `target` at once: what a script orders.
+    pub fn send_to(&mut self, target: Pos) {
+        let Some((id, to)) = self.aim(target) else { return };
+        if self.way_to(id, to).is_some_and(|way| !way.is_empty()) {
+            goals::set(&mut self.state, id, Some(to));
+        }
+        self.walk(id, to);
+    }
+
+    /// The selected army goes on to where it was told to go before.
+    pub fn send_on(&mut self) {
         if self.busy() || self.window.is_some() || self.is_over() {
             return;
         }
+        let Some(id) = self.selected else { return };
+        match self.state.army(id).and_then(|a| a.goal) {
+            Some(to) => self.walk(id, to),
+            None => self.message = "this army has nowhere to go: click on the map first".into(),
+        }
+    }
+
+    /// The selected army and what a click on `target` means for it. `None` if the click isn't
+    /// about its way: then all is done here.
+    fn aim(&mut self, target: Pos) -> Option<(ArmyId, h4_state::Pos)> {
+        if self.busy() || self.window.is_some() || self.is_over() {
+            return None;
+        }
         let to = state_pos(self.level, target);
-        // one's own army there: pick it, or exchange troops with it if it is near
+        // One's own army there: pick it, or exchange troops with it if it is near. (Ours, at
+        // the first click: the game picks armies from a list beside the map.)
         if let Some(there) = self.state.army_at(to).filter(|a| a.owner == Some(self.color())).map(|a| a.id) {
             let near = |a: &h4_state::army::MapArmy| (a.at.row - to.row).abs().max((a.at.col - to.col).abs()) == 1;
             match self.selected.and_then(|id| self.state.army(id)).filter(|a| near(a)) {
                 Some(here) => self.window = Some(Window::Troops { object: None, other: Some(there), army: Some(here.id) }),
                 None => self.selected = Some(there),
             }
-            return;
+            return None;
         }
-        let Some(id) = self.selected else { return };
+        let id = self.selected?;
         if !self.eyes.explored(to) {
             self.message = "nobody has been there yet".into();
-            return;
+            return None;
         }
-        let to = self.target_meant(id, to);
+        Some((id, self.target_meant(id, to)))
+    }
+
+    /// An army of a person walks towards `to` as far as its movement goes today, or up to an
+    /// enemy standing there and attacks it.
+    fn walk(&mut self, id: ArmyId, to: h4_state::Pos) {
         let Some(mut path) = self.way_to(id, to) else {
             self.message = "no way there".into();
             return;
@@ -460,6 +506,7 @@ impl Play {
                 return;
             }
         };
+        goals::walked(&mut self.state, id, &path, &events);
         match events.last() {
             Some(MoveEvent::OutOfMovement { .. }) => self.message = "no movement left today".into(),
             Some(MoveEvent::Blocked { .. }) => self.message = "the way is blocked".into(),

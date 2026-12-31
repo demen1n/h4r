@@ -7,11 +7,11 @@
 //! `H4_HUMANS=all`: all of them.
 //!
 //! usage: h4-game [data dir]
-//! mouse: left click — walk there / attack; right drag — scroll; wheel — zoom
-//! the way to the tile under the mouse is shown with arrows: green as far as the army gets today,
-//! red from there on
+//! mouse: left click — show the way there with arrows (green as far as the army gets today, red
+//! from there on), a second click on the same tile — walk there / attack / enter; right drag —
+//! scroll; wheel — zoom. `H4_SHOW_PATH=0`: one click sends the army, and there are no arrows
 //! keys: arrows/WASD — scroll, -/= — zoom, Space — centre on the army, Tab — next army, U — surface/underground,
-//! Enter — end turn, T — next town, F5 — save, F9 — load
+//! Enter — the army goes on to where it was told to go, E — end turn, T — next town, F5 — save, F9 — load
 //! in a town: click a building to build it, a creature's +1 or +all to hire, a member to move it
 //! between the garrison and the army at the door (with Shift half of it); B — the other page,
 //! O — the garrison marches out, Esc — close
@@ -125,11 +125,13 @@ fn draw_diamond(camera: &Camera, iso: &Iso, relief: &Relief, p: Pos, color: Colo
 /// An order from `H4_ORDERS`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Order {
-    /// Two numbers: a click on the tile (column, row) of the map, or during a battle on
-    /// the cell (x, y) of the field.
+    /// Two numbers: the army goes to the tile (column, row) of the map, or during a battle a
+    /// click on the cell (x, y) of the field.
     At(i32, i32),
-    /// The mouse is held over a tile of the map, without a click.
-    PointAt(i32, i32),
+    /// One click on a tile of the map, as with the mouse: the first only shows the way.
+    ClickAt(i32, i32),
+    /// The army goes on to its goal.
+    SendOn,
     EndTurn,
     NextArmy,
     NextLevel,
@@ -144,7 +146,7 @@ enum Order {
 }
 
 impl Order {
-    /// `col,row`, `point COL ROW` (until the next order), `end`, `tab`, `town`, `inspect` (a hero), `save`, `load` or `level`; in a battle `x,y`,
+    /// `col,row` (go there), `click COL ROW`, `send`, `end`, `tab`, `town`, `inspect` (a hero), `save`, `load` or `level`; in a battle `x,y`,
     /// `x,y,melee`, `w`, `d`, `melee`, `auto`, `book` or `cast SPELL` (its keyword; a click then aims it),
     /// `retreat` or `surrender`, then `yes` or `no`; in a window `build N`, `hire DWELLING [COUNT]`,
     /// `give SLOT`, `take SLOT`, `out`, `page`, `gold`, `learn`, `hero SLOT`,
@@ -180,9 +182,9 @@ impl Order {
         if let Some(order) = window {
             return Some(Order::Window(order));
         }
-        if words[0] == "point" {
+        if words[0] == "click" {
             let number = |i: usize| words.get(i)?.parse().ok();
-            return Some(Order::PointAt(number(1)?, number(2)?));
+            return Some(Order::ClickAt(number(1)?, number(2)?));
         }
         match s.trim() {
             "town" => Some(Order::NextTown),
@@ -190,6 +192,7 @@ impl Order {
             "save" => Some(Order::Save),
             "load" => Some(Order::Load),
             "end" => Some(Order::EndTurn),
+            "send" => Some(Order::SendOn),
             "tab" => Some(Order::NextArmy),
             "level" => Some(Order::NextLevel),
             "w" => Some(Order::Battle(BattleOrder::Wait)),
@@ -584,6 +587,9 @@ async fn main() {
     // H4_RESULTS=1: scripted battles stop at the results window
     let show_results = std::env::var("H4_RESULTS").is_ok_and(|v| v != "0");
     play.battle_settings = BattleSettings { auto, unattended, show_results };
+    // H4_SHOW_PATH=0: one click sends an army and no arrows are drawn, like the game's option
+    // "show_move_path"
+    play.two_clicks = std::env::var("H4_SHOW_PATH").map_or(true, |v| v != "0");
     // H4_FOG=0: the whole map is shown, and paths may lead through unknown land
     play.eyes.fog = std::env::var("H4_FOG").map_or(true, |v| v != "0");
 
@@ -614,8 +620,6 @@ async fn main() {
     let mut orders: Vec<Order> = std::env::var("H4_ORDERS").map_or(Vec::new(), |s| s.split(';').filter_map(Order::parse).collect());
     orders.reverse(); // taken from the back
     let mut last_message = String::new();
-    // where a script holds the mouse
-    let mut pointed: Option<Pos> = None;
 
     loop {
         let dt = get_frame_time();
@@ -768,12 +772,10 @@ async fn main() {
                 Err(e) => play.message = format!("not loaded: {e}"),
             }
         }
-        if order.is_some() {
-            pointed = None;
-        }
         match order {
-            Some(Order::At(col, row)) => play.walk_to(Pos { col, row }),
-            Some(Order::PointAt(col, row)) => pointed = Some(Pos { col, row }),
+            Some(Order::At(col, row)) => play.send_to(Pos { col, row }),
+            Some(Order::ClickAt(col, row)) => play.click(Pos { col, row }),
+            Some(Order::SendOn) => play.send_on(),
             Some(Order::EndTurn) => play.end_turn(),
             Some(Order::NextArmy) => play.select_next(),
             Some(Order::NextTown) => play.open_town(),
@@ -782,7 +784,7 @@ async fn main() {
             Some(Order::Battle(_)) => log::warn!("order {order:?} skipped: there is no battle"),
             Some(Order::NextLevel | Order::Save | Order::Load) | None => {}
         }
-        let hover = pointed.unwrap_or_else(|| view.relief.pick(&view.iso, camera.to_map(mouse)));
+        let hover = view.relief.pick(&view.iso, camera.to_map(mouse));
         if key(KeyCode::T) {
             play.open_town();
         }
@@ -792,7 +794,7 @@ async fn main() {
                     play.sit_down();
                 }
             } else if is_mouse_button_pressed(MouseButton::Left) && ui.pointer_is_free() {
-                play.walk_to(hover);
+                play.click(hover);
                 play.wants_focus = false;
             }
             if key(KeyCode::Y) {
@@ -807,7 +809,11 @@ async fn main() {
             if key(KeyCode::Tab) {
                 play.select_next();
             }
+            // both keys as in the game
             if key(KeyCode::Enter) && !was_covered {
+                play.send_on();
+            }
+            if key(KeyCode::E) {
                 play.end_turn();
             }
             if key(KeyCode::Space) {
@@ -839,9 +845,8 @@ async fn main() {
         // except for the treetops at the upper edge of the map.
         let foggy = play.eyes.sight().is_some();
         let peeks_out = |o: &Placed| !foggy || o.picture(iso).is_none_or(|area| fog.shows(iso, relief, area));
-        // the way to the tile under the mouse, unless the mouse is on the text
-        let route = if pointed.is_some() || ui.pointer_is_free() { play.route(hover) } else { None };
-        let arrows = route.map_or(Vec::new(), |route| path_arrows.along(route, relief));
+        // the way the selected army remembers
+        let arrows = play.route().map_or(Vec::new(), |route| path_arrows.along(route, relief));
         // each with its time: things move only where somebody looks (`37dde0`)
         let visible: Vec<(&Placed, f32)> = objects
             .iter()
@@ -934,10 +939,13 @@ async fn main() {
         if let Some(player) = person.and_then(|color| play.state.player(color)) {
             window_art.draw_cost(&scene, screen, &player.resources, vec2(MARGIN, 72.));
         }
-        let keys = "click: walk / attack / enter   tab: next army   T: town   H: hero   enter: end turn   F5: save   F9: load   \
-                    U: level   space: centre   right drag / arrows: scroll   wheel / - =: zoom";
+        let clicks = if play.two_clicks { "click: show the way, again: go there" } else { "click: go there" };
+        let keys = format!(
+            "{clicks}   enter: go on   tab: next army   T: town   H: hero   E: end turn   F5: save   F9: load   \
+             U: level   space: centre   right drag / arrows: scroll   wheel / - =: zoom"
+        );
         let area = Rect::new(MARGIN, bottom.y + 4., bottom.w - 2. * MARGIN, bottom.h - 4.);
-        fonts.text.draw_in(screen, keys, area, Align::Left, Ink::light(LIGHTGRAY));
+        fonts.text.draw_in(screen, &keys, area, Align::Left, Ink::light(LIGHTGRAY));
 
         if play.changes_seats() {
             let text = format!("{}, it is your turn: click or press Enter", play.whose_turn());
