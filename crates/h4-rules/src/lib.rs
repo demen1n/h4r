@@ -58,6 +58,7 @@ pub mod new_game;
 pub mod objects;
 pub mod obstacle_placement;
 pub mod obstruction;
+pub mod passages;
 pub mod placement;
 pub mod portraits;
 pub mod random;

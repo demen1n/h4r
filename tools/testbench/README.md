@@ -677,3 +677,12 @@ are supplied values, in the order of the game's file.
 `neutral_turn.py`: the directions of wandering neutral armies (three stretches of `810e0`,
 `decomp/neutral_turn.md`): every tile in sight, and 600 choices of the next direction. The search
 over the map around them isn't executed.
+
+```sh
+.venv/bin/python tools/testbench/tunnel_pairs.py --exe bin/heroes4.exe \
+  --out crates/h4-rules/tests/tunnel_pairs_vectors.tsv
+```
+
+`tunnel_pairs.py`: which tunnels between the surface and the underground belong together
+(`6e790`, `decomp/passages.md`), 300 maps of 1 to 14 of them, many at equal distances. The list of
+the map's tunnels and their places are supplied values.

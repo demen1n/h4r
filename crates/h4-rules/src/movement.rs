@@ -17,7 +17,7 @@
 //! [`MoveEvent::Entered`], or with an attack on whoever guards the object.
 
 use std::cmp::Reverse;
-use std::collections::{BinaryHeap, HashSet};
+use std::collections::{BinaryHeap, HashMap, HashSet};
 
 use h4_state::army::{Army, ArmyId, Boost, Hero, MapArmy, Slot, SLOTS};
 use h4_state::fog::Sight;
@@ -27,7 +27,8 @@ use h4_state::{Color, GameState, Pos};
 use crate::artifact_effects::{self, worn_effects, Does};
 use crate::creatures::CreatureStats;
 use crate::hero_stats::skill;
-use crate::monster_zones::Zones;
+use crate::monster_zones::{Mark, Zones};
+use crate::passages::{self, Shortcut};
 use crate::vision;
 
 /// Number of terrain types (`h4_formats::map::TERRAIN_NAMES`).
@@ -353,36 +354,52 @@ fn path_between(state: &GameState, id: ArmyId, to: Pos, creatures: &[CreatureSta
     if from == to {
         return Some(Vec::new());
     }
-    let search = search(state, army, Some(to), creatures, knows);
-    let mut at = search.reached?;
-    let mut path = vec![at];
-    while let Some(prev) = search.came_from[search.index(at)] {
-        if prev == from {
-            break;
-        }
-        path.push(prev);
-        at = prev;
-    }
-    path.reverse();
-    Some(path)
+    Some(search(state, army, Some(to), creatures, knows, false).way_from(from)?.path)
 }
 
-/// How far everything on its level is from an army. One search for all places, for those who
+/// A way that may lead through passages ([`crate::passages`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Way {
+    /// The tiles to step on, as [`find_path`] gives them. If the way leads through a passage
+    /// they end inside its door, and the rest has to be asked for on the other side.
+    pub path: Vec<Pos>,
+    /// Which exit to take there.
+    pub exit: Option<ObjectId>,
+}
+
+/// The cheapest way like [`find_path`], but through passages too, and to other levels. So
+/// looks the game's computer player for its ways (`ff580`); a person has to go to the passage
+/// first and to choose the exit.
+pub fn find_way(state: &GameState, id: ArmyId, to: Pos, creatures: &[CreatureStats]) -> Option<Way> {
+    let army = state.army(id)?;
+    if !state.map.contains(to) {
+        return None;
+    }
+    if army.at == to {
+        return Some(Way { path: Vec::new(), exit: None });
+    }
+    search(state, army, Some(to), creatures, Knows::Everything, true).way_from(army.at)
+}
+
+/// How far everything is from an army, through passages if that is nearer. One search for all places, for those who
 /// have to compare many of them.
 pub struct Distances {
     search: Search,
-    /// The same if there were no zones.
-    past_zones: Search,
+    /// The same if there were no zones; where there are passages, also on foot alone. A strong
+    /// guard at a passage must not hide a weak one on the long way round.
+    past_zones: Vec<Search>,
     costs: [i32; TERRAIN_TYPES],
-    level: u8,
 }
 
 impl Distances {
     pub fn from_army(state: &GameState, id: ArmyId, creatures: &[CreatureStats]) -> Option<Distances> {
         let army = state.army(id)?;
-        let search = search(state, army, None, creatures, Knows::Everything);
-        let past_zones = self::search(state, army, None, creatures, Knows::NoZones);
-        Some(Distances { search, past_zones, costs: army_costs(&army.army, creatures), level: army.at.level })
+        let search = search(state, army, None, creatures, Knows::Everything, true);
+        let mut past_zones = vec![self::search(state, army, None, creatures, Knows::NoZones, true)];
+        if !past_zones[0].through.is_empty() {
+            past_zones.push(self::search(state, army, None, creatures, Knows::NoZones, false));
+        }
+        Some(Distances { search, past_zones, costs: army_costs(&army.army, creatures) })
     }
 
     /// Movement points to come into an object, by its nearest door.
@@ -391,20 +408,24 @@ impl Distances {
     }
 
     /// Who has to be beaten first to come to an object: the first enemy whose zone the way
-    /// there leads through, and how far it is to the object.
-    pub fn guard_before(&self, state: &GameState, object: &MapObject) -> Option<(ArmyId, i32)> {
-        let zones = self.search.zones.as_ref()?;
-        let outside = object.doors.iter().map(|d| d.outside).filter(|at| at.level == self.level && state.map.contains(*at));
-        let (far, door) = outside.map(|at| (self.past_zones.best[self.past_zones.index(at)], at)).min_by_key(|&(far, _)| far)?;
+    /// there leads through, and how far it is to the object. There may be one on the way through
+    /// passages and another on the way on foot.
+    pub fn guards_before(&self, state: &GameState, object: &MapObject) -> Vec<(ArmyId, i32)> {
+        self.past_zones.iter().filter_map(|ways| self.guard_on(ways, state, object)).collect()
+    }
+
+    fn guard_on(&self, ways: &Search, state: &GameState, object: &MapObject) -> Option<(ArmyId, i32)> {
+        let outside = object.doors.iter().map(|d| d.outside).filter(|&at| ways.covers(at));
+        let (far, door) = outside.map(|at| (ways.best[ways.index(at)], at)).min_by_key(|&(far, _)| far)?;
         let far = i32::try_from(far).ok()?;
         // back from the door; the last enemy met this way is the first one on the way there
         let mut guard = None;
         let mut at = Some(door);
         while let Some(here) = at {
-            at = self.past_zones.came_from[self.past_zones.index(here)];
+            at = ways.came_from[ways.index(here)];
             // the army may leave a zone it stands in
             if at.is_some() {
-                guard = zones.holder(state, here).or(guard);
+                guard = self.search.zone_holder(state, here).or(guard);
             }
         }
         guard.map(|guard| (guard, far))
@@ -417,11 +438,11 @@ impl Distances {
     }
 
     fn with_last_step(&self, state: &GameState, from: Pos, to: Pos) -> Option<i32> {
-        if from.level != self.level || !state.map.contains(from) {
+        if !self.search.covers(from) {
             return None;
         }
         let total = self.search.best[self.search.index(from)];
-        let way_on = self.search.zones.as_ref().and_then(|zones| zones.at(from)).filter(|_| total > 0);
+        let way_on = self.search.zone_at(from).filter(|_| total > 0);
         if way_on.is_some_and(|mark| step(from, mark.toward) != to) {
             return None;
         }
@@ -431,26 +452,68 @@ impl Distances {
     }
 }
 
-/// What a search for ways has found, by tile of the level.
+/// What a search for ways has found, by tile.
 struct Search {
     size: i32,
+    /// The one level that was looked at; `None`: all of them.
+    level: Option<u8>,
     /// The cost to each tile, `i64::MAX` where there is no way.
     best: Vec<i64>,
     came_from: Vec<Option<Pos>>,
+    /// Tiles that are reached out of a passage, not from the tile beside them.
+    through: HashMap<Pos, Shortcut>,
     /// Where the way to the target ends.
     reached: Option<Pos>,
-    /// The zones it kept to.
-    zones: Option<Zones>,
+    /// The zones it kept to, one for each level it looked at.
+    zones: Vec<Zones>,
 }
 
 impl Search {
+    /// Whether this tile was looked at.
+    fn covers(&self, p: Pos) -> bool {
+        let on_map = (0..self.size).contains(&p.row) && (0..self.size).contains(&p.col);
+        on_map && self.level.is_none_or(|level| level == p.level) && self.index(p) < self.best.len()
+    }
+
     fn index(&self, p: Pos) -> usize {
-        (p.row * self.size + p.col) as usize
+        // a single level is the first one in the lists
+        let level = if self.level.is_some() { 0 } else { i32::from(p.level) };
+        ((level * self.size + p.row) * self.size + p.col) as usize
+    }
+
+    fn zone_at(&self, p: Pos) -> Option<Mark> {
+        self.zones.iter().find_map(|zones| zones.at(p))
+    }
+
+    fn zone_holder(&self, state: &GameState, p: Pos) -> Option<ArmyId> {
+        self.zones.iter().find_map(|zones| zones.holder(state, p))
+    }
+
+    /// The way that was found to the target, up to the first passage.
+    fn way_from(&self, start: Pos) -> Option<Way> {
+        let mut at = self.reached?;
+        let mut way = Way { path: vec![at], exit: None };
+        loop {
+            // what comes behind a passage is another walk
+            if let Some(shortcut) = self.through.get(&at) {
+                way = Way { path: vec![shortcut.inside], exit: Some(shortcut.exit) };
+            }
+            match self.came_from[self.index(at)] {
+                Some(prev) if prev != start => {
+                    way.path.push(prev);
+                    at = prev;
+                }
+                _ => break,
+            }
+        }
+        way.path.reverse();
+        Some(way)
     }
 }
 
-/// Search from where the army stands until `to` is reached, or without it all over the level.
-fn search(state: &GameState, army: &MapArmy, to: Option<Pos>, creatures: &[CreatureStats], knows: Knows) -> Search {
+/// Search from where the army stands until `to` is reached, or without it everywhere: on the
+/// army's level, or if it may go through passages (`travels`) wherever they lead.
+fn search(state: &GameState, army: &MapArmy, to: Option<Pos>, creatures: &[CreatureStats], knows: Knows, travels: bool) -> Search {
     let from = army.at;
     let sight = if let Knows::Sight(sight) = knows { Some(sight) } else { None };
     let known = |at: Pos| sight.is_none_or(|s| s.explored(at));
@@ -459,7 +522,18 @@ fn search(state: &GameState, army: &MapArmy, to: Option<Pos>, creatures: &[Creat
         sight.is_none_or(|s| !hostile(state, army.owner, other.owner) || vision::notices(s, other.at, &other.army))
     };
     let army_at = |at: Pos| state.army_at(at).filter(|a| sees(a));
-    let zones = (!matches!(knows, Knows::NoZones)).then(|| Zones::around(state, army, creatures, sees));
+    let shortcuts = if travels { passages::shortcuts(state) } else { Vec::new() };
+    // most maps need only one level
+    let level = shortcuts.iter().all(|s| s.to.level == from.level).then_some(from.level);
+    let levels = level.map_or(0..state.map.levels, |level| level..level + 1);
+    let mut zones = Vec::new();
+    if !matches!(knows, Knows::NoZones) {
+        zones.extend(levels.clone().map(|level| {
+            // as if the army stood there
+            let walker = MapArmy { at: Pos { level, ..from }, ..army.clone() };
+            Zones::around(state, &walker, creatures, sees)
+        }));
+    }
     // Doors in the way are walked around: only the target is entered.
     // An army standing on the object (some maps have them) is met first.
     let target = to.filter(|&to| army_at(to).is_none()).and_then(|to| enterable_at(state, to)).map_or(&[][..], |o| &o.doors);
@@ -467,24 +541,22 @@ fn search(state: &GameState, army: &MapArmy, to: Option<Pos>, creatures: &[Creat
         state.objects.iter().flat_map(|o| &o.doors).map(|d| (d.outside, d.inside)).collect();
     let costs = army_costs(&army.army, creatures);
     let size = state.map.size;
-    let index = |p: Pos| (p.row * size + p.col) as usize;
-    let n = (size * size) as usize;
-    let mut best = vec![i64::MAX; n];
-    let mut came_from: Vec<Option<Pos>> = vec![None; n];
+    let n = (size * size) as usize * levels.len();
+    let mut found = Search { size, level, best: vec![i64::MAX; n], came_from: vec![None; n], through: HashMap::new(), reached: None, zones };
     // the heap gives the smallest total first; the tile position breaks ties so the
     // result doesn't depend on how the heap orders equal entries
     let mut queue = BinaryHeap::new();
-    let mut reached = None;
-    best[index(from)] = 0;
-    queue.push(Reverse((0_i64, from.row, from.col)));
-    while let Some(Reverse((total, row, col))) = queue.pop() {
-        let here = Pos { level: from.level, row, col };
-        if total > best[index(here)] {
+    let start = found.index(from);
+    found.best[start] = 0;
+    queue.push(Reverse((0_i64, from.level, from.row, from.col)));
+    while let Some(Reverse((total, level, row, col))) = queue.pop() {
+        let here = Pos { level, row, col };
+        if total > found.best[found.index(here)] {
             continue; // an outdated entry: a cheaper way here was found meanwhile
         }
         let arrived = if target.is_empty() { Some(here) == to } else { target.iter().any(|d| d.inside == here) };
         if arrived {
-            reached = Some(here);
+            found.reached = Some(here);
             break;
         }
         // nobody walks through an army: an enemy tile can only be the last step
@@ -493,13 +565,14 @@ fn search(state: &GameState, army: &MapArmy, to: Option<Pos>, creatures: &[Creat
         }
         let tile = state.map.tile(here).expect("only tiles on the map are queued");
         // out of a zone only the way to its army goes on
-        let held = zones.as_ref().and_then(|zones| zones.at(here)).filter(|_| here != from || sight.is_some());
+        let held = found.zone_at(here).filter(|_| here != from || sight.is_some());
         for dir in 0..DIRECTIONS.len() {
             let next = step(here, dir);
             if held.is_some_and(|mark| mark.toward != dir) || !known(next) {
                 continue;
             }
-            let entering = if all_doors.contains(&(here, next)) && army_at(next).is_none() {
+            let door = all_doors.contains(&(here, next)) && army_at(next).is_none();
+            let entering = if door {
                 target.contains(&Door { outside: here, inside: next })
             } else {
                 match obstacle(state, army, next) {
@@ -508,19 +581,28 @@ fn search(state: &GameState, army: &MapArmy, to: Option<Pos>, creatures: &[Creat
                     Obstacle::Impassable | Obstacle::Friend(_) => false,
                 }
             };
-            if !entering {
-                continue;
-            }
             let Some(next_tile) = state.map.tile(next) else { continue };
             let total = total + step_cost(&costs, tile, next_tile, dir % 2 == 1) as i64;
-            if total < best[index(next)] {
-                best[index(next)] = total;
-                came_from[index(next)] = Some(here);
-                queue.push(Reverse((total, next.row, next.col)));
+            // The step into a passage is paid like any other, the rest of the way is free.
+            let passages = if door { &shortcuts[..] } else { &[] };
+            let passing = passages.iter().filter(|s| s.outside == here && s.inside == next);
+            let ways = entering.then_some((next, None)).into_iter().chain(passing.map(|s| (s.to, Some(*s))));
+            for (to, shortcut) in ways {
+                let index = found.index(to);
+                if total >= found.best[index] {
+                    continue;
+                }
+                found.best[index] = total;
+                found.came_from[index] = Some(here);
+                match shortcut {
+                    Some(shortcut) => found.through.insert(to, shortcut),
+                    None => found.through.remove(&to),
+                };
+                queue.push(Reverse((total, to.level, to.row, to.col)));
             }
         }
     }
-    Search { size, best, came_from, reached, zones }
+    found
 }
 
 /// What happened on a walk, in order.

@@ -35,6 +35,7 @@ use h4_rules::movement::{self, MoveEvent, Obstacle};
 use h4_rules::neutral_turn::NeutralTurn;
 use h4_rules::objects::{self, VisitEvent};
 use h4_rules::random::GlobalRandom;
+use h4_rules::passages;
 use h4_rules::skills;
 use h4_rules::special_buildings::{self, Gift};
 use h4_rules::standing::{self, StandingEvent};
@@ -62,7 +63,7 @@ use crate::mover::Mover;
 use crate::magic_window::BOOKMARKS;
 use crate::sounds::{GameSounds, MapSound, Scene, Walker, WindowSound};
 use crate::tavern_window::Guest;
-use crate::windows::{color_name, describe, gem_effect, standing_line, town_name, Window, WindowOrder};
+use crate::windows::{color_name, describe, gem_effect, passage_name, standing_line, town_name, Window, WindowOrder};
 use crate::world::Pos;
 
 /// How much faster than people's armies the computer's walk on screen.
@@ -180,6 +181,9 @@ pub struct Play {
     figures_stale: bool,
     /// The view should move to the selected army.
     pub wants_focus: bool,
+    /// The selected army is on this level, which isn't on screen yet: whoever draws the map has
+    /// to call [`Self::follow`]. Until then nothing goes on.
+    pub level_wanted: Option<u8>,
     /// The battle being fought. The armies on the map change only when it is over.
     battle: Option<Fight>,
     battle_data: BattleData,
@@ -237,6 +241,7 @@ impl Play {
             window: None,
             figures_stale: false,
             wants_focus: true,
+            level_wanted: None,
             battle: None,
             battle_data,
             battle_settings: BattleSettings::default(),
@@ -265,6 +270,7 @@ impl Play {
         (self.pending_attack, self.pending_visit, self.battle) = (None, None, None);
         self.arrived = None;
         self.assault = None;
+        self.level_wanted = None;
         self.agreed_attack = None;
         self.changing_seats = false;
         self.eyes.forget(&self.state);
@@ -289,6 +295,16 @@ impl Play {
         self.rebuild_figures(actors, looks);
         self.selected = None;
         self.select_next();
+    }
+
+    /// Show the level the selected army has gone to, in the middle of whatever goes on.
+    pub fn follow(&mut self, level: u8, actors: &Actors, looks: &ArmyLooks) {
+        self.level_wanted = None;
+        self.level = level;
+        self.route = None;
+        self.rebuild_figures(actors, looks);
+        self.wants_focus = true;
+        self.look();
     }
 
     fn rebuild_figures(&mut self, actors: &Actors, looks: &ArmyLooks) {
@@ -416,6 +432,33 @@ impl Play {
         };
         self.selected = next.copied();
         self.wants_focus = true;
+    }
+
+    /// Select the current player's next army on any level; the view goes there.
+    pub fn select_next_anywhere(&mut self) {
+        if self.busy() || self.level_wanted.is_some() {
+            return;
+        }
+        let color = Some(self.color());
+        let own: Vec<(ArmyId, u8)> =
+            self.state.armies.iter().filter(|a| a.owner == color && a.garrison_of.is_none()).map(|a| (a.id, a.at.level)).collect();
+        let Some(now) = self.selected.and_then(|id| own.iter().position(|&(a, _)| a == id)) else {
+            // first somebody who is on screen
+            self.select_next();
+            if let Some(&(id, level)) = own.first().filter(|_| self.selected.is_none()) {
+                self.look_at(id, level);
+            }
+            return;
+        };
+        let (id, level) = own[(now + 1) % own.len()];
+        self.look_at(id, level);
+    }
+
+    /// Select an army that may be on another level.
+    fn look_at(&mut self, id: ArmyId, level: u8) {
+        self.selected = Some(id);
+        self.wants_focus = true;
+        self.level_wanted = Some(level).filter(|&level| level != self.level);
     }
 
     /// The way of an army to a tile, as far as the person at the screen knows the land.
@@ -591,6 +634,28 @@ impl Play {
         }
     }
 
+    /// An army has come out of a passage at `to`: its figure is there at once.
+    fn show_arrival(&mut self, id: ArmyId, to: h4_state::Pos) {
+        if to.level == self.level {
+            match self.figures.get_mut(&id) {
+                Some(figure) => figure.stand_at(view_pos(to)),
+                // it comes from another level
+                None => self.figures_stale = true,
+            }
+        } else {
+            self.figures.remove(&id);
+        }
+        if self.selected == Some(id) {
+            self.look_at(id, to.level);
+        }
+    }
+
+    /// Somebody stands at the exit of a passage and is attacked through it. The attacker stays at
+    /// the entrance, also when it wins; whose zone that is may attack it there afterwards.
+    fn attack_through(&mut self, attacker: ArmyId, defender: ArmyId) {
+        self.pending_attack = Some((attacker, defender));
+    }
+
     /// Animate the figures, start a battle once its attacker has arrived, and play it.
     pub fn update(&mut self, res: &Resources, actors: &Actors, looks: &ArmyLooks, dt: f32) {
         // battles, visits and the computer's moves change the game below
@@ -603,7 +668,7 @@ impl Play {
             f.update(res, dt * hurry);
         }
         self.look();
-        if self.changing_seats {
+        if self.changing_seats || self.level_wanted.is_some() {
             return;
         }
         if self.window.is_some() {
@@ -627,6 +692,10 @@ impl Play {
         } else if let Some(id) = self.arrived {
             if !self.figures.get(&id).is_some_and(Mover::is_moving) {
                 self.arrived = None;
+                // it may have come from another level just now
+                if self.figures_stale {
+                    self.refresh_figures(actors, looks);
+                }
                 let assault = if self.is_over() { None } else { zone_attack::come(&mut self.state, id, &self.tables.creatures) };
                 if let Some(assault) = assault {
                     self.show_steps(assault.enemy, assault.way.iter().copied().map(view_pos).collect());
@@ -645,7 +714,7 @@ impl Play {
         } else if self.neutrals.is_some() && !self.is_showing() && !self.is_over() {
             self.neutrals_move();
         }
-        if self.figures_stale && !self.is_showing() {
+        if self.figures_stale && !self.is_showing() && self.level_wanted.is_none() {
             self.refresh_figures(actors, looks);
         }
         // a player who lost everything in their own turn has nothing more to do
@@ -727,7 +796,17 @@ impl Play {
     /// Enter an object that nobody guards (any more).
     fn visit(&mut self, visitor: ArmyId, object: ObjectId) {
         if !self.is_human_army(visitor) {
-            for event in map_ai::visit(&mut self.state, visitor, object, &self.tables, &mut self.rng) {
+            let (state, tables, rng) = (&mut self.state, &self.tables, &mut self.rng);
+            let events = match &mut self.computer {
+                Some(ai) => ai.visit(state, visitor, object, tables, rng),
+                None => map_ai::visit(state, visitor, object, tables, rng),
+            };
+            for event in events {
+                match event {
+                    VisitEvent::Carried { to } => self.show_arrival(visitor, to),
+                    VisitEvent::ExitHeld { defender } => self.attack_through(visitor, defender),
+                    _ => {}
+                }
                 // what else the computer finds is its secret
                 if let VisitEvent::Captured { object, from: Some(from) } = event {
                     let Some(taken) = self.state.object(object) else { continue };
@@ -807,6 +886,27 @@ impl Play {
                     let names: Vec<&str> = spells.iter().map(|&s| self.spell_name(s)).collect();
                     said.push(format!("on the heroes in their next battle: {}", names.join(", ")));
                 }
+                VisitEvent::ExitChoice { object } => self.window = Some(Window::Passage { army, object }),
+                VisitEvent::Carried { to } => {
+                    self.show_arrival(army, to);
+                    said.push(format!("the army comes out at {},{}", to.col, to.row));
+                }
+                VisitEvent::ExitHeld { defender } => {
+                    self.attack_through(army, defender);
+                    let who = self.state.army(defender).map(|a| describe(&a.army)).unwrap_or_default();
+                    said.push(format!("{who} stand at the exit!"));
+                }
+                VisitEvent::ExitShared { with } => {
+                    said.push("another army of yours stands at the exit".into());
+                    self.window = Some(Window::Troops { object: None, other: Some(with), army: Some(army) });
+                }
+                VisitEvent::ExitBlocked { by } => {
+                    let own = self.is_own_army(by);
+                    let whose = if own { "another army of yours" } else { "the army of an ally" };
+                    said.push(format!("{whose} has to leave the exit first"));
+                }
+                VisitEvent::NoRoomAtExit => said.push("there is no room at the other end".into()),
+                VisitEvent::LeadsNowhere => said.push("this leads nowhere".into()),
                 VisitEvent::Revealed => said.push("more of the map is known now".into()),
                 VisitEvent::NothingMore => said.push("you already have all that this place gives".into()),
                 VisitEvent::NeedsHero => said.push("only a hero can do that".into()),
@@ -1074,6 +1174,18 @@ impl Play {
                     self.tell_visit(army, vec![VisitEvent::SkillLearned { hero_slot, skill }]);
                 })
             }
+            (Window::Passage { army, object }, WindowOrder::Choose(index)) => {
+                match passages::exits(&self.state, object).get(index) {
+                    Some(&exit) => {
+                        self.window = None;
+                        let event = passages::travel(&mut self.state, army, object, exit, &self.tables.creatures);
+                        self.heard.extend(MapSound::of_visit(std::slice::from_ref(&event)));
+                        self.tell_visit(army, vec![event]);
+                        Ok(())
+                    }
+                    None => Err(format!("there is no exit {index}")),
+                }
+            }
             (Window::Bank { army, guards }, WindowOrder::Attack) => {
                 self.window = None;
                 // `update` starts it, and doesn't ask again
@@ -1304,6 +1416,10 @@ impl Play {
     fn is_human_army(&self, id: ArmyId) -> bool {
         let owner = self.state.army(id).and_then(|a| a.owner);
         owner.is_some_and(|color| self.state.players.iter().any(|p| p.color == color && p.human))
+    }
+
+    fn is_own_army(&self, id: ArmyId) -> bool {
+        self.state.army(id).is_some_and(|a| a.owner == Some(self.color()))
     }
 
     /// A battle fills the window instead of the map.
@@ -1616,6 +1732,7 @@ fn bonus_text(gifts: &[(Boost, i32)], days: Option<u32>) -> String {
 fn object_name(o: &h4_state::map::MapObject) -> String {
     match &o.content {
         Content::Plain => o.type_name.replace('_', " "),
+        Content::Passage { .. } => passage_name(o),
         // the end of the model's name: `power ups.Fountain of Fortune`
         Content::Bonus(_) | Content::HeroFountain { .. } => {
             o.model.rsplit('.').next().unwrap_or("fountain").to_lowercase()

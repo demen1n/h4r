@@ -11,7 +11,7 @@ use h4_audio::{Audio, LoopId};
 use h4_rules::creatures::KEYWORDS;
 use h4_rules::objects::{dwelling_stock, VisitEvent};
 use h4_state::army::{Army, ArmyId};
-use h4_state::map::Content;
+use h4_state::map::{Content, Passage};
 use h4_state::GameState;
 use macroquad::rand::gen_range;
 
@@ -41,13 +41,20 @@ pub enum MapSound {
     Shrine,
     /// A town has a new building.
     Built,
+    /// An army goes into a passage and comes out of it.
+    Vanish,
+    Appear,
 }
 
 impl MapSound {
     /// What a visit of a person's army sounds like. The game plays a sound only for piles and
     /// mines; an artifact and a shrine have windows with a melody there, here just a line of
     /// text, so the melody comes without silencing the music.
-    pub fn of_visit(events: &[VisitEvent]) -> Option<MapSound> {
+    pub fn of_visit(events: &[VisitEvent]) -> Vec<MapSound> {
+        // in this order at the same moment (`323c10`)
+        if events.iter().any(|event| matches!(event, VisitEvent::Carried { .. })) {
+            return vec![MapSound::Vanish, MapSound::Appear];
+        }
         let all = events.iter().filter_map(|event| match event {
             VisitEvent::Found { .. } => Some(MapSound::Treasure),
             VisitEvent::SpellLearned { .. } | VisitEvent::NobodyLearns { spell: Some(_) } => Some(MapSound::Shrine),
@@ -56,12 +63,13 @@ impl MapSound {
             _ => None,
         });
         // only the most important of them
-        all.min_by_key(|sound| match sound {
+        let first = all.min_by_key(|sound| match sound {
             MapSound::Treasure => 0,
             MapSound::Shrine => 1,
             MapSound::Flag => 2,
             _ => 3,
-        })
+        });
+        first.into_iter().collect()
     }
 }
 
@@ -88,6 +96,11 @@ impl WindowSound {
             Window::Troops { object: Some(object), .. } => town(object),
             Window::Vortex { .. } => Some(WindowSound::Melody("mana")),
             Window::Chest { .. } => Some(WindowSound::Melody("treasure_chest")),
+            // the ferry asks for the melody of the shrine by mistake (`3fbe0`)
+            Window::Passage { object, .. } => match &state.object(object)?.content {
+                Content::Passage { passage: Passage::Ferry, .. } => Some(WindowSound::Melody("shrine")),
+                _ => Some(WindowSound::Melody("portal")),
+            },
             Window::Bank { .. } => Some(WindowSound::Melody("creature_bank")),
             Window::Gem { .. } => Some(WindowSound::Melody("power_up")),
             Window::Altar { .. } => Some(WindowSound::Melody("university")),
@@ -207,6 +220,8 @@ fn name_of(sound: MapSound) -> String {
         MapSound::PickUp => format!("miscellaneous.pick_up.{:02}", gen_range(1, 7)),
         MapSound::Flag => "miscellaneous.flag_mine".into(),
         MapSound::Built => "miscellaneous.town_build".into(),
+        MapSound::Vanish => "miscellaneous.teleport_out".into(),
+        MapSound::Appear => "miscellaneous.teleport_in".into(),
         MapSound::Treasure => "dialogue.treasure".into(),
         // The game really plays this one: in its list of melodies the signpost, the shipyard and
         // the shrine have got each other's places (`6b450`).
@@ -271,9 +286,9 @@ mod tests {
     #[test]
     fn a_visit_makes_one_sound() {
         let (gold, ring) = (VisitEvent::Received { material: 0, amount: 1 }, VisitEvent::Found { artifact: 1, hero_slot: 0 });
-        assert_eq!(MapSound::of_visit(&[VisitEvent::NeedsHero, gold.clone()]), Some(MapSound::PickUp));
-        assert_eq!(MapSound::of_visit(&[gold, ring]), Some(MapSound::Treasure));
-        assert_eq!(MapSound::of_visit(&[VisitEvent::Nothing]), None);
+        assert_eq!(MapSound::of_visit(&[VisitEvent::NeedsHero, gold.clone()]), [MapSound::PickUp]);
+        assert_eq!(MapSound::of_visit(&[gold, ring]), [MapSound::Treasure]);
+        assert_eq!(MapSound::of_visit(&[VisitEvent::Nothing]), []);
     }
 
     /// Every name used here is in the archives. Skipped without the game.
@@ -286,13 +301,13 @@ mod tests {
         }
         let res = Resources::open(dir).unwrap();
         let melodies =
-            ["recruit", "mana", "treasure_chest", "creature_bank", "power_up", "university", "military", "level_up"];
+            ["recruit", "mana", "treasure_chest", "creature_bank", "power_up", "university", "military", "level_up", "portal", "shrine"];
         let mut names: Vec<String> = vec!["hero horse.walk".into(), "end_turn".into()];
         names.extend((1..=BATTLE_MUSIC).map(|n| format!("combat.music.{n}")));
         names.extend(GROUND_MUSIC.map(|name| format!("terrain.{name}")));
         names.extend(TOWN_MUSIC.map(|name| format!("town.{name}")));
         names.extend((1..=6).map(|n| format!("miscellaneous.pick_up.{n:02}")));
-        names.extend([MapSound::Flag, MapSound::Built, MapSound::Shrine, MapSound::Treasure].map(name_of));
+        names.extend([MapSound::Flag, MapSound::Built, MapSound::Shrine, MapSound::Treasure, MapSound::Vanish, MapSound::Appear].map(name_of));
         names.extend(melodies.map(|name| format!("dialogue.{name}")));
         for name in names {
             assert!(res.entry(&format!("sound.{name}.h4d")).is_some(), "{name}");

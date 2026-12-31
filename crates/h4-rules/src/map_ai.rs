@@ -7,7 +7,7 @@
 //!
 //! The one who runs the game asks [`MapAi::next`] for an order, carries it out with
 //! [`MapAi::carry_out`], fights the battles a walk leads to, and visits objects with
-//! [`visit`], which also answers the questions objects ask. When an army has come somewhere
+//! [`MapAi::visit`], which also answers the questions objects ask. When an army has come somewhere
 //! ([`Order::sends`]) and done all that, an enemy may attack it there
 //! ([`crate::zone_attack`]). No order means that the turn is over.
 //!
@@ -34,7 +34,7 @@ use crate::objects::{self, VisitEvent};
 use crate::random::GlobalRandom;
 use crate::tables::Tables;
 use crate::towns::{self, building, TownError};
-use crate::{heroes, tavern, teachers, vision};
+use crate::{heroes, passages, tavern, teachers, vision};
 
 /// What the computer player wants to do.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -49,8 +49,9 @@ pub enum Order {
     /// One slot of a garrison joins the army at the door.
     Join { garrison: ArmyId, slot: usize, army: ArmyId },
     MarchOut { object: ObjectId },
-    /// The way may be longer than the army can walk today.
-    Walk { army: ArmyId, path: Vec<Pos> },
+    /// The way may be longer than the army can walk today. If it ends in a passage, the army
+    /// wants to go on to `exit`.
+    Walk { army: ArmyId, path: Vec<Pos>, exit: Option<ObjectId> },
 }
 
 impl Order {
@@ -112,6 +113,8 @@ pub struct MapAi {
     visited: HashSet<(ArmyId, ObjectId)>,
     /// What the rules didn't allow. It isn't tried again.
     refused: HashSet<Order>,
+    /// The exit that the army walking now wants, if its way leads through a passage.
+    exit: Option<ObjectId>,
 }
 
 /// How strong an army is: the experience its creatures are worth to the enemy. For a hero the
@@ -206,8 +209,9 @@ impl MapAi {
                 armies::transfer(state, garrison, slot, None, Place::Army(army)).map_err(|e| e.to_string())
             }
             &Order::MarchOut { object } => armies::march_out(state, object).map(|_| ()).map_err(|e| e.to_string()),
-            Order::Walk { army, path } => match movement::move_army(state, *army, path, &tables.creatures) {
+            Order::Walk { army, path, exit } => match movement::move_army(state, *army, path, &tables.creatures) {
                 Ok(events) => {
+                    self.exit = *exit;
                     match events.last() {
                         Some(MoveEvent::Entered { object }) => {
                             self.visited.insert((*army, *object));
@@ -235,6 +239,31 @@ impl MapAi {
             }
         }
         Vec::new()
+    }
+
+    /// The army sent last visits the object it has come to, as [`visit`] does. If that is a
+    /// passage, it takes the exit its way leads to.
+    pub fn visit(
+        &mut self,
+        state: &mut GameState,
+        army: ArmyId,
+        object: ObjectId,
+        tables: &Tables,
+        rng: &mut GlobalRandom,
+    ) -> Vec<VisitEvent> {
+        let mut events = visit(state, army, object, tables, rng);
+        if let Some(asked) = events.iter_mut().find(|e| matches!(e, VisitEvent::ExitChoice { .. })) {
+            *asked = match self.exit.take() {
+                Some(exit) => passages::travel(state, army, object, exit, &tables.creatures),
+                None => VisitEvent::Nothing,
+            };
+        }
+        // a passage that doesn't let it through would be tried again and again
+        let is_passage = state.object(object).is_some_and(|o| matches!(o.content, Content::Passage { .. }));
+        if is_passage && !events.iter().any(|e| matches!(e, VisitEvent::Carried { .. })) {
+            self.tired.insert(army);
+        }
+        events
     }
 
     /// The army does nothing more today, for when the caller couldn't do what a walk led to.
@@ -370,8 +399,8 @@ impl MapAi {
             return None;
         }
         let to = self.best_target(state, color, army, tables)?;
-        let path = movement::find_path(state, army.id, to, &tables.creatures)?;
-        self.allowed(Order::Walk { army: army.id, path })
+        let movement::Way { path, exit } = movement::find_way(state, army.id, to, &tables.creatures)?;
+        self.allowed(Order::Walk { army: army.id, path, exit })
     }
 
     /// Where the army gets the most for its time.
@@ -396,7 +425,7 @@ impl MapAi {
             (score > 0.).then_some((score, at))
         };
         let objects = state.objects.iter().filter(|o| {
-            !o.doors.is_empty() && o.at.level == army.at.level && !self.visited.contains(&(army.id, o.id))
+            !o.doors.is_empty() && !self.visited.contains(&(army.id, o.id))
         });
         // what lies behind an enemy makes it worth beating
         let mut behind: HashMap<ArmyId, f64> = HashMap::new();
@@ -406,10 +435,11 @@ impl MapAi {
                 return None;
             }
             if distances.to_object(state, o).is_none() {
-                let (guard, distance) = distances.guard_before(state, o)?;
-                let value = value / (1. + 2. * f64::from((distance - left).max(0)) / day);
-                let best = behind.entry(guard).or_default();
-                *best = best.max(value);
+                for (guard, distance) in distances.guards_before(state, o) {
+                    let value = value / (1. + 2. * f64::from((distance - left).max(0)) / day);
+                    let best = behind.entry(guard).or_default();
+                    *best = best.max(value);
+                }
                 return None;
             }
             let guards = hostile_garrison(state, o.id, Some(color)).and_then(|id| state.army(id));
@@ -421,7 +451,7 @@ impl MapAi {
         });
         let places: Vec<(f64, Pos)> = places.collect();
         let enemies = state.armies.iter().filter(|a| {
-            a.garrison_of.is_none() && a.at.level == army.at.level && hostile(state, Some(color), a.owner)
+            a.garrison_of.is_none() && hostile(state, Some(color), a.owner)
         });
         let enemies = enemies.filter_map(|a| {
             let guards = strength(&a.army, tables);
@@ -491,7 +521,8 @@ fn object_value(state: &GameState, color: Color, army: &MapArmy, object: &MapObj
     let friend = object.owner.is_some() && !hostile(state, Some(color), object.owner);
     let gold = state.player(color).map_or(0, |p| p.resources[0]);
     match &object.content {
-        Content::Plain => 0.,
+        // passages count by what is behind them: the distances lead through
+        Content::Plain | Content::Passage { .. } => 0.,
         Content::Town(_) if own => {
             let waiting = state.garrison(object.id).map_or(0., |g| strength(&g.army, tables));
             let waiting = if waiting < strength(&army.army, tables) * WORTH_TURNING_BACK { 0. } else { waiting };
@@ -562,7 +593,8 @@ fn object_value(state: &GameState, color: Color, army: &MapArmy, object: &MapObj
     }
 }
 
-/// Visit an object as [`objects::visit`] does, and answer what it asks.
+/// Visit an object as [`objects::visit`] does, and answer what it asks, except where to go
+/// through a passage: only [`MapAi::visit`] knows that.
 pub fn visit(
     state: &mut GameState,
     army: ArmyId,

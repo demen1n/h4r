@@ -1,7 +1,7 @@
 //! Moving members between armies and garrisons (`decomp/economy.md`).
 //!
 //! Members can pass between two armies side by side, or between an army at the door of a
-//! town, mine or dwelling and its garrison.
+//! town, mine or dwelling and its garrison. A passage brings together those at its two ends.
 
 use h4_state::army::{Army, ArmyId, Bonuses, MapArmy, Slot, Stack, SLOTS};
 use h4_state::map::{MapObject, ObjectId};
@@ -9,6 +9,7 @@ use h4_state::{GameState, Pos};
 
 use crate::bonuses;
 use crate::movement::living;
+use crate::passages;
 
 /// Where a member goes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -95,7 +96,7 @@ fn can_meet(state: &GameState, from: &MapArmy, to: Place) -> Result<(), Transfer
                 (_, Some(object)) => at_door(object, from),
                 _ => {
                     let apart = (from.at.row - to.at.row).abs().max((from.at.col - to.at.col).abs());
-                    from.at.level == to.at.level && apart == 1
+                    from.at.level == to.at.level && apart == 1 || passages::join(state, from.at, to.at)
                 }
             }
         }

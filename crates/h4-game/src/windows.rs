@@ -13,12 +13,13 @@ use h4_rules::creatures::{KEYWORDS, TOWN_TYPES};
 use h4_rules::heroes::CLASSES;
 use h4_rules::magic::LEVELS;
 use h4_rules::objects::dwelling_stock;
+use h4_rules::passages;
 use h4_rules::special_buildings;
 use h4_rules::teachers::{self, SCHOOL_FEE};
 use h4_rules::tables::Tables;
 use h4_rules::towns::{self, building, TownError};
 use h4_state::army::{Army, ArmyId, Hero, Skill, Slot, SLOTS};
-use h4_state::map::{Content, Gem, ObjectId};
+use h4_state::map::{Content, Gem, MapObject, ObjectId};
 use h4_state::town::{Town, DWELLINGS};
 use h4_state::{Color, GameState, Resources as Funds, Standing};
 use h4_ui::{Align, Button, Ink, Layers, Screen, Ui};
@@ -54,6 +55,8 @@ pub enum Window {
     Altar { army: ArmyId, object: ObjectId, skill: u8 },
     /// Which heroes pay for a lesson in a library or a veterans' guild.
     School { army: ArmyId, object: ObjectId },
+    /// Where to go through a passage: one of [`h4_rules::passages::exits`].
+    Passage { army: ArmyId, object: ObjectId },
     /// The guards of a creature bank (the army `guards`): attack them?
     Bank { army: ArmyId, guards: ArmyId },
     /// Which hero in the town drinks from its mana vortex.
@@ -104,7 +107,8 @@ pub enum WindowOrder {
     /// Another pair of pages of a book, or this hero of the tavern.
     TurnTo(usize),
     /// The hero in this slot of the army is to take the gem, to learn or to be shown, or a hero learns this one of the
-    /// offered skills, or this bookmark of a spell book, or a class in the tavern.
+    /// offered skills, or this bookmark of a spell book, or a class in the tavern, or an exit
+    /// of a passage.
     Choose(usize),
     Learn,
     Attack,
@@ -219,6 +223,7 @@ impl WindowArt {
                 let title = format!("A lesson costs {SCHOOL_FEE} gold: who learns?");
                 self.show_heroes(pupils(scene, army, object), &title, scene, ui, corner)
             }
+            Window::Passage { object, .. } => show_exits(object, scene, ui, corner),
             Window::Bank { guards, .. } => self.show_guards(guards, scene, ui, corner),
             Window::Vortex { town } => {
                 let title = "Twice the spell points: which hero?";
@@ -504,6 +509,40 @@ impl WindowArt {
             x += 45. + scene.fonts.text.width(&text);
         }
     }
+}
+
+/// What a passage is called: by the map, or by its model (`movement modifiers.Gateways.Gateway 2`).
+pub fn passage_name(o: &MapObject) -> String {
+    match &o.content {
+        Content::Passage { name, .. } if !name.is_empty() => name.clone(),
+        _ => o.model.rsplit('.').next().unwrap_or("passage").replace('_', " "),
+    }
+}
+
+/// Where a passage leads to. In the game the exits are points on a small map of the world.
+fn show_exits(object: ObjectId, scene: &Scene, ui: &mut Ui, corner: Vec2) -> Option<WindowOrder> {
+    const ROW: f32 = 30.;
+    let here = scene.state.object(object)?;
+    let exits: Vec<&MapObject> = passages::exits(scene.state, object).into_iter().filter_map(|id| scene.state.object(id)).collect();
+    let height = 110. + ROW * exits.len() as f32;
+    let area = Rect::new(corner.x + 150., corner.y + ((SIZE.y - height) / 2.).max(0.), 500., height);
+    ui.screen.fill(area, PANEL);
+    let title = format!("{}: where to?", passage_name(here));
+    scene.fonts.title.draw_centered(&ui.screen, &title, Rect::new(area.x, area.y + 12., area.w, 40.), Ink::light(YELLOW));
+    let mut order = None;
+    for (i, exit) in exits.into_iter().enumerate() {
+        let below = if exit.at.level > 0 { ", underground" } else { "" };
+        let label = format!("{} at {},{}{below}", passage_name(exit), exit.at.col, exit.at.row);
+        let button = Rect::new(area.x + 60., area.y + 58. + i as f32 * ROW, area.w - 120., ROW - 4.);
+        if text_button(ui, scene, ("exit", i), button, &label) {
+            order = Some(WindowOrder::Choose(i));
+        }
+    }
+    let stay = Rect::new(area.x + area.w / 2. - 70., area.y + area.h - 36., 140., 26.);
+    if text_button(ui, scene, "leave", stay, "Stay (Esc)") {
+        order = Some(WindowOrder::Close);
+    }
+    order
 }
 
 /// Parts of the names of the towns' pictures, in the order of `TOWN_TYPES`.
