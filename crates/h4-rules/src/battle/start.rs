@@ -55,6 +55,7 @@ pub fn start(
     let mut battle = BattleState::from_armies(attacker, defender, creatures, field, seed)?;
     if let Some(spells) = files.spells {
         battle.set_spells(spells.clone());
+        battle.bring_spells(attacker, defender)?;
     }
 
     // Before anybody stands on the field: the placer keeps the start places free itself.

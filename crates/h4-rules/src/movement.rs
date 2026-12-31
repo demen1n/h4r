@@ -5,8 +5,8 @@
 //! an army keeps its own movement left, in its own units, and the army can go as far as
 //! its slowest member.
 //!
-//! Not modelled yet: boats and the sea (everything is on land, nobody needs Seamanship),
-//! temporary bonuses (stables, wells) and monster zones of control.
+//! Not modelled yet: boats and the sea (everything is on land, nobody needs Seamanship)
+//! and monster zones of control.
 //!
 //! Objects are entered through their doors (marked edges of the model, `decomp/adv_object.md`):
 //! an army that steps across one stays outside, and the walk ends with
@@ -15,7 +15,7 @@
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashSet};
 
-use h4_state::army::{Army, ArmyId, Hero, MapArmy, Slot, SLOTS};
+use h4_state::army::{Army, ArmyId, Boost, Hero, MapArmy, Slot, SLOTS};
 use h4_state::map::{terrain, Door, MapObject, ObjectId, Tile};
 use h4_state::{Color, GameState, Pos};
 
@@ -164,6 +164,12 @@ pub fn raw_movement(slot: &Slot, creatures: &[CreatureStats]) -> i32 {
     (combat_movement * 11 / 25 + 1200).min(3000)
 }
 
+/// Movement a member gets for a day: its raw movement and what stables and such add to it
+/// (`+0x24` of the member; the limit of 3000 doesn't hold for that part).
+fn daily_movement(army: &Army, index: usize, slot: &Slot, creatures: &[CreatureStats]) -> i32 {
+    raw_movement(slot, creatures) + army.bonuses[index].sum(Boost::Movement)
+}
+
 /// The army-wide factor `k` that turns a member's own movement into map points
 /// (rva `250df0`): `bonus / raw + multiplier`.
 /// On land the bonus is 0 for creatures and heroes alike, and the multiplier is the
@@ -197,9 +203,9 @@ pub(crate) fn living(army: &Army) -> impl Iterator<Item = (usize, &Slot)> {
 /// `raw * k`, rounded.
 pub fn max_movement(army: &Army, creatures: &[CreatureStats]) -> i32 {
     living(army)
-        .map(|(_, slot)| {
+        .map(|(i, slot)| {
             let k = modifier(army, slot, creatures) as f32;
-            (raw_movement(slot, creatures) as f64 * k as f64 + 0.5) as i32
+            (daily_movement(army, i, slot, creatures) as f64 * k as f64 + 0.5) as i32
         })
         .min()
         .unwrap_or(0)
@@ -229,12 +235,11 @@ pub fn spend_movement(army: &mut MapArmy, creatures: &[CreatureStats], cost: i32
     army.movement_left = left;
 }
 
-/// A new day: every member gets its full movement back (its raw movement, in its own
-/// units). Not checked against the exe's new day yet.
+/// A new day: every member gets its full movement back, in its own units (`250ca0`).
 pub fn refresh_movement(army: &mut MapArmy, creatures: &[CreatureStats]) {
     let mut left = [0.0; SLOTS];
     for (i, slot) in living(&army.army) {
-        left[i] = raw_movement(slot, creatures) as f32;
+        left[i] = daily_movement(&army.army, i, slot, creatures) as f32;
     }
     army.movement_left = left;
 }

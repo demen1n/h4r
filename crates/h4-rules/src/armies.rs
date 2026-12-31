@@ -3,10 +3,11 @@
 //! Members can pass between two armies side by side, or between an army at the door of a
 //! town, mine or dwelling and its garrison.
 
-use h4_state::army::{Army, ArmyId, MapArmy, Slot, Stack, SLOTS};
+use h4_state::army::{Army, ArmyId, Bonuses, MapArmy, Slot, Stack, SLOTS};
 use h4_state::map::{terrain, ObjectId};
 use h4_state::{GameState, Pos};
 
+use crate::bonuses;
 use crate::movement::living;
 
 /// Where a member goes.
@@ -42,16 +43,18 @@ impl std::fmt::Display for TransferError {
     }
 }
 
-/// Put `member` with `left` movement into an army: creatures join the first stack of their
-/// kind, and all of it is then as tired as the more tired part (`23f5d0`, `23ce30`);
-/// others take the first empty slot. `false` if there is no room.
-pub fn add_member(army: &mut Army, movement: &mut [f32; SLOTS], member: Slot, left: f32) -> bool {
+/// Put `member` with `left` movement and what it `has` for a while into an army: creatures
+/// join the first stack of their kind, and all of it is then as tired as the more tired part
+/// and has only the bonuses that both parts had (`23f5d0`, `23ce30`); others take the first
+/// empty slot. `false` if there is no room.
+pub fn add_member(army: &mut Army, movement: &mut [f32; SLOTS], member: Slot, left: f32, has: &Bonuses) -> bool {
     if let Slot::Creatures(new) = &member {
-        for (slot, movement) in army.slots.iter_mut().zip(movement.iter_mut()) {
+        for ((slot, movement), bonuses) in army.slots.iter_mut().zip(movement.iter_mut()).zip(&mut army.bonuses) {
             match slot {
                 Some(Slot::Creatures(s)) if s.creature == new.creature => {
-                    s.count += new.count;
+                    s.count = s.count.saturating_add(new.count);
                     *movement = movement.min(left);
+                    bonuses::merge(bonuses, has);
                     return true;
                 }
                 _ => {}
@@ -61,6 +64,7 @@ pub fn add_member(army: &mut Army, movement: &mut [f32; SLOTS], member: Slot, le
     let Some(empty) = army.slots.iter().position(Option::is_none) else { return false };
     army.slots[empty] = Some(member);
     movement[empty] = left;
+    army.bonuses[empty] = has.clone();
     true
 }
 
@@ -125,7 +129,7 @@ pub fn transfer(state: &mut GameState, from: ArmyId, slot: usize, count: Option<
         (Slot::Creatures(s), Some(n)) if n > s.count => return Err(TransferError::NoSuchMember),
         (whole, _) => (whole.clone(), None),
     };
-    let left = giver.movement_left[slot];
+    let (left, has) = (giver.movement_left[slot], giver.army.bonuses[slot].clone());
     if giver.garrison_of.is_none() && staying.is_none() {
         let mut others = giver.army.clone();
         others.slots[slot] = None;
@@ -136,7 +140,7 @@ pub fn transfer(state: &mut GameState, from: ArmyId, slot: usize, count: Option<
 
     let there = receiver.and_then(|id| state.army(id));
     let (mut army, mut movement) = there.map(|a| (a.army.clone(), a.movement_left)).unwrap_or_default();
-    if !add_member(&mut army, &mut movement, moving, left) {
+    if !add_member(&mut army, &mut movement, moving, left, &has) {
         return Err(TransferError::NoRoom);
     }
     let receiver = match (receiver, to) {
@@ -151,6 +155,7 @@ pub fn transfer(state: &mut GameState, from: ArmyId, slot: usize, count: Option<
         if staying.is_none() {
             a.movement_left[slot] = 0.;
             a.growth_remainder[slot] = 0;
+            a.army.bonuses[slot] = Bonuses::default();
         }
         a.army.slots[slot] = staying;
         if a.army.is_empty() {

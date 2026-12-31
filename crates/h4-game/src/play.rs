@@ -21,6 +21,7 @@ use h4_formats::archive::Resources;
 use h4_rules::battle::{Aftermath, Side};
 use h4_rules::armies::{self, Place};
 use h4_rules::artifacts;
+use h4_rules::bonuses::{self, Gives};
 use h4_rules::creatures::KEYWORDS;
 use h4_rules::equipment;
 use h4_rules::heroes::CLASSES;
@@ -39,7 +40,7 @@ use h4_rules::tavern;
 use h4_rules::teachers;
 use h4_rules::towns::building::{ARENA, GROVE, TRAINING_GROUNDS};
 use h4_rules::towns::{self, TownError};
-use h4_state::army::{ArmyId, Hero, Slot, Stack, SLOTS};
+use h4_state::army::{ArmyId, Boost, Hero, Slot, Stack, SLOTS};
 use h4_state::map::{Content, ObjectId};
 use h4_state::GameState;
 use h4_ui::Ui;
@@ -504,6 +505,12 @@ impl Play {
                 }
                 VisitEvent::NobodyLearns { spell: None } => said.push("nobody here has anything to learn".into()),
                 VisitEvent::BankEmpty => said.push("nobody lives here now, and nothing is left".into()),
+                VisitEvent::Bonus { gifts, days } => said.push(format!("everybody: {}", bonus_text(&gifts, days))),
+                VisitEvent::Enchanted { spells } => {
+                    let names: Vec<&str> = spells.iter().map(|&s| self.spell_name(s)).collect();
+                    said.push(format!("on the heroes in their next battle: {}", names.join(", ")));
+                }
+                VisitEvent::NothingMore => said.push("you already have all that this place gives".into()),
                 VisitEvent::NeedsHero => said.push("only a hero can do that".into()),
                 VisitEvent::Nothing => said.push("nothing to do here".into()),
             }
@@ -834,6 +841,14 @@ impl Play {
             Gift::Building(ARENA) => return format!("{hero}: +3 defense"),
             Gift::Building(TRAINING_GROUNDS) => return format!("{hero}: +3 attack"),
             Gift::Building(_) => return format!("{hero}: +1000 experience"),
+            Gift::Bonus(source) => {
+                let text = match bonuses::gives(*source) {
+                    Gives::Movement { amount, days } => bonus_text(&[(Boost::Movement, amount)], Some(days)),
+                    Gives::UntilBattle(gifts) => bonus_text(gifts, None),
+                    Gives::LuckOrMorale => "luck or morale".into(), // no town has that
+                };
+                return format!("everybody: {text}");
+            }
         };
         let names: Vec<&str> = spells.iter().map(|&s| self.spell_name(s)).collect();
         format!("{hero} learns {}", names.join(", "))
@@ -1171,11 +1186,31 @@ impl Play {
 /// Words for [`h4_state::Resources`], in their order.
 const MATERIALS: [&str; 7] = ["gold", "wood", "ore", "crystal", "sulfur", "mercury", "gems"];
 
+/// What everybody in an army got, and for how long.
+fn bonus_text(gifts: &[(Boost, i32)], days: Option<u32>) -> String {
+    let word = |boost| match boost {
+        Boost::Luck => "luck",
+        Boost::Morale => "morale",
+        Boost::Movement => "movement",
+    };
+    let gifts: Vec<String> = gifts.iter().map(|&(boost, amount)| format!("+{amount} {}", word(boost))).collect();
+    let time = match days {
+        None => "until the next battle".into(),
+        Some(1) => "today".into(),
+        Some(days) => format!("for {days} days"),
+    };
+    format!("{} {time}", gifts.join(" and "))
+}
+
 /// What an object is, in a word or two. The game's own names are in its table of
 /// adventure objects, which isn't read yet.
 fn object_name(o: &h4_state::map::MapObject) -> String {
     match &o.content {
         Content::Plain => o.type_name.replace('_', " "),
+        // the end of the model's name: `power ups.Fountain of Fortune`
+        Content::Bonus(_) | Content::HeroFountain { .. } => {
+            o.model.rsplit('.').next().unwrap_or("fountain").to_lowercase()
+        }
         Content::Town(t) if t.name.is_empty() => "town".into(),
         Content::Town(t) => format!("town {}", t.name),
         Content::Mine { material } => format!("{} mine", MATERIALS[*material]),

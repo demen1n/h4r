@@ -10,7 +10,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-use h4_state::army::{ArmyId, Hero, MapArmy, Slot, SLOTS};
+use h4_state::army::{ArmyId, Boost, Hero, MapArmy, Slot, SLOTS};
 use h4_state::Color;
 use serde::{Deserialize, Serialize};
 
@@ -37,7 +37,7 @@ use crate::random::{CombatDice, CombatRandom};
 use crate::spells::SpellTable;
 
 /// Version of our JSON fixture, not the original game's saved-battle format.
-pub const SNAPSHOT_VERSION: u32 = 18;
+pub const SNAPSHOT_VERSION: u32 = 19;
 
 /// Stable within one battle. Also the occupant ID in the collision grid and the
 /// ID passed to combat dice. IDs are never vector indices or adventure army IDs.
@@ -103,6 +103,10 @@ pub struct Body {
     pub influence: Influence,
     /// All the abilities it has now, ascending: its own, from artifacts, from effects.
     pub abilities: Vec<u8>,
+    /// Luck and morale of its own that it brought from the map (`+0x10` and `+0x14` of the
+    /// army's member, [`crate::bonuses`]).
+    pub luck: i32,
+    pub morale: i32,
     /// So many hits more will do nothing to it (an artifact, `+0xa6c`).
     pub absorbs_hits: i32,
     /// Magic resistance a hero has from the towns of its player, percent (`+0x384` of the
@@ -139,6 +143,8 @@ impl Body {
             effects: Vec::new(),
             influence: Influence::default(),
             abilities: Vec::new(),
+            luck: 0,
+            morale: 0,
             absorbs_hits: 0,
             dampening: 0,
             pending_poison: 0,
@@ -539,10 +545,10 @@ pub struct MoraleLosses {
     pub penalty: [i32; 2],
 }
 
-/// What the state doesn't keep for a unit's morale yet: the caller supplies it.
+/// What [`BattleState::morale`] doesn't look up itself: the caller supplies it.
 pub struct MoraleSources<'a> {
-    /// The army member's own bonus (`+0x14` of the stack or hero: adventure-map visits
-    /// and the like) and whether it is under the "morale" spell on the map.
+    /// The army member's own bonus (`+0x14` of the stack or hero: [`Body::morale`]) and
+    /// whether it is under the "morale" spell on the map.
     pub member_bonus: i32,
     pub member_morale_effect: bool,
     /// The strongest aura on the unit in this battle (`+0xaec`; heroes' skills, #212).
@@ -674,7 +680,7 @@ impl BattleState {
                 }
                 let id = UnitId(next_id);
                 used.insert(next_id);
-                let (kind, body) = match member {
+                let (kind, mut body) = match member {
                     Slot::Creatures(stack) => {
                         let stats = creatures
                             .get(stack.creature)
@@ -697,6 +703,9 @@ impl BattleState {
                         (UnitKind::Hero { hero: hero.clone(), stats }, body)
                     }
                 };
+                let bonuses = &source.army.bonuses[slot];
+                body.luck = bonuses.sum(Boost::Luck);
+                body.morale = bonuses.sum(Boost::Morale);
                 army.slots[slot] = Some(id);
                 units.push(BattleUnit {
                     id,
@@ -813,6 +822,23 @@ impl BattleState {
     pub fn set_spells(&mut self, spells: SpellTable) {
         self.data.spells = spells;
     }
+    /// Put the spells on the heroes that they got on the map for this battle
+    /// ([`crate::bonuses::drink`]; the game does so when it makes the units, `1eb050`).
+    pub fn bring_spells(&mut self, attacker: &MapArmy, defender: &MapArmy) -> Result<(), String> {
+        for (side, army) in [(Side::Attacker, attacker), (Side::Defender, defender)] {
+            for (slot, bonuses) in army.army.bonuses.iter().enumerate() {
+                let Some(id) = self.units().iter().find(|u| (u.side, u.slot) == (side, Some(slot))).map(|u| u.id) else {
+                    continue; // a dead hero
+                };
+                for &spell in &bonuses.spells {
+                    // None of the spells that come this way depends on its strength.
+                    self.add_effect(id, spell, 0)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// The creatures that spells of this battle can bring, see [`super::summoning`].
     pub fn summons(&self) -> &[Summon] {
         &self.data.summons

@@ -6,7 +6,7 @@
 
 use h4_formats::map_body::TownBuildings;
 use h4_formats::table::Table;
-use h4_state::army::{Army, ArmyId, MapArmy, Slot, Stack, SLOTS};
+use h4_state::army::{Army, ArmyId, Bonuses, MapArmy, Slot, Stack, SLOTS};
 use h4_state::map::{Content, MapObject, ObjectId};
 use h4_state::town::{BuildingSet, Town, DWELLINGS};
 use h4_state::{Color, GameState, Resources};
@@ -34,11 +34,14 @@ pub mod building {
     pub const MAGE_GUILD_1: usize = 20;
     /// They teach the spells of the two schools next to the town's own.
     pub const LIBRARIES: [usize; 2] = [25, 26];
+    pub const STABLES: usize = 28;
+    pub const ABBEY: usize = 29;
     pub const TREASURY: usize = 31;
     pub const NECROMANCY_AMPLIFIER: usize = 33;
     pub const ACADEMY: usize = 34;
     pub const TRAINING_GROUNDS: usize = 35;
     pub const MANA_VORTEX: usize = 36;
+    pub const RAINBOW: usize = 38;
     pub const GROVE: usize = 39;
     pub const BREEDING_PIT: usize = 40;
     pub const MAGIC_DAMPENER: usize = 41;
@@ -452,7 +455,7 @@ pub fn heal_heroes(state: &mut GameState, id: ObjectId) -> Vec<(ArmyId, usize)> 
 
 /// Creatures that join an army whose movement doesn't matter now.
 fn recruit(army: &mut Army, creature: usize, count: i32) -> bool {
-    add_member(army, &mut [0.; SLOTS], Slot::Creatures(Stack { creature, count }), 0.)
+    add_member(army, &mut [0.; SLOTS], Slot::Creatures(Stack { creature, count }), 0., &Bonuses::default())
 }
 
 /// Put `army` into the object as its garrison, in place of the one it has.
@@ -635,7 +638,7 @@ pub fn hire(state: &mut GameState, id: ObjectId, index: usize, count: i32, table
 pub(crate) fn add_hired(army: &mut Army, movement: &mut [f32; SLOTS], creature: usize, count: i32, tables: &Tables) -> bool {
     let hired = Slot::Creatures(Stack { creature, count });
     let full = raw_movement(&hired, &tables.creatures) as f32;
-    add_member(army, movement, hired, full)
+    add_member(army, movement, hired, full, &Bonuses::default())
 }
 
 /// How many of `count` things at `cost` each the player can pay for.

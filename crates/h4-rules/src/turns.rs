@@ -8,8 +8,8 @@
 //!   `t_creature`, rva `23de10`);
 //! - mines and towns bring income, dwellings fill up ([`crate::objects::new_day`]).
 //!
-//! Not modelled yet: the neutral turn between players (monsters don't move anyway), the
-//! creature of the month, and timed bonuses running out.
+//! Not modelled yet: the neutral turn between players (monsters don't move anyway) and the
+//! creature of the month.
 
 use h4_state::army::{Slot, SLOTS};
 use h4_state::map::Content;
@@ -19,7 +19,7 @@ use crate::creatures::CreatureStats;
 use crate::random::GlobalRandom;
 use crate::standing::{self, StandingEvent};
 use crate::tables::Tables;
-use crate::{magic, movement, objects, towns};
+use crate::{bonuses, magic, movement, objects, towns};
 
 /// What a call to [`end_turn`] did, in order.
 #[derive(Debug, Clone, PartialEq)]
@@ -108,6 +108,7 @@ fn new_day(state: &mut GameState, tables: &Tables, rng: &mut GlobalRandom, event
                 }
             }
         }
+        bonuses::new_day(&mut army.army);
         movement::refresh_movement(army, creatures);
     }
     events.extend(standing::new_day(state).into_iter().map(TurnEvent::Standing));

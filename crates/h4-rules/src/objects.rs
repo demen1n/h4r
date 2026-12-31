@@ -6,18 +6,20 @@
 //! ([`crate::movement::MoveEvent::Entered`]). If somebody hostile guards it, there is a
 //! battle first; the winner calls [`visit`] again.
 //!
-//! Those that teach are in [`crate::teachers`]. Not here yet: everything else one can visit
-//! (fountains, towers...).
+//! Those that teach are in [`crate::teachers`], those that help for a while in
+//! [`crate::bonuses`]. Not here yet: everything else one can visit (temples, towers...).
 
-use h4_state::army::{Army, ArmyId, Skill, Slot};
+use h4_state::army::{Army, ArmyId, Boost, Hero, Skill, Slot};
 use h4_state::map::{Content, Gem, ObjectId};
 use h4_state::{Color, GameState, Resources};
 
 use crate::magic;
 use crate::artifact_effects::{worn_effects, Does};
 use crate::banks;
+use crate::bonuses;
 use crate::battle::outcome::{give_experience, HeroGain};
 use crate::equipment;
+use crate::hero_stats::skill;
 use crate::placement::{weekly_gift, windmill_gift};
 use crate::random::GlobalRandom;
 use crate::special_buildings::{self, Gift};
@@ -65,6 +67,12 @@ pub enum VisitEvent {
     NobodyLearns { spell: Option<u8> },
     /// A creature bank that somebody has emptied, and nobody has settled in it again.
     BankEmpty,
+    /// The army got this for so many days (today is the first), or until its next battle.
+    Bonus { gifts: Vec<(Boost, i32)>, days: Option<u32> },
+    /// These spells will be on the heroes in the next battle.
+    Enchanted { spells: Vec<u8> },
+    /// Everybody already has what this place gives.
+    NothingMore,
     /// Only a hero can take this.
     NeedsHero,
     /// An ally's, or nothing to do here.
@@ -145,6 +153,8 @@ fn enter(state: &mut GameState, army: ArmyId, object: ObjectId, tables: &Tables,
                 _ => vec![VisitEvent::GemChoice { object, gem }],
             }
         }
+        Content::Bonus(source) => vec![bonuses::visit(state, army, source, rng)],
+        Content::HeroFountain { spells } => vec![bonuses::drink(state, army, &spells)],
         // its guards are beaten
         Content::Bank(mut bank) => {
             let (materials, found) = banks::plunder(&mut bank, hero.is_some());
@@ -300,8 +310,8 @@ pub fn new_day(state: &mut GameState, tables: &Tables, rng: &mut GlobalRandom) {
     }
 }
 
-/// What the player's towns, mines and the artifacts of living heroes bring every day
-/// (`3e13e0`, `32d680`; the skills that add to it aren't there yet).
+/// What the player's towns, mines and living heroes, in the field and in garrisons, bring for
+/// the day that has begun (`3e13e0`).
 pub fn income(state: &GameState, color: Color) -> Resources {
     let mut sum = Resources::default();
     for o in state.objects.iter().filter(|o| o.owner == Some(color)) {
@@ -313,14 +323,63 @@ pub fn income(state: &GameState, color: Color) -> Resources {
     }
     for army in state.armies.iter().filter(|a| a.owner == Some(color)) {
         for hero in army.army.heroes().filter(|h| !h.dead) {
-            for (_, does) in worn_effects(hero) {
-                if let Does::Income(more) = does {
-                    sum.iter_mut().zip(more).for_each(|(sum, more)| *sum += more);
-                }
-            }
+            let brought = hero_income(hero, state.day as i32 - 1);
+            sum.iter_mut().zip(brought).for_each(|(sum, more)| *sum += more);
         }
     }
     sum
+}
+
+/// Gold a day for estates by mastery, for a hero of level 1 (VA `0x98902c`).
+const ESTATES: [i32; 5] = [100, 200, 300, 400, 500];
+
+/// What mining brings by material and mastery, in twentieths a day for a hero of level 1
+/// (VA `0x98905c`).
+const MINING: [[i32; 5]; 7] = [
+    [0; 5], // gold: that is estates
+    [8, 8, 8, 12, 16],
+    [8, 8, 8, 12, 16],
+    [0, 2, 4, 5, 6],
+    [0, 2, 4, 5, 6],
+    [0, 2, 4, 5, 6],
+    [0, 2, 4, 5, 6],
+];
+
+/// What a living hero brings on a day: its artifacts, estates and mining (`32d680`). `day`
+/// counts from 0. Each level is worth a tenth of the first more.
+pub fn hero_income(hero: &Hero, day: i32) -> Resources {
+    let mut sum = Resources::default();
+    for (_, does) in worn_effects(hero) {
+        if let Does::Income(more) = does {
+            sum.iter_mut().zip(more).for_each(|(sum, more)| *sum += more);
+        }
+    }
+    let mastery = |skill| hero.skills.get(&skill).map(|&m| usize::from(m.min(4)));
+    let level = hero.level as i32 + 9;
+    if let Some(mastery) = mastery(skill::ESTATES) {
+        sum[0] += ESTATES[mastery] * level / 10;
+    }
+    if let Some(mastery) = mastery(skill::MINING) {
+        for (material, sum) in sum.iter_mut().enumerate().skip(1) {
+            *sum += mined(MINING[material][mastery] * level, material as i32, day);
+        }
+    }
+    sum
+}
+
+/// What `rate` / 200 of a material a day comes to on this day. What doesn't make a whole one
+/// is spread: with 50 there is one every fourth day. The materials take turns, so that they
+/// don't all come on the same day: ore half a period after wood, the other four a quarter
+/// apart.
+fn mined(rate: i32, material: i32, day: i32) -> i32 {
+    let (whole, rest) = (rate / 200, rate % 200);
+    if rest == 0 {
+        return whole;
+    }
+    let period = 200 / rest;
+    let shift = if material <= 2 { (material - 1) * period / 2 } else { (material - 3) * period / 4 };
+    let by = |day: i32| (shift + day) * rest / 200;
+    whole + i32::from(by(day) > by(day - 1))
 }
 
 /// A computer player's income is multiplied by this at each difficulty (VA `0x979acc`).

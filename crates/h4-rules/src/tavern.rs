@@ -1,6 +1,6 @@
 //! The tavern of a town: a new hero for the garrison, one in seven days (`decomp/tavern.md`).
 
-use h4_state::army::{Hero, Slot};
+use h4_state::army::{Bonuses, Hero, Slot};
 use h4_state::map::{Content, ObjectId};
 use h4_state::town::Town;
 use h4_state::{GameState, Resources};
@@ -89,7 +89,7 @@ pub fn hire(
     prepare_map_hero(&mut hero, state.allowed_skills, &tables.skills, rng);
     let hero = Slot::Hero(hero);
     let rested = raw_movement(&hero, &tables.creatures) as f32;
-    add_member(&mut army, &mut movement, hero, rested);
+    add_member(&mut army, &mut movement, hero, rested, &Bonuses::default());
     set_garrison(state, id, army);
     let garrison = state.garrison(id).map(|a| a.id);
     if let Some(garrison) = garrison.and_then(|id| state.army_mut(id)) {

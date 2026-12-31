@@ -4,9 +4,6 @@
 //! `fire_field`...) and take many inputs. Here those inputs are gathered from the battle,
 //! so that whoever makes the decisions — a person through the interface, or an AI — only
 //! reads [`Options`] and answers with an [`Action`]. Nothing here chooses.
-//!
-//! The inputs the battle state can't answer yet stand at "none": artifacts, luck
-//! and morale a unit brings from the map (#213).
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -274,7 +271,7 @@ fn start_round(battle: &mut BattleState) -> Result<(), String> {
 pub(super) fn initiative_stats(battle: &BattleState, id: UnitId) -> Result<InitiativeStats, String> {
     let unit = battle.unit(id).ok_or("unknown battle unit")?;
     let sources = MoraleSources {
-        member_bonus: 0,
+        member_bonus: unit.body.morale,
         member_morale_effect: false,
         influence: battle.aura(id).morale,
         has_ability: &|id, ability| has(battle, id, ability),

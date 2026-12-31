@@ -2,6 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::army::BonusSource;
 use crate::town::Town;
 use crate::{Color, Pos, Resources};
 
@@ -146,6 +147,10 @@ pub enum Content {
     /// A library or a veterans' guild: for gold, one of the skills a hero has gets better.
     /// Bit i = skill i; `otherwise` is for a hero whom `first` can't help.
     School { first: u64, otherwise: u64 },
+    /// Everybody who comes gets a bonus for a while: luck, morale or movement.
+    Bonus(BonusSource),
+    /// A fountain that puts these spells on every hero for the next battle.
+    HeroFountain { spells: Vec<u8> },
     /// Creatures sit on a treasure; they are the garrison of the object.
     Bank(Bank),
 }

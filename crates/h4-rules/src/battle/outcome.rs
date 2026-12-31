@@ -5,7 +5,7 @@
 //! The numbers come from [`super::rewards`]. How the battle was fought doesn't matter
 //! here: it ends as a [`BattleResult`].
 
-use h4_state::army::{ArmyId, Hero, MapArmy, Slot, Stack, SLOTS};
+use h4_state::army::{ArmyId, Bonuses, Hero, MapArmy, Slot, Stack, SLOTS};
 use h4_state::GameState;
 
 use super::rewards::{
@@ -14,7 +14,9 @@ use super::rewards::{
 };
 use super::Side;
 use crate::abilities::{self, ELEMENTAL, MECHANICAL, UNDEAD};
+use crate::armies::add_member;
 use crate::artifact_effects::skill_power;
+use crate::bonuses;
 use crate::creatures::CreatureStats;
 use crate::equipment;
 use crate::hero_stats::{keep_health_share, stats_of_hero};
@@ -184,6 +186,7 @@ pub fn settle(
             out.loot.push(artifact);
         }
     }
+    bonuses::after_battle(&mut won.army);
     let winner = won.id;
     out.winner = Some(winner);
     out.removed.push(beaten.id);
@@ -211,6 +214,7 @@ fn write_back(army: &mut MapArmy, left: &[Option<Left>; SLOTS], losses: &mut [i3
                 s.count = left.count;
                 if s.count == 0 {
                     army.army.slots[i] = None;
+                    army.army.bonuses[i] = Bonuses::default();
                     army.movement_left[i] = 0.;
                     army.growth_remainder[i] = 0;
                 }
@@ -274,22 +278,10 @@ fn best_hero(army: &MapArmy, skill: u8) -> Result<Option<Hero>, String> {
 /// Add creatures to an army (`240c00`, `23f5d0`): to the first stack of the same kind,
 /// otherwise to the first empty slot. False if there is no room; they are then lost.
 fn add_creatures(army: &mut MapArmy, new: Stack, creatures: &[CreatureStats]) -> bool {
-    // New creatures come rested; a stack they join keeps the smaller movement, which is
-    // never theirs.
-    let same = army.army.slots.iter_mut().flatten().find_map(|s| match s {
-        Slot::Creatures(s) if s.creature == new.creature => Some(s),
-        _ => None,
-    });
-    if let Some(stack) = same {
-        stack.count = stack.count.saturating_add(new.count);
-        return true;
-    }
-    let Some(empty) = army.army.slots.iter().position(Option::is_none) else { return false };
-    let slot = Slot::Creatures(new);
-    army.movement_left[empty] = movement::raw_movement(&slot, creatures) as f32;
-    army.growth_remainder[empty] = 0;
-    army.army.slots[empty] = Some(slot);
-    true
+    // New creatures come rested, but without any bonus, and a stack they join loses its own.
+    let new = Slot::Creatures(new);
+    let rested = movement::raw_movement(&new, creatures) as f32;
+    add_member(&mut army.army, &mut army.movement_left, new, rested, &Bonuses::default())
 }
 
 /// Experience for everyone killed. For a person's army it depends on the difficulty
