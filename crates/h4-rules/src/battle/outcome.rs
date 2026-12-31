@@ -217,6 +217,8 @@ fn write_back(army: &mut MapArmy, left: &[Option<Left>; SLOTS], losses: &mut [i3
             }
             Some(Slot::Hero(h)) => {
                 let full = hit_points(h)?;
+                // the game writes the points back before it looks who died (`d010`)
+                h.spell_points = left.spell_points;
                 if left.count <= 0 {
                     losses[i] = 1;
                     lost.push(Slot::Hero(h.clone()));
@@ -224,7 +226,6 @@ fn write_back(army: &mut MapArmy, left: &[Option<Left>; SLOTS], losses: &mut [i3
                     h.wounds = full;
                 } else if (0..full).contains(&left.wounds) {
                     h.wounds = left.wounds;
-                    h.spell_points = left.spell_points;
                 } else {
                     return Err(format!("a living hero with {} wounds of {full}", left.wounds));
                 }

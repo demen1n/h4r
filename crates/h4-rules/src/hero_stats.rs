@@ -258,6 +258,20 @@ pub fn keep_health_share(hero: &mut Hero, change: impl FnOnce(&mut Hero)) {
     }
 }
 
+/// Change what a hero wears: its wounds stay the same number (`78d70`, `32a2c0` don't touch
+/// them), whatever its health becomes.
+///
+/// Without a ring of health a hero can have more wounds than health. In the game it is then
+/// out of action until it is healed overnight (`331870`), which our state can't tell yet.
+/// Ours keeps one hit point (#356).
+pub fn keep_wounds(hero: &mut Hero, change: impl FnOnce(&mut Hero)) {
+    change(hero);
+    if let Ok(stats) = stats_of_hero(hero) {
+        let most = if hero.dead { stats.hit_points } else { stats.hit_points - 1 };
+        hero.wounds = hero.wounds.min(most);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

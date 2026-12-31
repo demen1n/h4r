@@ -127,7 +127,7 @@ impl Game<'_> {
     }
 
     fn is_over(&self) -> bool {
-        matches!(self.state.standing, Standing::Won { .. })
+        self.state.standing.is_over()
     }
 
     fn end_turn(&mut self) {

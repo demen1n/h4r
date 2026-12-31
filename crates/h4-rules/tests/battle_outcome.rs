@@ -128,6 +128,21 @@ fn tables() -> Tables {
     Tables { creatures: creatures(), artifacts, ..Tables::default() }
 }
 
+/// The numbers are the exe's (`d010`): the points left are written back, dead or alive.
+#[test]
+fn spent_magic_is_spent_for_the_dead_too() {
+    for (count, points) in [(1, 3), (0, 0), (0, 3), (0, 10)] {
+        let mut mage = Hero::new(0, true);
+        mage.spell_points = 10;
+        let (mut state, a, d) = game(vec![Slot::Hero(mage), stack("squire", 10)], vec![stack("orc", 1)]);
+        let mut left = [left(&[(count, 0), (10, 0)]), left(&[(0, 0)])];
+        left[0][0] = Some(Left { count, wounds: 0, spell_points: points });
+        settle(&mut state, a, d, &BattleResult { winner: Some(Side::Attacker), left }, &tables()).unwrap();
+        let mage = hero_at(&state, a, 0);
+        assert_eq!((mage.dead, mage.spell_points), (count == 0, points));
+    }
+}
+
 #[test]
 fn the_first_living_hero_takes_the_things_of_the_beaten() {
     let mut rich = Hero::new(0, true);

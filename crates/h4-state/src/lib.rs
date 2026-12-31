@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 
 /// Version of the state layout. Saved games will store it, so an old save can be told
 /// apart from a new one; raise it whenever a field changes meaning or is added.
-pub const VERSION: u32 = 10;
+pub const VERSION: u32 = 11;
 
 /// Player color as in the game and its maps: 0..=5. Objects with no owner have `None`
 /// in our state (the maps store 6 for "nobody").
@@ -64,6 +64,15 @@ pub enum Standing {
     Winning { team: u8, days_left: u32 },
     /// The game is over.
     Won { team: u8 },
+    /// The game is over and nobody has won: the last ones left fell together.
+    NobodyLeft,
+}
+
+impl Standing {
+    /// Whether the game has ended, with a winner or without.
+    pub fn is_over(self) -> bool {
+        matches!(self, Standing::Won { .. } | Standing::NobodyLeft)
+    }
 }
 
 /// The whole game.
@@ -90,6 +99,9 @@ pub struct GameState {
     /// The same for objects.
     pub next_object_id: u32,
     pub standing: Standing,
+    /// Whether a team wins by being the only one with towns for some days. Off on maps with
+    /// a victory of their own.
+    pub standard_victory: bool,
     /// Skills heroes may learn in this game, bit i = skill i of the game's enum.
     pub allowed_skills: u64,
     /// Which of the game's own heroes have come to the map.
@@ -133,6 +145,7 @@ impl GameState {
             next_army_id: 1,
             next_object_id: 1,
             standing: Standing::Open,
+            standard_victory: true,
             allowed_skills: u64::MAX,
             heroes_used: HeroesUsed::default(),
             artifacts_used: ArtifactsUsed::default(),
