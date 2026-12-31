@@ -4,6 +4,7 @@
 //!
 //! Everything is drawn on the CPU into plain RGBA buffers; nothing here needs a window.
 
+pub mod fog;
 mod mosaic;
 mod raised;
 mod tiles;

@@ -19,7 +19,7 @@ use crate::creatures::CreatureStats;
 use crate::random::GlobalRandom;
 use crate::standing::{self, StandingEvent};
 use crate::tables::Tables;
-use crate::{bonuses, magic, movement, objects, towns};
+use crate::{bonuses, magic, movement, objects, towns, vision};
 
 /// What a call to [`end_turn`] did, in order.
 #[derive(Debug, Clone, PartialEq)]
@@ -45,6 +45,7 @@ pub fn begin_game(state: &mut GameState, creatures: &[CreatureStats]) -> Vec<Sta
     for army in &mut state.armies {
         movement::refresh_movement(army, creatures);
     }
+    vision::refresh(state, creatures);
     standing::update(state)
 }
 
@@ -111,6 +112,8 @@ fn new_day(state: &mut GameState, tables: &Tables, rng: &mut GlobalRandom, event
         bonuses::new_day(&mut army.army);
         movement::refresh_movement(army, creatures);
     }
+    // heroes came back to life and garrisons grew: somebody may see farther now
+    vision::refresh(state, creatures);
     events.extend(standing::new_day(state).into_iter().map(TurnEvent::Standing));
 }
 

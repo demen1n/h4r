@@ -138,6 +138,13 @@ impl Placed {
         })
     }
 
+    /// The part of the map its picture covers (map pixels); `None` without one.
+    pub fn picture(&self, iso: &Iso) -> Option<macroquad::math::Rect> {
+        let area = &self.kind.image.as_ref()?.area;
+        let at = self.anchor(iso) + vec2(area.left as f32, area.top as f32);
+        Some(macroquad::math::Rect::new(at.x, at.y, area.width() as f32, area.height() as f32))
+    }
+
     /// Where the owner's flag stands (map pixels), if the model has a place for it.
     pub fn flag(&self, iso: &Iso) -> Option<Vec2> {
         let (x, y) = self.kind.model.flag_offset?;

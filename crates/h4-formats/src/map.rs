@@ -137,7 +137,8 @@ pub struct Tile {
     pub rock_terrain: u8,
     /// The tile has a rock terrain transition.
     pub rock_transition: bool,
-    /// Six 3-bit fields plus bit 19 (the default is 0x80000). Probably per-player visibility.
+    /// The fog of war of six teams, 3 bits each, and a seventh field that is always 2
+    /// (0x80000). In the installed maps nobody knows anything yet (`decomp/fog.md`).
     pub visibility: u32,
     /// Edges of neighbouring terrains drawn over this tile, precomputed by the editor.
     pub terrain_transitions: Vec<TerrainTransition>,

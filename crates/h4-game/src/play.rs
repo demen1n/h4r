@@ -40,6 +40,7 @@ use h4_rules::tavern;
 use h4_rules::teachers;
 use h4_rules::towns::building::{ARENA, GROVE, TRAINING_GROUNDS};
 use h4_rules::towns::{self, TownError};
+use h4_rules::vision;
 use h4_state::army::{ArmyId, Boost, Hero, Slot, Stack, SLOTS};
 use h4_state::map::{Content, ObjectId};
 use h4_state::GameState;
@@ -49,6 +50,7 @@ use macroquad::prelude::show_mouse;
 use crate::actor_view::Actors;
 use crate::armies::ArmyLooks;
 use crate::battle_screen::{BattleOrder, BattleScreen};
+use crate::eyes::{self, Eyes};
 use crate::fonts::Fonts;
 use crate::mover::Mover;
 use crate::magic_window::BOOKMARKS;
@@ -144,6 +146,10 @@ pub struct Play {
     pub battle_settings: BattleSettings,
     /// The last thing that happened, for the status line.
     pub message: String,
+    /// What the person at the screen may see.
+    pub eyes: Eyes,
+    /// The next person hasn't sat down yet: the map is hidden, and nothing goes on.
+    changing_seats: bool,
     /// What happened that is heard but not seen, for [`Self::play_sounds`].
     heard: Vec<MapSound>,
     sounds: GameSounds,
@@ -165,7 +171,10 @@ impl Play {
     ) -> Play {
         // a loaded game is under way
         let standing = if fresh { turns::begin_game(&mut state, &tables.creatures) } else { Vec::new() };
+        let eyes = Eyes::new(&state);
         let mut play = Play {
+            eyes,
+            changing_seats: false,
             state,
             tables,
             rng,
@@ -194,6 +203,7 @@ impl Play {
         }
         play.begin_turn();
         play.ask_for_skill();
+        play.look();
         play
     }
 
@@ -204,11 +214,14 @@ impl Play {
         self.level = level;
         (self.pending_attack, self.pending_visit, self.battle) = (None, None, None);
         self.agreed_attack = None;
+        self.changing_seats = false;
+        self.eyes.forget(&self.state);
         self.window = None;
         self.rebuild_figures(actors, looks);
         self.news.clear();
         self.begin_turn();
         self.ask_for_skill();
+        self.look();
         self.message = format!("loaded: day {}, {} to move", self.state.day, color_name(self.color()));
     }
 
@@ -263,7 +276,7 @@ impl Play {
     /// It isn't the time for a person's orders: something is still being shown, or the
     /// computer moves.
     pub fn busy(&self) -> bool {
-        self.computer.is_some() && !self.is_over() || self.is_showing()
+        self.computer.is_some() && !self.is_over() || self.is_showing() || self.changing_seats
     }
 
     /// Something is still being shown (a walk, a battle).
@@ -271,8 +284,45 @@ impl Play {
         self.pending_attack.is_some() || self.pending_visit.is_some() || self.battle.is_some() || self.figures.values().any(Mover::is_moving)
     }
 
+    /// The figures to draw: those that the person at the screen sees.
     pub fn figures(&self) -> impl Iterator<Item = &Mover> {
-        self.figures.values()
+        self.figures.iter().filter(|(&id, figure)| self.sees_figure(id, figure)).map(|(_, figure)| figure)
+    }
+
+    fn sees_figure(&self, id: ArmyId, figure: &Mover) -> bool {
+        let at = state_pos(self.level, figure.tile);
+        self.state.army(id).is_some_and(|army| self.eyes.see(&self.state, army, at))
+    }
+
+    /// Whether the person at the screen sees an army, or it is their own. A garrison is where
+    /// its building is.
+    fn sees_army(&self, id: ArmyId) -> bool {
+        self.state.army(id).is_some_and(|army| self.eyes.see(&self.state, army, army.at))
+    }
+
+    /// Look around for the screen. Called every frame, before anything is drawn or decided by
+    /// what is seen.
+    fn look(&mut self) {
+        let walking = self.figures.iter().find(|(_, figure)| figure.is_moving());
+        let walking = walking.map(|(&id, figure)| (id, state_pos(self.level, figure.tile)));
+        self.eyes.update(&self.state, &self.tables.creatures, walking, self.changing_seats);
+    }
+
+    /// Whether the map waits for the next person.
+    pub fn changes_seats(&self) -> bool {
+        self.changing_seats
+    }
+
+    /// The next person sits at the screen.
+    pub fn sit_down(&mut self) {
+        self.changing_seats = false;
+        self.wants_focus = true;
+        self.look();
+    }
+
+    /// The color whose turn it is, in a word.
+    pub fn whose_turn(&self) -> &'static str {
+        color_name(self.color())
     }
 
     pub fn selected_figure(&self) -> Option<&Mover> {
@@ -319,10 +369,26 @@ impl Play {
             return;
         }
         let Some(id) = self.selected else { return };
-        let Some(path) = movement::find_path(&self.state, id, to, &self.tables.creatures) else {
+        if !self.eyes.explored(to) {
+            self.message = "nobody has been there yet".into();
+            return;
+        }
+        let creatures = &self.tables.creatures;
+        let path = match self.eyes.sight() {
+            Some(sight) => movement::find_known_path(&self.state, id, to, creatures, sight),
+            None => movement::find_path(&self.state, id, to, creatures),
+        };
+        let Some(mut path) = path else {
             self.message = "no way there".into();
             return;
         };
+        // Somebody may stand in the fog. The army stops before them, and then the player sees
+        // who it is: walking on into a fight would be a bad surprise. (Ours; what the game does
+        // is not found.) Those who hide where one looks are run into.
+        let stranger = |at: &h4_state::Pos| !self.eyes.visible(*at) && self.state.army_at(*at).is_some_and(|a| !self.sees_army(a.id));
+        if let Some(before) = path.iter().position(stranger) {
+            path.truncate(before);
+        }
         let events = match movement::move_army(&mut self.state, id, &path, &self.tables.creatures) {
             Ok(events) => events,
             // the path was just found for this army, so this would be a bug in the rules
@@ -351,8 +417,17 @@ impl Play {
                 MoveEvent::Entered { object } => self.pending_visit = Some((id, object)),
             }
         }
-        if let Some(figure) = self.figures.get_mut(&id) {
-            figure.walk(steps);
+        // what the computer does unseen takes no time
+        let end = steps.last().copied();
+        let seen = self.figures.get(&id).is_some_and(|figure| {
+            let way = std::iter::once(figure.tile).chain(steps.iter().copied());
+            let army = self.state.army(id);
+            army.is_some_and(|a| way.into_iter().any(|p| self.eyes.see(&self.state, a, state_pos(self.level, p))))
+        });
+        let Some(figure) = self.figures.get_mut(&id) else { return };
+        match end {
+            Some(end) if !seen => figure.stand_at(end),
+            _ => figure.walk(steps),
         }
     }
 
@@ -362,6 +437,10 @@ impl Play {
         let hurry = if self.computer.is_some() { COMPUTER_WALKS_FASTER } else { 1. };
         for f in self.figures.values_mut() {
             f.update(res, dt * hurry);
+        }
+        self.look();
+        if self.changing_seats {
+            return;
         }
         if self.window.is_some() {
             // whatever comes next waits for the answer
@@ -392,7 +471,10 @@ impl Play {
         if out && !self.is_showing() && !self.is_over() {
             self.pass_turn();
         }
-        self.ask_for_skill();
+        if !self.changing_seats {
+            self.ask_for_skill();
+        }
+        self.look();
     }
 
     /// Open the window for the next hero that has gained a level, once nothing else is going
@@ -446,7 +528,12 @@ impl Play {
             for event in map_ai::visit(&mut self.state, visitor, object, &self.tables, &mut self.rng) {
                 // what else the computer finds is its secret
                 if let VisitEvent::Captured { object, from: Some(from) } = event {
-                    let name = self.state.object(object).map_or(String::new(), object_name);
+                    let Some(taken) = self.state.object(object) else { continue };
+                    let was_a_persons = self.state.player(from).is_some_and(|p| p.human);
+                    if !was_a_persons && !self.eyes.visible(taken.at) {
+                        continue;
+                    }
+                    let name = object_name(taken);
                     self.news.push(format!("{} takes {name} from {}", color_name(self.color()), color_name(from)));
                 }
             }
@@ -510,6 +597,7 @@ impl Play {
                     let names: Vec<&str> = spells.iter().map(|&s| self.spell_name(s)).collect();
                     said.push(format!("on the heroes in their next battle: {}", names.join(", ")));
                 }
+                VisitEvent::Revealed => said.push("more of the map is known now".into()),
                 VisitEvent::NothingMore => said.push("you already have all that this place gives".into()),
                 VisitEvent::NeedsHero => said.push("only a hero can do that".into()),
                 VisitEvent::Nothing => said.push("nothing to do here".into()),
@@ -792,6 +880,8 @@ impl Play {
         if let Err(e) = result {
             self.message = e;
         }
+        // troops, artifacts and skills change how far one sees
+        vision::refresh(&mut self.state, &self.tables.creatures);
     }
 
     fn hire(&mut self, object: ObjectId, army: Option<ArmyId>, dwelling: usize, count: Option<i32>) -> Result<(), String> {
@@ -904,9 +994,16 @@ impl Play {
                 return;
             }
         };
-        self.message = format!("fighting {enemy}...");
+        if self.hears_of(attacker, defender) {
+            self.message = format!("fighting {enemy}...");
+        }
         self.battle = Some(Fight { battle, attacker, enemy, computer_against_person, guarded, screen: None, waits_for_consent: false });
         self.open_battle_screen(res);
+    }
+
+    /// Whether the person at the screen knows of a battle: they are in it, or see it.
+    fn hears_of(&self, attacker: ArmyId, defender: ArmyId) -> bool {
+        self.is_human_army(attacker) || self.is_human_army(defender) || self.sees_army(attacker) || self.sees_army(defender)
     }
 
     /// Show the battle if a person plays in it.
@@ -1000,6 +1097,9 @@ impl Play {
         if fight.waits_for_consent {
             return;
         }
+        let sides = (fight.battle.attacker, fight.battle.defender);
+        let heard = self.hears_of(sides.0, sides.1);
+        let Some(fight) = &mut self.battle else { return };
         let done = match &mut fight.screen {
             Some(screen) => screen.update(res, &mut fight.battle, dt),
             None => fight.battle.play_turn().map(|_| fight.battle.is_over()),
@@ -1032,11 +1132,18 @@ impl Play {
         let enemy = &fight.enemy;
         let [lost, killed] = after.losses.map(|side| side.iter().sum::<i32>());
         let numbers = format!("in {rounds} rounds: killed {killed}, lost {lost}");
-        self.message = match after.winner {
+        let result = match after.winner {
             Some(id) if id == fight.attacker => format!("won against {enemy} {numbers}{}", rewards(&after)),
             Some(_) => format!("lost against {enemy} {numbers}"),
             None => format!("nobody is left after fighting {enemy} {numbers}"),
         };
+        if heard {
+            self.message = result;
+        } else {
+            log::debug!("unseen: {result}");
+        }
+        // somebody may be gone, or see better than before
+        vision::refresh(&mut self.state, &self.tables.creatures);
         if let Some(color) = fight.computer_against_person {
             self.message = match after.winner {
                 Some(id) if id == fight.attacker => format!("{} has beaten {enemy} {numbers}", color_name(color)),
@@ -1086,6 +1193,9 @@ impl Play {
             self.message = self.news.join("; ");
         }
         self.begin_turn();
+        // people who play against each other don't see each other's map; a script has no eyes
+        let next_person = self.is_human_turn() && !self.is_over() && !self.battle_settings.unattended;
+        self.changing_seats = next_person && self.eyes.fog && eyes::people_are_rivals(&self.state);
         // neutral stacks have grown, armies of towns changed
         self.figures_stale = true;
     }
@@ -1114,7 +1224,7 @@ impl Play {
         }
         // the figure is still on its way when the army in the state has arrived
         let ground = self.selected_figure().map(|f| state_pos(self.level, f.tile)).and_then(|at| self.state.map.tile(at));
-        let walker = self.figures.iter().find(|(_, figure)| figure.is_moving()).and_then(|(&id, figure)| {
+        let walker = self.figures.iter().find(|(&id, figure)| figure.is_moving() && self.sees_figure(id, figure)).and_then(|(&id, figure)| {
             let (cols, rows) = ((figure.tile.col - middle.col) as f32, (figure.tile.row - middle.row) as f32);
             Some(Walker { id, army: &self.state.army(id)?.army, distance: cols.hypot(rows) })
         });
@@ -1134,10 +1244,14 @@ impl Play {
         let Some(army) = self.selected.and_then(|id| self.state.army(id)) else {
             return Hover::Blocked;
         };
-        if self.state.army_at(at).is_some_and(|a| a.owner == army.owner) {
+        if !self.eyes.explored(at) {
+            return Hover::Blocked;
+        }
+        let there = self.state.army_at(at).filter(|a| self.eyes.see(&self.state, a, at));
+        if there.is_some_and(|a| a.owner == army.owner) {
             return Hover::OwnArmy;
         }
-        if self.state.army_at(at).is_none() {
+        if there.is_none() {
             if let Some(object) = movement::enterable_at(&self.state, at) {
                 let guarded = movement::hostile_garrison(&self.state, object.id, army.owner).is_some();
                 return if guarded { Hover::Attack } else { Hover::Enter };
@@ -1145,6 +1259,8 @@ impl Play {
         }
         match movement::obstacle(&self.state, army, at) {
             Obstacle::None => Hover::Walk,
+            // that somebody hides there must not show
+            Obstacle::Enemy(_) if there.is_none() => Hover::Walk,
             Obstacle::Enemy(_) => Hover::Attack,
             Obstacle::Impassable | Obstacle::Friend(_) => Hover::Blocked,
         }
@@ -1154,11 +1270,15 @@ impl Play {
     pub fn what_is_at(&self, p: Pos) -> Option<String> {
         let at = state_pos(self.level, p);
         let owner = |color: Option<h4_state::Color>| color.map_or("neutral", color_name);
-        if let Some(a) = self.state.army_at(at) {
+        if !self.eyes.explored(at) {
+            return self.state.map.tile(at).filter(|t| t.inside).map(|_| "unknown land".into());
+        }
+        if let Some(a) = self.state.army_at(at).filter(|a| self.eyes.see(&self.state, a, at)) {
             return Some(format!("{}: {}", owner(a.owner), describe(&a.army)));
         }
         let o = movement::enterable_at(&self.state, at)?;
-        let guards = match self.state.garrison(o.id) {
+        // guards can be counted only while somebody looks
+        let guards = match self.state.garrison(o.id).filter(|g| self.eyes.visible(at) || self.sees_army(g.id)) {
             Some(g) => format!(", guarded by {}", describe(&g.army)),
             None => String::new(),
         };
@@ -1174,7 +1294,8 @@ impl Play {
     pub fn status(&self) -> String {
         let s = &self.state;
         let mut line = format!("day {} (week {}, month {})   {}", s.day, s.week(), s.month(), color_name(self.color()));
-        if let Some(a) = self.selected.and_then(|id| s.army(id)) {
+        let selected = self.selected.filter(|_| !self.changing_seats);
+        if let Some(a) = selected.and_then(|id| s.army(id)) {
             let left = movement::movement_left(a, &self.tables.creatures);
             let full = movement::max_movement(&a.army, &self.tables.creatures);
             line += &format!("   {}   move {left}/{full}", describe(&a.army));
@@ -1228,6 +1349,11 @@ fn object_name(o: &h4_state::map::MapObject) -> String {
         // the end of the model's name: `creature bank.Bandit Camp`
         Content::Bank(_) => o.model.rsplit('.').next().unwrap_or("creature bank").to_lowercase(),
         Content::Teacher { .. } => "altar of knowledge".into(),
+        // the end of the model's name: `Shroud Removers.Redwood Tree`
+        Content::Lookout(h4_state::map::Lookout::Tower) => o.model.rsplit('.').next().unwrap_or("tower").to_lowercase(),
+        Content::Lookout(h4_state::map::Lookout::Cartographer) => "cartographer".into(),
+        Content::Lookout(h4_state::map::Lookout::Hut { color }) => format!("{} hut of the magi", vision::MAGI_COLORS.get(*color).unwrap_or(&"")),
+        Content::Eye { color } => format!("{} eye of the magi", vision::MAGI_COLORS.get(*color).unwrap_or(&"")),
         // which spell it is only its visitors know
         Content::Shrine { .. } => "shrine of magic".into(),
         Content::School { .. } if o.model.ends_with("Library") => "library".into(),

@@ -109,6 +109,14 @@ impl Mover {
         self.path.extend(path);
     }
 
+    /// Be at `tile` at once, for a walk that nobody has seen.
+    pub fn stand_at(&mut self, tile: Pos) {
+        self.path.clear();
+        self.tile = tile;
+        self.along = 0.;
+        self.stand();
+    }
+
     /// Where a new path should start: the tile we stand on or are stepping into.
     pub fn next_tile(&self) -> Pos {
         self.path.front().copied().unwrap_or(self.tile)

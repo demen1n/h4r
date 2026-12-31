@@ -10,6 +10,11 @@ use crate::{Color, Pos, Resources};
 /// to tell apart. The others are only looked at by the drawing code.
 pub mod terrain {
     pub const WATER: u8 = 0;
+
+    /// Water, a river, lava or ice: what a cartographer counts as the sea.
+    pub fn is_liquid(terrain: u8) -> bool {
+        matches!(terrain, WATER | 9 | 10 | 11)
+    }
 }
 
 /// One tile. Only what the rules need is here; the picture (subtypes, transitions) is
@@ -102,6 +107,8 @@ pub struct MapObject {
     pub type_name: String,
     /// The tile of the footprint's first cell.
     pub at: Pos,
+    /// How many rows and columns the footprint covers.
+    pub size: (i32, i32),
     pub owner: Option<Color>,
     /// Index of the object in the map file, to find what else the file says about it
     /// (scripts) until those are part of the state.
@@ -153,6 +160,23 @@ pub enum Content {
     HeroFountain { spells: Vec<u8> },
     /// Creatures sit on a treasure; they are the garrison of the object.
     Bank(Bank),
+    /// Shows a part of the map to everybody who comes.
+    Lookout(Lookout),
+    /// An eye that the huts of its color look through (`color` as in [`Lookout::Hut`]).
+    /// Nobody can enter it.
+    Eye { color: usize },
+}
+
+/// Places that show the map.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Lookout {
+    /// A tower, a redwood tree or an ice spire: what is around it.
+    Tower,
+    /// A cartographer: a wide circle, over water wider still.
+    Cartographer,
+    /// A hut of the magi: what is around every eye of the same color
+    /// (`h4_rules::vision::MAGI_COLORS`, not a player's color).
+    Hut { color: usize },
 }
 
 /// A creature bank.

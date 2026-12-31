@@ -26,6 +26,7 @@ use crate::special_buildings::{self, Gift};
 use crate::tables::Tables;
 use crate::teachers;
 use crate::towns::{self, TownError};
+use crate::vision;
 
 /// What a mine gives its owner every day, by material (VA `0x98cbb8`).
 pub const MINE_PRODUCTION: Resources = [1000, 2, 2, 1, 1, 1, 1];
@@ -71,6 +72,8 @@ pub enum VisitEvent {
     Bonus { gifts: Vec<(Boost, i32)>, days: Option<u32> },
     /// These spells will be on the heroes in the next battle.
     Enchanted { spells: Vec<u8> },
+    /// More of the map is known now.
+    Revealed,
     /// Everybody already has what this place gives.
     NothingMore,
     /// Only a hero can take this.
@@ -100,6 +103,8 @@ pub fn visit(state: &mut GameState, army: ArmyId, object: ObjectId, tables: &Tab
         let gifts = special_buildings::welcome(state, object, &pupils, tables);
         events.extend(gifts.into_iter().map(|(army, slot, gift)| VisitEvent::TownGave { army, slot, gift }));
     }
+    // something has a new owner, or a hero has learned to scout
+    vision::refresh(state, &tables.creatures);
     events
 }
 
@@ -111,7 +116,14 @@ fn enter(state: &mut GameState, army: ArmyId, object: ObjectId, tables: &Tables,
     let hero = state.army(army).and_then(|a| equipment::finder(&a.army));
     let received = |material, amount| VisitEvent::Received { material, amount };
     match content {
-        Content::Plain => vec![VisitEvent::Nothing],
+        Content::Plain | Content::Eye { .. } => vec![VisitEvent::Nothing],
+        Content::Lookout(lookout) => {
+            let Some(team) = state.team_of(Some(color)) else { return Vec::new() };
+            let before = state.sight.get(&team).cloned();
+            vision::look_out(state, team, object, lookout);
+            let news = state.sight.get(&team) != before.as_ref();
+            vec![if news { VisitEvent::Revealed } else { VisitEvent::NothingMore }]
+        }
         Content::Pile { material, amount } => {
             state.remove_object(object);
             give(state, color, material, amount);

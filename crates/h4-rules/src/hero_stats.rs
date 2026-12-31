@@ -31,6 +31,7 @@ pub const SKILLS: [&str; 36] = [
 pub mod skill {
     pub const TACTICS: u8 = 0;
     pub const TOUGHNESS: u8 = 1;
+    pub const SCOUTING: u8 = 2;
     pub const OFFENSE: u8 = 9;
     pub const DEFENSE: u8 = 10;
     pub const LEADERSHIP: u8 = 11;

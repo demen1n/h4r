@@ -16,12 +16,14 @@ use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashSet};
 
 use h4_state::army::{Army, ArmyId, Boost, Hero, MapArmy, Slot, SLOTS};
+use h4_state::fog::Sight;
 use h4_state::map::{terrain, Door, MapObject, ObjectId, Tile};
 use h4_state::{Color, GameState, Pos};
 
 use crate::artifact_effects::{self, worn_effects, Does};
 use crate::creatures::CreatureStats;
 use crate::hero_stats::skill;
+use crate::vision;
 
 /// Number of terrain types (`h4_formats::map::TERRAIN_NAMES`).
 pub const TERRAIN_TYPES: usize = 19;
@@ -306,6 +308,17 @@ pub fn obstacle(state: &GameState, army: &MapArmy, at: Pos) -> Obstacle {
 /// weighs days and its own order of neighbours, so on ties it may pick a different but
 /// equally cheap path; that is still to be compared.
 pub fn find_path(state: &GameState, id: ArmyId, to: Pos, creatures: &[CreatureStats]) -> Option<Vec<Pos>> {
+    path_between(state, id, to, creatures, None)
+}
+
+/// The same for somebody who knows only what `sight` says: the way doesn't lead through places
+/// never seen (`979b0`), and armies that can't be seen aren't walked around. The army may run
+/// into them.
+pub fn find_known_path(state: &GameState, id: ArmyId, to: Pos, creatures: &[CreatureStats], sight: &Sight) -> Option<Vec<Pos>> {
+    path_between(state, id, to, creatures, Some(sight))
+}
+
+fn path_between(state: &GameState, id: ArmyId, to: Pos, creatures: &[CreatureStats], sight: Option<&Sight>) -> Option<Vec<Pos>> {
     let army = state.army(id)?;
     let from = army.at;
     if from.level != to.level || !state.map.contains(to) {
@@ -314,7 +327,7 @@ pub fn find_path(state: &GameState, id: ArmyId, to: Pos, creatures: &[CreatureSt
     if from == to {
         return Some(Vec::new());
     }
-    let search = search(state, army, Some(to), creatures);
+    let search = search(state, army, Some(to), creatures, sight);
     let mut at = search.reached?;
     let mut path = vec![at];
     while let Some(prev) = search.came_from[search.index(at)] {
@@ -339,7 +352,7 @@ pub struct Distances {
 impl Distances {
     pub fn from_army(state: &GameState, id: ArmyId, creatures: &[CreatureStats]) -> Option<Distances> {
         let army = state.army(id)?;
-        let search = search(state, army, None, creatures);
+        let search = search(state, army, None, creatures, None);
         Some(Distances { search, costs: army_costs(&army.army, creatures), level: army.at.level })
     }
 
@@ -382,11 +395,18 @@ impl Search {
 }
 
 /// Search from where the army stands until `to` is reached, or without it all over the level.
-fn search(state: &GameState, army: &MapArmy, to: Option<Pos>, creatures: &[CreatureStats]) -> Search {
+/// With `sight` only what it knows is there.
+fn search(state: &GameState, army: &MapArmy, to: Option<Pos>, creatures: &[CreatureStats], sight: Option<&Sight>) -> Search {
     let from = army.at;
+    let known = |at: Pos| sight.is_none_or(|s| s.explored(at));
+    // an ally's army is always seen
+    let sees = |other: &MapArmy| {
+        sight.is_none_or(|s| !hostile(state, army.owner, other.owner) || vision::notices(s, other.at, &other.army))
+    };
+    let army_at = |at: Pos| state.army_at(at).filter(|a| sees(a));
     // Doors in the way are walked around: only the target is entered.
     // An army standing on the object (some maps have them) is met first.
-    let target = to.filter(|&to| state.army_at(to).is_none()).and_then(|to| enterable_at(state, to)).map_or(&[][..], |o| &o.doors);
+    let target = to.filter(|&to| army_at(to).is_none()).and_then(|to| enterable_at(state, to)).map_or(&[][..], |o| &o.doors);
     let all_doors: HashSet<(Pos, Pos)> =
         state.objects.iter().flat_map(|o| &o.doors).map(|d| (d.outside, d.inside)).collect();
     let costs = army_costs(&army.army, creatures);
@@ -412,18 +432,21 @@ fn search(state: &GameState, army: &MapArmy, to: Option<Pos>, creatures: &[Creat
             break;
         }
         // nobody walks through an army: an enemy tile can only be the last step
-        if here != from && state.army_at(here).is_some() {
+        if here != from && army_at(here).is_some() {
             continue;
         }
         let tile = state.map.tile(here).expect("only tiles on the map are queued");
         for (dir, &(dr, dc)) in DIRECTIONS.iter().enumerate() {
             let next = Pos { level: from.level, row: row + dr, col: col + dc };
-            let entering = if all_doors.contains(&(here, next)) && state.army_at(next).is_none() {
+            if !known(next) {
+                continue;
+            }
+            let entering = if all_doors.contains(&(here, next)) && army_at(next).is_none() {
                 target.contains(&Door { outside: here, inside: next })
             } else {
                 match obstacle(state, army, next) {
                     Obstacle::None => true,
-                    Obstacle::Enemy(_) => Some(next) == to,
+                    Obstacle::Enemy(_) => Some(next) == to || army_at(next).is_none(),
                     Obstacle::Impassable | Obstacle::Friend(_) => false,
                 }
             };
@@ -527,8 +550,10 @@ pub fn move_army(state: &mut GameState, id: ArmyId, path: &[Pos], creatures: &[C
         let army = state.army_mut(id).expect("looked up above");
         spend_movement(army, creatures, cost);
         army.at = next;
+        vision::pass_by(state, id, next);
         events.push(MoveEvent::Stepped { to: next, cost });
     }
+    vision::refresh(state, creatures);
     Ok(events)
 }
 

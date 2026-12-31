@@ -5,6 +5,7 @@
 //! the data apart lets both sides (and tests) share it without depending on each other.
 //!
 //! - [`map`]: the ground (terrain, roads, what blocks movement) and the objects on it.
+//! - [`fog`]: what each team has seen of the map.
 //! - [`town`]: what is inside a town.
 //! - [`army`]: creature stacks, heroes and armies walking on the map.
 //!
@@ -12,16 +13,19 @@
 //! monster, the result is written back). Fields get added as rules need them.
 
 pub mod army;
+pub mod fog;
 pub mod map;
 pub mod town;
 
 use army::{Army, ArmyId, MapArmy};
+use fog::Sight;
 use map::{AdventureMap, Content, MapObject, ObjectId};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 /// Version of the state layout. Saved games will store it, so an old save can be told
 /// apart from a new one; raise it whenever a field changes meaning or is added.
-pub const VERSION: u32 = 12;
+pub const VERSION: u32 = 13;
 
 /// Player color as in the game and its maps: 0..=5. Objects with no owner have `None`
 /// in our state (the maps store 6 for "nobody").
@@ -107,6 +111,8 @@ pub struct GameState {
     /// Which of the game's own heroes have come to the map.
     pub heroes_used: HeroesUsed,
     pub artifacts_used: ArtifactsUsed,
+    /// What each team has seen of the map. Filled by `h4_rules::vision`.
+    pub sight: BTreeMap<u8, Sight>,
 }
 
 /// Which of the game's own heroes (`h4_rules::standard_heroes`) have come to the map, so that
@@ -149,6 +155,7 @@ impl GameState {
             allowed_skills: u64::MAX,
             heroes_used: HeroesUsed::default(),
             artifacts_used: ArtifactsUsed::default(),
+            sight: BTreeMap::new(),
         }
     }
 
@@ -161,6 +168,9 @@ impl GameState {
         let size = usize::try_from(self.map.size).map_err(|_| "negative map size")?;
         if size > 1024 || self.map.tile_count() != size * size * usize::from(self.map.levels) {
             return Err(format!("{} tiles don't make a map of size {size}", self.map.tile_count()));
+        }
+        if let Some((team, _)) = self.sight.iter().find(|(_, sight)| !sight.fits(&self.map)) {
+            return Err(format!("what team {team} has seen is not of this map"));
         }
         if self.day == 0 {
             return Err("day 0".into());
@@ -263,6 +273,11 @@ impl GameState {
         self.players.iter().find(|p| p.color == color)
     }
 
+    /// The team of a color, `None` for nobody's things.
+    pub fn team_of(&self, owner: Option<Color>) -> Option<u8> {
+        owner.and_then(|color| self.player(color)).map(|p| p.team)
+    }
+
     pub fn player_mut(&mut self, color: Color) -> Option<&mut Player> {
         self.players.iter_mut().find(|p| p.color == color)
     }
@@ -332,6 +347,7 @@ mod tests {
             model: String::new(),
             type_name: "treasure".into(),
             at,
+            size: (1, 1),
             owner: None,
             map_index: None,
             blocks: vec![at],

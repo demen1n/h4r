@@ -641,3 +641,12 @@ and a building; the answer is `crates/h4-rules/tests/town_buildings.tsv`.
 until the battle, movement for some days, a new day, the end of a battle, merging the stacks.
 `hero_income.py`: what estates and mining bring on a day (`32d680`), 1200 cases
 (`decomp/economy.md`).
+
+```sh
+.venv/bin/python tools/testbench/map_vision.py --exe bin/heroes4.exe \
+  --out crates/h4-rules/tests/vision_vectors.tsv
+```
+
+`map_vision.py`: which tiles armies and buildings see, and how well they notice hidden armies
+there (`fabb0`, `decomp/fog.md`): 300 sets of one to three lookers on a small map. Who has which
+radius and the footprint's size are supplied values.

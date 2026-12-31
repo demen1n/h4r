@@ -149,7 +149,7 @@ fn road_edge_code(code: i32) -> i32 {
 }
 
 /// A stable pseudo-random number for a tile, so the same map always looks the same.
-fn tile_hash(p: Pos) -> u32 {
+pub fn tile_hash(p: Pos) -> u32 {
     let h = (p.col as u32).wrapping_mul(73856093) ^ (p.row as u32).wrapping_mul(19349663);
     (h ^ (h >> 13)).wrapping_mul(0x5bd1e995) >> 7
 }

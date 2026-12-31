@@ -16,13 +16,16 @@
 //! in a battle: left click — move there / attack from the side the mouse points at, with Shift —
 //! strike instead of shooting; W — wait, D — defend, A — let the computer
 //! play (and back), G — grid, L — longer log. `H4_AUTO_BATTLE=1`: the computer plays all battles unseen.
+//! `H4_FOG=0`: no fog of war.
 
 mod actor_view;
 mod armies;
 mod battle_panel;
 mod battle_results;
 mod battle_screen;
+mod eyes;
 mod flags;
+mod fog_view;
 mod fonts;
 mod hero_window;
 mod magic_window;
@@ -66,6 +69,7 @@ use armies::ArmyLooks;
 use battle_screen::BattleOrder;
 use h4_rules::spells::KEYWORDS;
 use flags::Flags;
+use fog_view::FogView;
 use fonts::{Fonts, BAND, MARGIN};
 use mover::Mover;
 use object_view::{ObjectKind, Placed, Strip};
@@ -195,8 +199,8 @@ impl Order {
 /// Something upright on the map, drawn in back-to-front order.
 enum Upright<'a> {
     Mover(&'a Mover),
-    /// A 32-pixel slice of an object image.
-    Strip(&'a Placed, Strip),
+    /// A 32-pixel slice of an object image, and the time for its animation.
+    Strip(&'a Placed, Strip, f32),
 }
 
 /// The objects of the game on `level`, ready to draw and lifted with the ground under them.
@@ -432,6 +436,12 @@ fn place_objects(res: &Resources, world: &mut World) -> Vec<Placed> {
     placed
 }
 
+/// Whether somebody looks at any tile of the object now.
+fn is_seen(play: &Play, o: &Placed, level: u8) -> bool {
+    let cells = o.kind.cells(o.at);
+    cells.iter().any(|&(p, _)| play.eyes.visible(h4_state::Pos { level, row: p.row, col: p.col }))
+}
+
 fn draw_mover(res: &Resources, camera: &Camera, iso: &Iso, relief: &Relief, m: &Mover) {
     let Some((anim, i)) = m.frame(res) else { return };
     let frame = &anim.frames[i];
@@ -543,6 +553,7 @@ async fn main() {
     let fonts = Fonts::load(&res).unwrap_or_else(give_up("fonts"));
     let mut window_art = WindowArt::load(&res).unwrap_or_else(give_up("windows"));
     let flags = Flags::load(&res);
+    let mut fog = FogView::load(&res).unwrap_or_else(give_up("fog of war"));
     let mut ui = Ui::new(Screen::current());
     let actors = Actors::new(&res);
     let looks = ArmyLooks::new(&res);
@@ -555,6 +566,8 @@ async fn main() {
     // H4_RESULTS=1: scripted battles stop at the results window
     let show_results = std::env::var("H4_RESULTS").is_ok_and(|v| v != "0");
     play.battle_settings = BattleSettings { auto, unattended, show_results };
+    // H4_FOG=0: the whole map is shown, and paths may lead through unknown land
+    play.eyes.fog = std::env::var("H4_FOG").map_or(true, |v| v != "0");
 
     // H4_FOOTPRINTS=1: outline object cells (red: impassable) to check them against the art
     let show_footprints = std::env::var("H4_FOOTPRINTS").is_ok();
@@ -666,6 +679,8 @@ async fn main() {
             camera.pos = anchor - mouse / camera.zoom;
         }
 
+        // the key that uncovers the map does nothing else
+        let was_covered = play.changes_seats();
         // orders
         // an open window may keep the rest waiting, but not the orders for itself
         let order = if play.busy() && play.window.is_none() { None } else { orders.pop() };
@@ -747,7 +762,11 @@ async fn main() {
             play.open_town();
         }
         if !window_open {
-            if is_mouse_button_pressed(MouseButton::Left) && ui.pointer_is_free() {
+            if play.changes_seats() {
+                if is_mouse_button_pressed(MouseButton::Left) || key(KeyCode::Enter) || key(KeyCode::Space) {
+                    play.sit_down();
+                }
+            } else if is_mouse_button_pressed(MouseButton::Left) && ui.pointer_is_free() {
                 play.walk_to(hover);
                 play.wants_focus = false;
             }
@@ -763,7 +782,7 @@ async fn main() {
             if key(KeyCode::Tab) {
                 play.select_next();
             }
-            if key(KeyCode::Enter) {
+            if key(KeyCode::Enter) && !was_covered {
                 play.end_turn();
             }
             if key(KeyCode::Space) {
@@ -788,9 +807,21 @@ async fn main() {
         clear_background(BLACK);
         let MapView { iso, relief, objects, terrain, level } = &view;
         terrain.draw(&camera);
-        let visible: Vec<&Placed> = objects.iter().filter(|o| o.on_screen(&camera, iso)).collect();
-        for o in &visible {
-            o.draw_shadow(&camera, iso, time);
+        if let Some(sight) = play.eyes.sight() {
+            fog.update(sight, &play.state.map, *level);
+        }
+        // What stands wholly in unknown land isn't drawn at all: the fog would cover it anyway,
+        // except for the treetops at the upper edge of the map.
+        let foggy = play.eyes.sight().is_some();
+        let peeks_out = |o: &Placed| !foggy || o.picture(iso).is_none_or(|area| fog.shows(iso, relief, area));
+        // each with its time: things move only where somebody looks (`37dde0`)
+        let visible: Vec<(&Placed, f32)> = objects
+            .iter()
+            .filter(|o| o.on_screen(&camera, iso) && peeks_out(o))
+            .map(|o| (o, if is_seen(&play, o, *level) { time } else { 0. }))
+            .collect();
+        for (o, time) in &visible {
+            o.draw_shadow(&camera, iso, *time);
         }
 
         // Whatever stands lower on screen is closer to the viewer and is drawn later. Objects
@@ -799,9 +830,9 @@ async fn main() {
         for m in play.figures() {
             upright.push((m.feet(iso).y, Upright::Mover(m)));
         }
-        for &o in &visible {
+        for &(o, time) in &visible {
             for s in o.strips(iso) {
-                upright.push((s.key, Upright::Strip(o, s)));
+                upright.push((s.key, Upright::Strip(o, s, time)));
             }
         }
         // on a tie (a hero beside an object's front cell) the hero goes in front
@@ -812,15 +843,18 @@ async fn main() {
         for (_, u) in &upright {
             match u {
                 Upright::Mover(m) => draw_mover(&res, &camera, iso, relief, m),
-                Upright::Strip(o, s) => o.draw_strip(&camera, iso, s, time),
+                Upright::Strip(o, s, time) => o.draw_strip(&camera, iso, s, *time),
             }
         }
         // the flags wave over everything; the game may hide some behind what stands in front
-        for o in &visible {
+        for (o, time) in &visible {
             let color = o.id.and_then(|id| flag_color(&play.state, id));
             if let (Some(color), Some(at)) = (color, o.flag(iso)) {
-                flags.draw(&camera, color, at, time);
+                flags.draw(&camera, color, at, *time);
             }
+        }
+        if foggy {
+            fog.draw(&camera, iso, relief);
         }
         if show_footprints {
             for o in objects {
@@ -832,7 +866,7 @@ async fn main() {
         }
 
         // the selected army, and what a click on the tile under the mouse would do
-        if let Some(f) = play.selected_figure() {
+        if let Some(f) = play.selected_figure().filter(|_| !play.changes_seats()) {
             draw_diamond(&camera, iso, relief, f.next_tile(), Color::new(1.0, 0.85, 0.2, 0.8));
         }
         let color = match play.hover(hover) {
@@ -866,7 +900,9 @@ async fn main() {
         };
         fonts.text.draw(screen, &message, vec2(MARGIN, 50.), Ink::light(YELLOW));
         let scene = Scene { res: &res, fonts: &fonts, state: &play.state, tables: &play.tables };
-        if let Some(player) = play.state.players.get(play.state.current_player) {
+        // the purse of whoever sits here: the computer's is its secret
+        let person = eyes::person(&play.state).filter(|_| !play.changes_seats());
+        if let Some(player) = person.and_then(|color| play.state.player(color)) {
             window_art.draw_cost(&scene, screen, &player.resources, vec2(MARGIN, 72.));
         }
         let keys = "click: walk / attack / enter   tab: next army   T: town   H: hero   enter: end turn   F5: save   F9: load   \
@@ -874,6 +910,12 @@ async fn main() {
         let area = Rect::new(MARGIN, bottom.y + 4., bottom.w - 2. * MARGIN, bottom.h - 4.);
         fonts.text.draw_in(screen, keys, area, Align::Left, Ink::light(LIGHTGRAY));
 
+        if play.changes_seats() {
+            let text = format!("{}, it is your turn: click or press Enter", play.whose_turn());
+            let middle = Rect::new(0., screen.size.y / 2. - 20., screen.size.x, 40.);
+            screen.fill(middle, BAND);
+            fonts.title.draw_in(screen, &text, middle, Align::Center, Ink::light(WHITE));
+        }
         if let Some(window) = play.window {
             let clicked = window_art.show(window, &scene, &mut ui);
             if let Some(order) = clicked {

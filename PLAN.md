@@ -106,12 +106,12 @@ The result of the stage is a map that can't be told apart from the original in a
 3. Roads and rivers through their mask sets.
 4. Fix the questionable parts of transitions: stair-stepped shallows, mask variant selection. The source of truth is the decompiled `transition_calculator.cpp`.
 5. The underground level and switching between levels.
-6. Fog of war: the game has its own masks.
+6. Fog of war: the game has its own masks. Done (#33): `decomp/fog.md`.
 7. Object animations (windmills, whirlpools), player flags on objects and heroes.
 8. Hero path arrows, cursors, the minimap.
 9. Relief: lighting and elevation of terrain, objects and armies from vertex heights (`decomp/heights.md`).
 
-Done: 1, 2 (order by depth columns, our own rule), 3 (roads and rivers via masks; on real maps, those stored in the map), 5 (`H4_LEVEL` at startup, `U` switches the level in game; #32), 9 (except bridges). Object animations and the owners' flags on objects exist, flags on heroes don't.
+Done: 1, 2 (order by depth columns, our own rule), 3 (roads and rivers via masks; on real maps, those stored in the map), 5 (`H4_LEVEL` at startup, `U` switches the level in game; #32), 6 (#33), 9 (except bridges). Object animations and the owners' flags on objects exist, flags on heroes don't.
 
 Criterion: screenshots of the same place in the original and in ours match pixel for pixel or nearly so (after stage 3, once it's the same map).
 
@@ -336,6 +336,7 @@ Real maps, the state model, the vertical slice and the minimal testbench already
 - [x] Strikes at several targets (#220): breaths, hydra, three heads (`battle::area_strike`, `decomp/area_strike.md`), checked against the executed exe
 - [x] Area shots (#209): cyclops, gargantuan, catapult (`battle::area_shot`, `decomp/area_shot.md`), aiming and the circle checked against the executed exe
 - [x] Spells in battle: ordinary (#76), on an area (#328), summoning and resurrection (#329), teleport and quicksand (#330), sanctuary, martyr and guardian angel (#331), sacrifice (#337); the computer casts them too (#340). What is left is listed in #8
+- [x] Fog of war (#33): what each team sees and has seen, scouting and stealth, towers and cartographers, soft edges; people at one computer don't see each other's map (`h4_rules::vision`, `h4_state::fog`, `decomp/fog.md`; circles checked against the executed exe). Left: the AI sees everything (#369), eyes of the magi and scouting reports (#370), comparison with the game (#371)
 - [x] The interface foundation and fonts (#108, #109, #24): `h4-ui`, `h4_formats::font`, `decomp/font.md`
 - [x] Buttons, window layouts from the data, the battle panel and the results window (#110, #113, #115): `decomp/battle_window.md`
 - [x] CI for macOS, Linux and Windows: build of all targets and tests without game data

@@ -3,7 +3,7 @@
 //! **This is ours, not the game's.** The original AI (`adventure_ai.cpp`) is to be ported
 //! later. What will stay is the border: an AI looks at the state and gives an [`Order`], one
 //! that a person could give too. The rules know nothing about it, and it has no rights of its
-//! own. (It does see the whole map: there is no fog of war yet.)
+//! own. (It does see the whole map, through the fog of war: #369.)
 //!
 //! The one who runs the game asks [`MapAi::next`] for an order, carries it out with
 //! [`MapAi::carry_out`], fights the battles a walk leads to, and visits objects with
@@ -32,7 +32,7 @@ use crate::objects::{self, VisitEvent};
 use crate::random::GlobalRandom;
 use crate::tables::Tables;
 use crate::towns::{self, building, TownError};
-use crate::{heroes, tavern, teachers};
+use crate::{heroes, tavern, teachers, vision};
 
 /// What the computer player wants to do.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -204,6 +204,8 @@ impl MapAi {
                 Err(e) => Err(format!("{e:?}")),
             },
         };
+        // people have come, or gone from one place to another
+        vision::refresh(state, &tables.creatures);
         if let Err(e) = done {
             log::debug!("the computer's order {order:?} is refused: {e}");
             self.refused.insert(order.clone());
@@ -619,6 +621,7 @@ mod tests {
             model: String::new(),
             type_name: String::new(),
             at: pos,
+            size: (1, 1),
             owner,
             map_index: None,
             blocks: vec![pos],
