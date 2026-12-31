@@ -5,8 +5,9 @@
 //! while somebody looks. Allies share it all.
 //!
 //! The rules that change who stands where ([`crate::movement::move_army`],
-//! [`crate::objects::visit`], [`crate::turns`]) look around by themselves. After anything else
-//! that moves people about - a battle, a hire, an exchange of artifacts - call [`refresh`].
+//! [`crate::objects::visit`], [`crate::map_battle::MapBattle::finish`], [`crate::turns`]) look
+//! around by themselves. After anything else that moves people about - a hire, an exchange of
+//! artifacts - call [`refresh`].
 
 use h4_state::army::{Army, Hero, MapArmy, Slot};
 use h4_state::fog::{Sight, NO_SCOUTING};

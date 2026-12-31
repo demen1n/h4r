@@ -20,6 +20,8 @@ use crate::bonuses;
 use crate::creatures::CreatureStats;
 use crate::equipment;
 use crate::hero_stats::{keep_health_share, stats_of_hero};
+use crate::leaving::{Escape, Leaving};
+use crate::magic;
 use crate::movement;
 use crate::placement::DIFFICULTY_STRENGTH;
 use crate::special_buildings;
@@ -45,6 +47,8 @@ pub struct BattleResult {
     pub winner: Option<Side>,
     /// By side and army slot; `None` for a slot that took no part (empty, a dead hero).
     pub left: [[Option<Left>; SLOTS]; 2],
+    /// The army that lost wasn't destroyed, it left the battle.
+    pub escape: Option<Escape>,
 }
 
 /// A hero who gained experience.
@@ -64,6 +68,8 @@ pub struct Aftermath {
     pub winner: Option<ArmyId>,
     /// Armies taken off the map: the loser, or both.
     pub removed: Vec<ArmyId>,
+    /// The loser left the battle and is at a town now.
+    pub escaped: Option<(ArmyId, Escape)>,
     /// Creatures lost per slot (1 for a dead hero): attacker, defender.
     pub losses: [[i32; SLOTS]; 2],
     /// Experience the winner's heroes shared, already scaled by the difficulty.
@@ -120,10 +126,20 @@ pub fn settle(
         out.removed = vec![attacker, defender];
         return Ok(out);
     };
-    let (mut won, beaten) = match side {
+    let (mut won, mut beaten) = match side {
         Side::Attacker => (a, d),
         Side::Defender => (d, a),
     };
+    if result.escape.is_some() {
+        // The heroes who died come back to life at once, in the town (`3fcd40`): the winner
+        // gets nothing for them.
+        lost[1 - index(side)].retain(|slot| matches!(slot, Slot::Creatures(_)));
+        for (slot, member) in beaten.army.slots.iter().enumerate() {
+            if matches!(member, Some(Slot::Hero(_))) {
+                out.losses[1 - index(side)][slot] = 0;
+            }
+        }
+    }
     let own_losses = &lost[index(side)];
     let killed = &lost[1 - index(side)];
 
@@ -171,7 +187,9 @@ pub fn settle(
     out.experience = experience_for(killed, creatures, human.then_some(state.difficulty))?;
     out.heroes = give_experience(&mut won, out.experience)?;
 
-    out.fallen_heroes = beaten.army.heroes().cloned().collect();
+    if result.escape.is_none() {
+        out.fallen_heroes = beaten.army.heroes().cloned().collect();
+    }
     // Everything the beaten heroes had (`3fd4c0`, `3fb4f0`) goes to the first living hero,
     // else to a dead one. In the game the player picks from a window; an army of creatures
     // alone carries the things itself, ours loses them.
@@ -189,11 +207,60 @@ pub fn settle(
     bonuses::after_battle(&mut won.army);
     let winner = won.id;
     out.winner = Some(winner);
-    out.removed.push(beaten.id);
-    state.remove_army(beaten.id);
+    // Whoever takes a mine or a gate holds it as they like (`421e0`).
+    if let Some(object) = beaten.garrison_of.filter(|_| side == Side::Attacker).and_then(|id| state.object_mut(id)) {
+        object.sworn = false;
+    }
+    let paid = won.owner;
     let place = state.army_mut(winner).expect("copied from the state above");
     *place = won;
+    let Some(escape) = result.escape else {
+        out.removed.push(beaten.id);
+        state.remove_army(beaten.id);
+        return Ok(out);
+    };
+    for (color, gold) in [(beaten.owner, -escape.price), (paid, escape.price)] {
+        if let Some(player) = color.and_then(|c| state.player_mut(c)) {
+            player.resources[0] = (player.resources[0] + gold).max(0);
+        }
+    }
+    let id = beaten.id;
+    get_away(&mut beaten, &escape);
+    let place = state.army_mut(id).expect("copied from the state above");
+    *place = beaten;
+    // It has come to the town like any other guest (`496360`).
+    let guests = magic::pupils(state, escape.refuge.town, Some(id));
+    special_buildings::welcome(state, escape.refuge.town, &guests, tables);
+    out.escaped = Some((id, escape));
     Ok(out)
+}
+
+/// An army leaves the battle for a town (`3fe690`, `3fe550`). It keeps what movement it has.
+///
+/// In a retreat the game leaves the heroes one hit point each, but heals them in the next
+/// moment, as every hero who comes to a town (`403600`); so there is nothing to see of it.
+fn get_away(army: &mut MapArmy, escape: &Escape) {
+    army.garrison_of = None;
+    army.at = escape.refuge.at;
+    bonuses::after_battle(&mut army.army);
+    for slot in 0..SLOTS {
+        match &mut army.army.slots[slot] {
+            Some(Slot::Hero(hero)) => {
+                hero.dead = false;
+                hero.wounds = 0;
+            }
+            Some(Slot::Creatures(_)) if escape.how == Leaving::Retreat => empty_slot(army, slot),
+            _ => {}
+        }
+    }
+}
+
+/// Nobody is left of this member of the army.
+fn empty_slot(army: &mut MapArmy, slot: usize) {
+    army.army.slots[slot] = None;
+    army.army.bonuses[slot] = Bonuses::default();
+    army.movement_left[slot] = 0.;
+    army.growth_remainder[slot] = 0;
 }
 
 /// Take the losses out of an army (`cea0`, `d010`) and return them: the creatures each
@@ -213,10 +280,7 @@ fn write_back(army: &mut MapArmy, left: &[Option<Left>; SLOTS], losses: &mut [i3
                 }
                 s.count = left.count;
                 if s.count == 0 {
-                    army.army.slots[i] = None;
-                    army.army.bonuses[i] = Bonuses::default();
-                    army.movement_left[i] = 0.;
-                    army.growth_remainder[i] = 0;
+                    empty_slot(army, i);
                 }
             }
             Some(Slot::Hero(h)) => {

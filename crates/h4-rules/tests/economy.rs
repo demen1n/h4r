@@ -69,6 +69,7 @@ fn put(g: &mut GameState, owner: Option<u8>, content: Content) -> ObjectId {
         map_index: None,
         blocks: vec![at(5, 5)],
         doors: vec![Door { outside: at(6, 5), inside: at(5, 5) }],
+        sworn: false,
         content,
     })
 }
@@ -537,6 +538,7 @@ fn artifacts_bring_gold_and_cheaper_creatures() {
         map_index: None,
         blocks: vec![inside],
         doors: vec![Door { outside: at, inside }],
+        sworn: false,
         content,
     });
     let mut tables = tables();

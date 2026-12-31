@@ -120,6 +120,7 @@ fn put(g: &mut GameState, content: Content, pos: Pos, size: (i32, i32), owner: O
         map_index: None,
         blocks: vec![pos],
         doors: vec![Door { outside: Pos { row: pos.row + 1, ..pos }, inside: pos }],
+        sworn: false,
         content,
     })
 }

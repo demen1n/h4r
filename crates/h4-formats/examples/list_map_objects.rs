@@ -18,11 +18,12 @@ fn main() {
         match &o.kind {
             ObjectKind::Placed(p) if p.type_name == "decorative" && !all => decorations += 1,
             ObjectKind::Placed(p) => println!(
-                "{at}  {:24} {:40} owner {:?} {}",
+                "{at}  {:24} {:40} owner {:?} {}{}",
                 p.type_name,
                 p.model,
                 p.owner,
-                p.name.as_deref().unwrap_or("")
+                p.name.as_deref().unwrap_or(""),
+                if p.sworn { "garrison never retreats" } else { "" }
             ),
             ObjectKind::Army { owner, army, .. } => {
                 let stacks: Vec<String> = army

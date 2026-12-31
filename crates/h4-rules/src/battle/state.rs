@@ -800,6 +800,11 @@ impl BattleState {
             (false, true) => Some(Side::Defender),
             (false, false) => None,
         };
+        Some(BattleResult { winner, left: self.left(), escape: None })
+    }
+
+    /// Who is left of both armies now, by side and slot.
+    pub fn left(&self) -> [[Option<Left>; SLOTS]; 2] {
         let mut left = [[None; SLOTS]; 2];
         for unit in &self.data.units {
             let spell_points = unit.body.spell_points;
@@ -809,7 +814,7 @@ impl BattleState {
             let Some(slot) = unit.slot else { continue };
             left[side_index(unit.side)][slot] = Some(Left { count, wounds, spell_points });
         }
-        Some(BattleResult { winner, left })
+        left
     }
 
     pub fn field(&self) -> &BattlefieldGrid {

@@ -98,6 +98,7 @@ fn put(g: &mut GameState, content: Content) -> ObjectId {
         map_index: None,
         blocks: vec![at(5, 5)],
         doors: vec![Door { outside: at(6, 5), inside: at(5, 5) }],
+        sworn: false,
         content,
     })
 }
@@ -336,7 +337,7 @@ fn the_next_battle_uses_them_up() {
     let left = |count| Some(Left { count, wounds: 0, spell_points: 0 });
     let mut sides = [[None; SLOTS]; 2];
     (sides[0][0], sides[0][1], sides[1][0]) = (left(4), left(1), left(0));
-    settle(&mut g, army, enemy, &BattleResult { winner: Some(Side::Attacker), left: sides }, &tables()).unwrap();
+    settle(&mut g, army, enemy, &BattleResult { winner: Some(Side::Attacker), left: sides, escape: None }, &tables()).unwrap();
     for slot in 0..2 {
         assert_eq!([Boost::Luck, Boost::Morale, Boost::Movement].map(|b| has(&g, army, slot, b)), [0, 0, 500]);
         assert!(g.army(army).unwrap().army.bonuses[slot].spells.is_empty());

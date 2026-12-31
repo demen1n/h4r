@@ -18,6 +18,7 @@ use h4_rules::battle::action::{options, perform, Action, ActionReport, Performed
 use h4_rules::battle::area_spells::SpellTarget;
 use h4_rules::battle::casting::Aim;
 use h4_rules::battle::state::{BattleState, UnitId, UnitKind};
+use h4_rules::leaving::{Leaving, Refusal};
 use h4_rules::magic::{most_points, SpellInfo};
 use h4_rules::battle::Side;
 use h4_rules::map_battle::MapBattle;
@@ -27,6 +28,7 @@ use macroquad::prelude::*;
 use crate::battle_panel::{BattlePanel, PanelButton, PanelState};
 use crate::battle_results::ResultsWindow;
 use crate::fonts::{Fonts, MARGIN};
+use crate::leave_window::{refusal_text, sure_text, LeaveWindow, Places, Question};
 use crate::magic_window::{Book, BookClick, Facts, MagicWindow, Paper};
 use crate::play::BattleSettings;
 use crate::portraits::Portraits;
@@ -59,6 +61,10 @@ pub enum BattleOrder {
     TurnBook(usize, usize),
     /// Cast this spell: at once, or where the player clicks next.
     ChooseSpell(u8),
+    /// Open the window that asks whether the player's side shall leave the battle so.
+    AskToLeave(Leaving),
+    /// Yes or no in that window.
+    Answer(bool),
     /// Close the screen of a finished battle.
     Leave,
 }
@@ -92,6 +98,8 @@ pub struct BattleScreen {
     from_book: Option<BattleOrder>,
     /// The spell that waits for its target.
     aimed: Option<Aimed>,
+    leaving: LeaveWindow,
+    places: Places,
     /// Who acted last and what it was, to show in the panel while it is played.
     acting: Option<(UnitId, Option<&'static str>)>,
     /// The player has closed the finished battle.
@@ -111,11 +119,11 @@ impl BattleScreen {
         battle: &MapBattle,
         by_hand: Vec<Side>,
         settings: BattleSettings,
-        colors: [&str; 2],
+        places: Places,
         spells: &[SpellInfo],
     ) -> Result<BattleScreen, String> {
         Ok(BattleScreen {
-            view: BattleView::new(res, data, &battle.battle, battle.scenery.clone(), battle.heights.clone(), colors)?,
+            view: BattleView::new(res, data, &battle.battle, battle.scenery.clone(), battle.heights.clone(), places.colors)?,
             cursors: Cursors::load(res)?,
             panel: BattlePanel::load(res)?,
             results: ResultsWindow::load(res)?,
@@ -132,6 +140,8 @@ impl BattleScreen {
             book: None,
             from_book: None,
             aimed: None,
+            leaving: LeaveWindow::load(res)?,
+            places,
             acting: None,
             left: false,
             grid: false,
@@ -148,7 +158,7 @@ impl BattleScreen {
 
     /// The battle stands still until the player says something.
     pub fn waits_for_order(&self) -> bool {
-        self.options.is_some()
+        self.options.is_some() || self.leaving.is_open()
     }
 
     /// No action is being played.
@@ -165,6 +175,17 @@ impl BattleScreen {
             return Ok(false);
         }
         self.since_action += dt;
+        if let Some(side) = battle.offer() {
+            if self.auto && self.settings.unattended {
+                self.answer(battle, true); // nobody is there to ask
+            } else if !self.leaving.is_open() {
+                let price = battle.price(side).to_string();
+                let values = [("town_name", self.places.refuges[place_of(side)].as_str()), ("surrender_cost", &price)];
+                let text = self.texts.fill("request_surrender.misc", &values);
+                self.leaving.show(Question::Mercy, text);
+            }
+            return Ok(false);
+        }
         let seen = battle.battle.events().len();
         let turn = battle.begin_turn()?;
         let news = turn_news(&battle.battle, &battle.battle.events()[seen..]);
@@ -189,6 +210,8 @@ impl BattleScreen {
             let who = name(&battle.battle, unit);
             if let Some(report) = battle.play_turn()? {
                 self.show(battle, unit, &who, &report);
+            } else {
+                self.tell_escape(battle);
             }
         }
         Ok(false)
@@ -202,6 +225,16 @@ impl BattleScreen {
                 self.left = battle.is_over();
                 return;
             }
+            BattleOrder::AskToLeave(how) => {
+                self.ask_to_leave(battle, how);
+                return;
+            }
+            BattleOrder::Answer(yes) => {
+                self.answer(battle, yes);
+                return;
+            }
+            // the window must be answered first
+            _ if self.leaving.is_open() => return,
             BattleOrder::ToggleAuto => {
                 self.auto = !self.auto;
                 self.options = None;
@@ -274,6 +307,60 @@ impl BattleScreen {
         }
     }
 
+    /// The player wants the side of the unit in turn to leave: ask whether it is meant so, or
+    /// tell why it can't be done.
+    fn ask_to_leave(&mut self, battle: &MapBattle, how: Leaving) {
+        let Some(unit) = self.options.as_ref().and_then(|o| battle.battle.unit(o.unit)) else { return };
+        self.forget_spell();
+        let side = unit.controller();
+        match battle.way_out(side, how) {
+            Ok(escape) => {
+                let text = sure_text(&self.texts, &escape, &self.places.refuges[place_of(side)]);
+                self.leaving.show(Question::Sure(how), text);
+            }
+            Err(refusal) => {
+                let hero = match refusal {
+                    Refusal::Shackled { side, slot, .. } => battle.battle.units().iter().find(|u| u.side == side && u.slot == Some(slot)),
+                    _ => None,
+                };
+                let hero = hero.map_or(String::new(), |u| name(&battle.battle, u.id));
+                let text = refusal_text(&self.texts, how, refusal, &self.places, &hero);
+                self.leaving.show(Question::Refused, text);
+            }
+        }
+    }
+
+    fn answer(&mut self, battle: &mut MapBattle, yes: bool) {
+        match self.leaving.close() {
+            Some(Question::Sure(how)) if yes => {
+                let unit = self.options.as_ref().and_then(|o| battle.battle.unit(o.unit));
+                let Some(side) = unit.map(|u| u.controller()) else { return };
+                // It could be done when the player was asked, and nothing has happened since.
+                if battle.leave(side, how).is_ok() {
+                    self.options = None;
+                }
+            }
+            // `None`: a script's battle goes on without showing the question
+            Some(Question::Mercy) | None => battle.answer(yes),
+            Some(Question::Sure(_) | Question::Refused) => return,
+        }
+        self.tell_escape(battle);
+    }
+
+    fn tell_escape(&mut self, battle: &MapBattle) {
+        let Some(result) = battle.result() else { return };
+        if let (Some(winner), Some(escape)) = (result.winner, result.escape) {
+            let who = match winner.other() {
+                Side::Attacker => "the attacker",
+                Side::Defender => "the defender",
+            };
+            self.say(match escape.how {
+                Leaving::Retreat => format!("{who} retreats"),
+                Leaving::Surrender => format!("{who} surrenders for {} gold", escape.price),
+            });
+        }
+    }
+
     /// Close the book and take back the spell chosen in it.
     fn forget_spell(&mut self) {
         (self.book, self.aimed) = (None, None);
@@ -315,6 +402,9 @@ impl BattleScreen {
         if battle.is_over() && !playing {
             return self.results.input(ui).then_some(BattleOrder::Leave);
         }
+        if self.leaving.is_open() {
+            return self.leaving.input(ui).map(BattleOrder::Answer);
+        }
         if self.book.is_some() {
             // nothing below the book is touched
             let close = is_key_pressed(KeyCode::C) || is_key_pressed(KeyCode::Escape);
@@ -344,6 +434,10 @@ impl BattleScreen {
             Some(BattleOrder::Wait)
         } else if button == Some(PanelButton::Defend) || is_key_pressed(KeyCode::D) {
             Some(BattleOrder::Defend)
+        } else if button == Some(PanelButton::Retreat) || is_key_pressed(KeyCode::R) {
+            Some(BattleOrder::AskToLeave(Leaving::Retreat))
+        } else if button == Some(PanelButton::Surrender) || is_key_pressed(KeyCode::S) {
+            Some(BattleOrder::AskToLeave(Leaving::Surrender))
         } else if button == Some(PanelButton::Attack) {
             Some(BattleOrder::ToggleMelee)
         } else if clicked {
@@ -360,7 +454,7 @@ impl BattleScreen {
         let screen = &ui.screen.clone();
         let state = &battle.battle;
         let layout = self.layout(screen);
-        let click = self.click_under_mouse(ui, state).filter(|_| self.book.is_none());
+        let click = self.click_under_mouse(ui, state).filter(|_| self.book.is_none() && !self.leaving.is_open());
         let under_mouse = self.options.as_ref().and_then(|options| match &self.aimed {
             Some(aimed) => Some(aimed.preview(state, options, click?)),
             None => preview(state, options, click?),
@@ -402,12 +496,14 @@ impl BattleScreen {
                 fonts.text.draw(screen, line, at, Ink::light(LIGHTGRAY));
             }
         }
-        if let (Some(result), false) = (state.result(), playing) {
-            self.results.draw(res, screen, &self.texts, &mut self.portraits, state, result.winner, &self.by_hand);
+        if let (Some(result), false) = (battle.result(), playing) {
+            let town = result.winner.map_or("", |winner| &self.places.refuges[place_of(winner.other())]);
+            self.results.draw(res, screen, &self.texts, &mut self.portraits, state, &result, town, &self.by_hand);
         }
         if let (Some(at), Some(options)) = (self.book, &self.options) {
             self.from_book = self.show_book(at, options, ui, fonts, state);
         }
+        self.leaving.draw(screen);
         let pointer = match (under_mouse, click) {
             (Some(preview), _) => preview.pointer,
             // units can be looked at only while the player chooses (`1718f0`)
@@ -472,6 +568,11 @@ impl BattleScreen {
         let field = self.panel.field(screen);
         Layout::fit(screen.to_window(Rect::new(0., 0., field.x, field.y)))
     }
+}
+
+/// The place of a side in lists of both.
+fn place_of(side: Side) -> usize {
+    usize::from(side == Side::Defender)
 }
 
 /// The key of the game's words for an action; it has none for a mere walk.

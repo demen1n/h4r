@@ -28,6 +28,7 @@ mod flags;
 mod fog_view;
 mod fonts;
 mod hero_window;
+mod leave_window;
 mod magic_window;
 mod mover;
 mod object_view;
@@ -54,6 +55,7 @@ use h4_formats::archive::{data_dir, Resources};
 use h4_formats::adv_object::ObjectModel;
 use h4_formats::map::MapFile;
 use h4_formats::table::Table;
+use h4_rules::leaving::Leaving;
 use h4_rules::new_game::{self, Footprint, GameSetup};
 use h4_rules::placement::{place_random_objects, Setup};
 use h4_rules::random::GlobalRandom;
@@ -137,7 +139,8 @@ enum Order {
 
 impl Order {
     /// `col,row`, `end`, `tab`, `town`, `inspect` (a hero), `save`, `load` or `level`; in a battle `x,y`,
-    /// `x,y,melee`, `w`, `d`, `melee`, `auto`, `book` or `cast SPELL` (its keyword; a click then aims it); in a window `build N`, `hire DWELLING [COUNT]`,
+    /// `x,y,melee`, `w`, `d`, `melee`, `auto`, `book` or `cast SPELL` (its keyword; a click then aims it),
+    /// `retreat` or `surrender`, then `yes` or `no`; in a window `build N`, `hire DWELLING [COUNT]`,
     /// `give SLOT`, `take SLOT`, `out`, `page`, `gold`, `learn`, `hero SLOT`,
     /// `skill N` (of the offered ones, from 0), `wear N` (of the backpack), `strip PLACE` `spells` (the book of a hero or a town), `bookmark N`, `turn PAGE`,
     /// `tavern`, `class N`, `gender`, `recruit` (the hero shown in the tavern) or `close`. Anything else is skipped.
@@ -188,6 +191,10 @@ impl Order {
             }
             "melee" => Some(Order::Battle(BattleOrder::ToggleMelee)),
             "auto" => Some(Order::Battle(BattleOrder::ToggleAuto)),
+            "retreat" => Some(Order::Battle(BattleOrder::AskToLeave(Leaving::Retreat))),
+            "surrender" => Some(Order::Battle(BattleOrder::AskToLeave(Leaving::Surrender))),
+            "yes" => Some(Order::Battle(BattleOrder::Answer(true))),
+            "no" => Some(Order::Battle(BattleOrder::Answer(false))),
             s => match Click::parse(s)? {
                 Click { cell: (a, b), melee: false, .. } => Some(Order::At(a, b)),
                 click => Some(Order::Battle(BattleOrder::Click(click))),
@@ -590,7 +597,8 @@ async fn main() {
     let mut idle_battle_frames = 0;
     // H4_ORDERS="col,row;end;tab;level;town;build 3;close": orders given one by one, each once the
     // last one has been shown (see `Order::parse`). A battle takes its own
-    // orders: "x,y" (a cell), "w", "d", "melee", "auto", "book", "cast bless". With H4_SCREENSHOT the picture is
+    // orders: "x,y" (a cell), "w", "d", "melee", "auto", "book", "cast bless",
+    // "retreat", "surrender", then "yes" or "no". With H4_SCREENSHOT the picture is
     // taken after the last one, to check walks and battles without a person.
     let mut orders: Vec<Order> = std::env::var("H4_ORDERS").map_or(Vec::new(), |s| s.split(';').filter_map(Order::parse).collect());
     orders.reverse(); // taken from the back

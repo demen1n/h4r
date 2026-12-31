@@ -409,6 +409,7 @@ mod tests {
             map_index: None,
             blocks: Vec::new(),
             doors: Vec::new(),
+            sworn: false,
             content: Content::Bank(new_bank("bandit_camp", &tables).unwrap()),
         });
         assert!(new_bank("magic_lamp", &tables).is_none());
