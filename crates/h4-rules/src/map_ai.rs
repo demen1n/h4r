@@ -623,6 +623,7 @@ mod tests {
             map_index: None,
             blocks: vec![pos],
             doors: vec![Door { outside: at(pos.row + 1, pos.col), inside: pos }],
+            sworn: false,
             content,
         })
     }

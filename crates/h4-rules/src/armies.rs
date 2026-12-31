@@ -4,7 +4,7 @@
 //! town, mine or dwelling and its garrison.
 
 use h4_state::army::{Army, ArmyId, Bonuses, MapArmy, Slot, Stack, SLOTS};
-use h4_state::map::{terrain, ObjectId};
+use h4_state::map::{terrain, MapObject, ObjectId};
 use h4_state::{GameState, Pos};
 
 use crate::bonuses;
@@ -173,17 +173,21 @@ pub fn march_out(state: &mut GameState, object: ObjectId) -> Result<ArmyId, Tran
         return Err(TransferError::DeadLeftAlone);
     }
     let garrison = garrison.id;
-    let doors = state.object(object).map(|o| o.doors.clone()).unwrap_or_default();
+    let at = state.object(object).and_then(|o| free_door(state, o)).ok_or(TransferError::NoRoom)?;
+    if let Some(a) = state.army_mut(garrison) {
+        a.garrison_of = None;
+        a.at = at;
+    }
+    Ok(garrison)
+}
+
+/// A place at a door of the object where an army can stand, if one is free.
+pub(crate) fn free_door(state: &GameState, object: &MapObject) -> Option<Pos> {
     let free = |at: Pos| {
         let ok = state.map.tile(at).is_some_and(|t| t.inside && !t.blocked && (t.bridge || t.terrain != terrain::WATER));
         ok && state.army_at(at).is_none()
     };
     // straight out of the door if possible, not across its corner
     let straight = |d: &h4_state::map::Door| (d.outside.row - d.inside.row).abs() + (d.outside.col - d.inside.col).abs() == 1;
-    let at = doors.iter().filter(|d| free(d.outside)).max_by_key(|d| straight(d)).ok_or(TransferError::NoRoom)?.outside;
-    if let Some(a) = state.army_mut(garrison) {
-        a.garrison_of = None;
-        a.at = at;
-    }
-    Ok(garrison)
+    object.doors.iter().filter(|d| free(d.outside)).max_by_key(|d| straight(d)).map(|d| d.outside)
 }

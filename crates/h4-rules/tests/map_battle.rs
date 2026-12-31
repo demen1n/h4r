@@ -89,7 +89,7 @@ fn walk_attack_and_write_back() {
     assert_eq!(events.last(), Some(&MoveEvent::Attack { defender: monsters }));
 
     let before = g.clone();
-    let mut battle = MapBattle::begin(&g, hero, monsters, &stats, &BARE, &mut GlobalRandom::new(5)).unwrap();
+    let mut battle = MapBattle::begin(&g, hero, monsters, &tables(&stats), &BARE, &mut GlobalRandom::new(5)).unwrap();
     assert!(battle.finish(&mut g, &tables(&stats)).is_err(), "there is no result yet");
     play(&mut battle);
     assert_eq!(g, before, "the game changes only when the result is written");
@@ -111,7 +111,7 @@ fn a_person_and_the_computer_take_turns() {
     let stats = stats();
     let (mut g, hero, monsters) =
         game(Army::of(&[Stack { creature: 1, count: 3 }]), Army::of(&[Stack { creature: 0, count: 20 }]));
-    let mut battle = MapBattle::begin(&g, hero, monsters, &stats, &BARE, &mut GlobalRandom::new(5)).unwrap();
+    let mut battle = MapBattle::begin(&g, hero, monsters, &tables(&stats), &BARE, &mut GlobalRandom::new(5)).unwrap();
     let mut defended = 0;
     while let Some(unit) = battle.begin_turn().unwrap() {
         assert_eq!(battle.begin_turn().unwrap(), Some(unit), "asking again doesn't skip a turn");
@@ -133,7 +133,7 @@ fn a_person_and_the_computer_take_turns() {
 fn a_hero_fights_alone() {
     let stats = stats();
     let (mut g, hero, monsters) = game(with_hero(&[]), Army::of(&[Stack { creature: 1, count: 1 }]));
-    let mut battle = MapBattle::begin(&g, hero, monsters, &stats, &BARE, &mut GlobalRandom::new(5)).unwrap();
+    let mut battle = MapBattle::begin(&g, hero, monsters, &tables(&stats), &BARE, &mut GlobalRandom::new(5)).unwrap();
     play(&mut battle);
     assert_eq!(battle.battle.result().unwrap().winner, Some(Side::Attacker));
     battle.finish(&mut g, &tables(&stats)).unwrap();
@@ -150,7 +150,7 @@ fn the_ground_comes_from_the_map() {
         let (mut g, hero, monsters) = game(one(), one());
         g.map.tile_mut(at(2, 2)).unwrap().terrain = a;
         g.map.tile_mut(at(2, 7)).unwrap().terrain = d;
-        let battle = MapBattle::begin(&g, hero, monsters, &stats, &BARE, &mut GlobalRandom::new(5)).unwrap();
+        let battle = MapBattle::begin(&g, hero, monsters, &tables(&stats), &BARE, &mut GlobalRandom::new(5)).unwrap();
         let field = battle.battle.field();
         let mut found: Vec<u8> = (0..field.row_count() as i32)
             .flat_map(|x| {
@@ -239,7 +239,7 @@ fn play_game_battle(res: &Resources, n: usize, longest: &mut Longest) {
     g.map.tile_mut(at(2, 7)).unwrap().terrain = (n % 8 + 1) as u8;
     let mut rng = GlobalRandom::new(n as u32 + 1);
     let started = Instant::now();
-    let mut battle = MapBattle::begin(&g, a, d, &stats, &files, &mut rng).unwrap_or_else(|e| panic!("battle {n}: {e}"));
+    let mut battle = MapBattle::begin(&g, a, d, &tables(&stats), &files, &mut rng).unwrap_or_else(|e| panic!("battle {n}: {e}"));
     while !battle.is_over() {
         let turn = Instant::now();
         battle.play_turn().unwrap_or_else(|e| panic!("battle {n}: {e}"));

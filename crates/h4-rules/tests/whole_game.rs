@@ -85,7 +85,7 @@ impl Game<'_> {
         };
         let scenery = Some(SceneryFiles { models, weights, segments: &segments });
         let files = BattleFiles { spells: Some(spells), scenery, footprint: &footprint };
-        let mut battle = MapBattle::begin(&self.state, attacker, defender, &tables.creatures, &files, &mut self.rng).unwrap();
+        let mut battle = MapBattle::begin(&self.state, attacker, defender, tables, &files, &mut self.rng).unwrap();
         while !battle.is_over() {
             battle.play_turn().unwrap();
         }

@@ -25,6 +25,7 @@ use h4_rules::bonuses::{self, Gives};
 use h4_rules::creatures::KEYWORDS;
 use h4_rules::equipment;
 use h4_rules::heroes::CLASSES;
+use h4_rules::leaving::Leaving;
 use h4_rules::magic;
 use h4_rules::map_ai::{self, MapAi};
 use h4_rules::map_battle::MapBattle;
@@ -50,11 +51,12 @@ use crate::actor_view::Actors;
 use crate::armies::ArmyLooks;
 use crate::battle_screen::{BattleOrder, BattleScreen};
 use crate::fonts::Fonts;
+use crate::leave_window::Places;
 use crate::mover::Mover;
 use crate::magic_window::BOOKMARKS;
 use crate::sounds::{GameSounds, MapSound, Scene, Walker, WindowSound};
 use crate::tavern_window::Guest;
-use crate::windows::{color_name, describe, gem_effect, standing_line, Window, WindowOrder};
+use crate::windows::{color_name, describe, gem_effect, standing_line, town_name, Window, WindowOrder};
 use crate::world::Pos;
 
 /// How much faster than people's armies the computer's walk on screen.
@@ -892,10 +894,10 @@ impl Play {
         let guarded = self.state.army(defender).and_then(|a| a.garrison_of);
         let owner = self.state.army(attacker).and_then(|a| a.owner);
         let computer_against_person = owner.filter(|_| !self.is_human_army(attacker) && self.is_human_army(defender));
-        let (state, creatures, rng) = (&self.state, &self.tables.creatures, &mut self.rng);
+        let (state, tables, rng) = (&self.state, &self.tables, &mut self.rng);
         let battle = self
             .battle_data
-            .with_files(res, |files| MapBattle::begin(state, attacker, defender, creatures, files, rng));
+            .with_files(res, |files| MapBattle::begin(state, attacker, defender, tables, files, rng));
         let battle = match battle {
             Ok(battle) => battle,
             Err(e) => {
@@ -917,19 +919,44 @@ impl Play {
         if self.battle_settings.auto || by_hand.is_empty() {
             return;
         }
-        let color = |id| self.state.army(id).and_then(|a| a.owner).map_or("gray", color_name);
-        let colors = [color(fight.battle.attacker), color(fight.battle.defender)];
-        let screen = BattleScreen::new(res, &self.battle_data, &fight.battle, by_hand, self.battle_settings, colors, &self.tables.spells);
+        let places = self.places_of(fight);
+        // The computer's surrender is for the player to take or leave. Two players at one
+        // screen aren't asked about each other's, as in the game.
+        let answers = [Side::Attacker, Side::Defender].map(|side| by_hand == [side]);
+        let screen = BattleScreen::new(res, &self.battle_data, &fight.battle, by_hand, self.battle_settings, places, &self.tables.spells);
         let Some(fight) = &mut self.battle else { return };
         fight.waits_for_consent = false;
         match screen {
-            Ok(screen) => fight.screen = Some(screen),
+            Ok(screen) => {
+                fight.battle.answers = answers;
+                fight.screen = Some(screen);
+            }
             Err(e) => {
                 log::error!("cannot show the battle: {e}");
                 // a script has nobody to ask
                 fight.waits_for_consent = !self.battle_settings.unattended;
                 self.message = format!("cannot show the battle: {e}. Y: let the computer play it, R: try again");
             }
+        }
+    }
+
+    fn places_of(&self, fight: &Fight) -> Places {
+        let refuges = fight.battle.ways_out.map(|way| {
+            let refuge = way.retreat.or(way.surrender).ok();
+            refuge.map_or(String::new(), |refuge| self.town_name(refuge.town))
+        });
+        let mine = fight.guarded.and_then(|id| self.state.object(id)).and_then(|o| match o.content {
+            Content::Mine { material } => Some(material),
+            _ => None,
+        });
+        let color = |id| self.state.army(id).and_then(|a| a.owner).map_or("gray", color_name);
+        Places { colors: [fight.battle.attacker, fight.battle.defender].map(color), refuges, mine }
+    }
+
+    fn town_name(&self, id: ObjectId) -> String {
+        match self.state.object(id).map(|o| &o.content) {
+            Some(Content::Town(town)) => town_name(town).to_string(),
+            _ => String::new(),
         }
     }
 
@@ -1029,9 +1056,22 @@ impl Play {
                 self.rebuild_figure(id, actors, looks);
             }
         }
+        if let Some((id, _)) = after.escaped {
+            self.figures.remove(&id);
+            if self.state.army(id).is_some_and(|a| a.at.level == self.level) {
+                self.rebuild_figure(id, actors, looks);
+            }
+        }
         let enemy = &fight.enemy;
         let [lost, killed] = after.losses.map(|side| side.iter().sum::<i32>());
-        let numbers = format!("in {rounds} rounds: killed {killed}, lost {lost}");
+        let mut numbers = format!("in {rounds} rounds: killed {killed}, lost {lost}");
+        if let Some((_, escape)) = after.escaped {
+            let town = self.town_name(escape.refuge.town);
+            numbers += &match escape.how {
+                Leaving::Retreat => format!("; the loser retreated to {town}"),
+                Leaving::Surrender => format!("; the loser paid {} gold and went to {town}", escape.price),
+            };
+        }
         self.message = match after.winner {
             Some(id) if id == fight.attacker => format!("won against {enemy} {numbers}{}", rewards(&after)),
             Some(_) => format!("lost against {enemy} {numbers}"),

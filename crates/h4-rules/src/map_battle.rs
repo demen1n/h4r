@@ -7,9 +7,12 @@
 //! for the computer's side: it asks [`MapBattle::begin_turn`] whose turn it is and gives
 //! the player's orders to [`MapBattle::battle`] itself ([`crate::battle::action`]).
 //!
+//! A side may also leave before the end ([`crate::leaving`]): a person's by
+//! [`MapBattle::leave`], the computer's by itself in [`MapBattle::play_turn`].
+//!
 //! The turns are played one at a time so that a program can keep drawing in between.
 
-use h4_state::army::ArmyId;
+use h4_state::army::{ArmyId, SLOTS};
 use h4_state::GameState;
 
 use crate::battle::action::{next_turn, options, perform, Performed};
@@ -19,12 +22,15 @@ use crate::battle::ground_heights::Heights;
 use crate::battle::scenery::Scenery;
 use crate::battle::start::{start, BattleFiles};
 use crate::battle::state::UnitId;
-use crate::battle::{settle, Aftermath, BattleState};
-use crate::combat_ai::decide_with;
-use crate::creatures::CreatureStats;
+use crate::battle::{settle, Aftermath, BattleResult, BattleState, Side};
+use crate::combat_ai::{decide_with, is_hopeless};
+use crate::leaving::{self, Escape, Leaving, Refusal, WayOut};
 use crate::random::GlobalRandom;
 use crate::special_buildings;
 use crate::tables::Tables;
+
+/// The purpose of the die that tells whether the computer leaves (`1e1bc0`).
+const DESPAIR: u32 = 0xa;
 
 /// A guard against two sides that can't reach each other: far more rounds than a real
 /// battle takes.
@@ -38,6 +44,23 @@ pub struct MapBattle {
     pub heights: Heights,
     pub attacker: ArmyId,
     pub defender: ArmyId,
+    /// Where each side could go, the attacker's first.
+    pub ways_out: [WayOut; 2],
+    /// What the members of the armies cost in a surrender, by side and slot.
+    costs: [[i32; SLOTS]; 2],
+    /// The side that has left, and how.
+    escape: Option<(Side, Escape)>,
+    /// The sides whose surrender a person is asked about ([`MapBattle::offer`]). The others
+    /// always take the money: so does the game's computer.
+    pub answers: [bool; 2],
+    /// The side that waits for the enemy's answer.
+    offer: Option<Side>,
+    /// The sides led by the computer that will leave a hopeless battle. Each tries it once.
+    may_despair: [bool; 2],
+    /// On the second difficulty it leaves only every other such battle.
+    stubborn: bool,
+    /// Those that try to get away when their offer is refused.
+    led_by_computer: [bool; 2],
 }
 
 impl MapBattle {
@@ -47,7 +70,7 @@ impl MapBattle {
         state: &GameState,
         attacker: ArmyId,
         defender: ArmyId,
-        creatures: &[CreatureStats],
+        tables: &Tables,
         files: &BattleFiles,
         rng: &mut GlobalRandom,
     ) -> Result<MapBattle, String> {
@@ -59,13 +82,102 @@ impl MapBattle {
         // (#222), so for now it's the ground of the banks.
         let place = BattlePlace { at: d.at, on_bridge: false, siege: false };
         let ground = BattleGround::from_map(&state.map, place, seed);
-        let (mut battle, scenery) = start(a, d, creatures, &ground, seed, files)?;
+        let (mut battle, scenery) = start(a, d, &tables.creatures, &ground, seed, files)?;
         battle.set_dampening([a, d].map(|army| special_buildings::dampening(state, army)));
-        Ok(MapBattle { battle, scenery, heights: ground.heights, attacker, defender })
+        // The easiest computer fights to the end (`1e1bc0`), and nobody leaves for a person.
+        let led_by_computer =
+            [a, d].map(|army| army.owner.and_then(|c| state.player(c)).is_some_and(|p| !p.human));
+        Ok(MapBattle {
+            battle,
+            scenery,
+            heights: ground.heights,
+            attacker,
+            defender,
+            ways_out: leaving::ways_out(state, a, d),
+            costs: [a, d].map(|army| leaving::costs(army, tables)),
+            escape: None,
+            answers: [false; 2],
+            offer: None,
+            may_despair: led_by_computer.map(|computer| computer && state.difficulty > 0),
+            stubborn: state.difficulty == 1,
+            led_by_computer,
+        })
     }
 
     pub fn is_over(&self) -> bool {
-        self.battle.result().is_some()
+        self.result().is_some()
+    }
+
+    /// How the battle ended; `None` while it goes on.
+    pub fn result(&self) -> Option<BattleResult> {
+        match self.escape {
+            Some((side, escape)) => {
+                Some(BattleResult { winner: Some(side.other()), left: self.battle.left(), escape: Some(escape) })
+            }
+            None => self.battle.result(),
+        }
+    }
+
+    /// What the surrender of this side costs now.
+    pub fn price(&self, side: Side) -> i32 {
+        leaving::price(&self.battle, side, &self.costs[index(side)])
+    }
+
+    /// Whether this side can leave now, and what comes of it (`17a470`, `17b0b0`).
+    pub fn way_out(&self, side: Side, how: Leaving) -> Result<Escape, Refusal> {
+        let way = &self.ways_out[index(side)];
+        let refuge = way.by(how)?;
+        if let Some(refusal) = leaving::forbidden(&self.battle, side, how) {
+            return Err(refusal);
+        }
+        let price = if how == Leaving::Surrender { self.price(side) } else { 0 };
+        if price > way.gold {
+            return Err(Refusal::TooExpensive { price });
+        }
+        Ok(Escape { how, refuge, price })
+    }
+
+    /// This side leaves, and the battle is over. A surrender to somebody who [answers]
+    /// waits for the answer, unless a charmer or a diplomat [leaves them no choice].
+    ///
+    /// [answers]: MapBattle::answers
+    /// [leaves them no choice]: leaving::persuades
+    pub fn leave(&mut self, side: Side, how: Leaving) -> Result<(), Refusal> {
+        let escape = self.way_out(side, how)?;
+        if how == Leaving::Surrender && self.answers[index(side.other())] && !leaving::persuades(&self.battle, side) {
+            self.offer = Some(side);
+        } else {
+            self.escape = Some((side, escape));
+        }
+        Ok(())
+    }
+
+    /// The side that offers its surrender. The battle waits for [`MapBattle::answer`].
+    pub fn offer(&self) -> Option<Side> {
+        self.offer
+    }
+
+    /// Take the money or fight on. The computer refused may still retreat.
+    pub fn answer(&mut self, accept: bool) {
+        let Some(side) = self.offer.take() else { return };
+        let how = if accept { Leaving::Surrender } else { Leaving::Retreat };
+        if accept || self.led_by_computer[index(side)] {
+            // It may be that only the surrender was open to it: then it fights on.
+            self.escape = self.way_out(side, how).ok().map(|escape| (side, escape));
+        }
+    }
+
+    /// The computer leaves a battle it can't win any more: it surrenders if it can pay, else
+    /// retreats (`1e1bc0`). Whether it has left or made an offer.
+    fn despairs(&mut self, side: Side) -> bool {
+        if !self.may_despair[index(side)] || !is_hopeless(&self.battle, side) {
+            return false;
+        }
+        self.may_despair[index(side)] = false;
+        if self.stubborn && self.battle.roll(0, index(side) as u32, DESPAIR) % 100 >= 50 {
+            return false;
+        }
+        self.leave(side, Leaving::Surrender).or_else(|_| self.leave(side, Leaving::Retreat)).is_ok()
     }
 
     /// Whose turn it is, starting the next turn (and round) if nobody's is under way.
@@ -87,9 +199,15 @@ impl MapBattle {
     }
 
     /// Play one unit's turn by the computer and tell what it did. Does nothing when the
-    /// battle is over. Errors are as in [`MapBattle::begin_turn`].
+    /// battle is over or waits for an [answer](MapBattle::answer). `None` also when the
+    /// computer leaves the battle instead. Errors are as in [`MapBattle::begin_turn`].
     pub fn play_turn(&mut self) -> Result<Option<Performed>, String> {
-        if self.begin_turn()?.is_none() {
+        let Some(unit) = self.begin_turn()? else { return Ok(None) };
+        if self.offer.is_some() {
+            return Ok(None);
+        }
+        let side = self.battle.unit(unit).ok_or("unknown battle unit")?.controller();
+        if self.despairs(side) {
             return Ok(None);
         }
         if self.battle.turns().round > MAX_ROUNDS {
@@ -105,7 +223,14 @@ impl MapBattle {
 
     /// Write the result of the finished battle into the game ([`settle`]).
     pub fn finish(&self, state: &mut GameState, tables: &Tables) -> Result<Aftermath, String> {
-        let result = self.battle.result().ok_or("the battle isn't over")?;
+        let result = self.result().ok_or("the battle isn't over")?;
         settle(state, self.attacker, self.defender, &result, tables)
+    }
+}
+
+fn index(side: Side) -> usize {
+    match side {
+        Side::Attacker => 0,
+        Side::Defender => 1,
     }
 }

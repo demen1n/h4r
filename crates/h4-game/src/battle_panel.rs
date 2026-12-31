@@ -113,8 +113,9 @@ impl PanelState {
             PanelButton::Attack => self.can_order && self.can_choose,
             PanelButton::Auto => true,
             PanelButton::CastSpell => self.can_order && self.has_book,
-            // the options and leaving the battle have no rules yet (#73)
-            PanelButton::Options | PanelButton::Retreat | PanelButton::Surrender => false,
+            // if it can't be done, a window tells why
+            PanelButton::Retreat | PanelButton::Surrender => self.can_order,
+            PanelButton::Options => false,
         }
     }
 }
