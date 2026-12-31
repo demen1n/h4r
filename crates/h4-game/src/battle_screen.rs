@@ -123,7 +123,7 @@ impl BattleScreen {
         spells: &[SpellInfo],
     ) -> Result<BattleScreen, String> {
         Ok(BattleScreen {
-            view: BattleView::new(res, data, &battle.battle, battle.scenery.clone(), battle.heights.clone(), places.colors)?,
+            view: BattleView::new(res, data, &battle.battle, battle.scenery.clone(), battle.heights.clone(), &battle.beyond, places.colors)?,
             cursors: Cursors::load(res)?,
             panel: BattlePanel::load(res)?,
             results: ResultsWindow::load(res)?,

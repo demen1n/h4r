@@ -53,7 +53,6 @@ use h4_rules::abilities;
 use h4_rules::battle::action::{next_turn, options, perform, ActionReport, Performed, Options};
 use h4_rules::battle::berserk;
 use h4_rules::battle::ground::{BattleGround, BattlePlace, RIVER};
-use h4_rules::battle::ground_heights::Heights;
 use h4_rules::battle::scenery::Scenery;
 use h4_rules::battle::start::{start, BattleFiles};
 use h4_rules::battle::state::{BattleState, CombatEvent};
@@ -182,7 +181,7 @@ fn parse_ground(names: &str, seed: u32) -> Result<BattleGround, String> {
 }
 
 /// The battle with its scenery placed and its stacks deployed as in a normal battle.
-fn new_battle(res: &Resources, files: &BattleData, seed: u32) -> Result<(BattleState, Scenery, Heights), String> {
+fn new_battle(res: &Resources, files: &BattleData, seed: u32) -> Result<(BattleState, Scenery, BattleGround), String> {
     let data = res.read("table.creatures.h4d").map_err(|e| e.to_string())?;
     let table = Table::read(&data, "creatures").map_err(|e| e.to_string())?;
     let creatures = creatures::in_enum_order(&creatures::from_table(&table)?)?;
@@ -197,7 +196,7 @@ fn new_battle(res: &Resources, files: &BattleData, seed: u32) -> Result<(BattleS
         let files = BattleFiles { scenery: files.scenery.clone().filter(|_| with_scenery), ..*files };
         start(&map_army(1, 0, &a), &map_army(2, 1, &d), &creatures, &ground, seed, &files)
     })
-    .map(|(battle, scenery)| (battle, scenery, ground.heights))
+    .map(|(battle, scenery)| (battle, scenery, ground))
 }
 
 /// What a click would be now. `None` over the text above the field.
@@ -275,9 +274,9 @@ async fn main() {
     };
     let seed = std::env::var("H4_SEED").ok().and_then(|v| v.parse().ok()).unwrap_or(1);
     let started = BattleData::load(&res).and_then(|files| {
-        let (battle, scenery, heights) = new_battle(&res, &files, seed)?;
+        let (battle, scenery, ground) = new_battle(&res, &files, seed)?;
         println!("{} obstacles, {} segments cleared away", scenery.placed.len(), scenery.removed.len());
-        let view = BattleView::new(&res, &files, &battle, scenery, heights, ["red", "blue"])?;
+        let view = BattleView::new(&res, &files, &battle, scenery, ground.heights, &ground.beyond, ["red", "blue"])?;
         Ok((battle, view, Cursors::load(&res)?))
     });
     let (mut battle, mut view, cursors) = match started {

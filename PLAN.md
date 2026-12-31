@@ -339,6 +339,7 @@ Real maps, the state model, the vertical slice and the minimal testbench already
 - [x] Fog of war (#33): what each team sees and has seen, scouting and stealth, towers and cartographers, soft edges; people at one computer don't see each other's map (`h4_rules::vision`, `h4_state::fog`, `decomp/fog.md`; circles checked against the executed exe). Left: the AI sees everything (#369), eyes of the magi and scouting reports (#370), comparison with the game (#371)
 - [x] The interface foundation and fonts (#108, #109, #24): `h4-ui`, `h4_formats::font`, `decomp/font.md`
 - [x] Buttons, window layouts from the data, the battle panel and the results window (#110, #113, #115): `decomp/battle_window.md`
+- [x] Battle in a wide window: the land goes on beside the field instead of black bands (#378); ours, the original has no wide screens
 - [x] CI for macOS, Linux and Windows: build of all targets and tests without game data
 - [x] English and Russian READMEs, status table, map screenshots and a CI badge
 - [x] GPL-3.0-or-later, `LICENSING.md`, dependency check in `THIRD_PARTY.md`

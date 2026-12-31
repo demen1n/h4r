@@ -18,6 +18,7 @@ use h4_state::GameState;
 use crate::battle::action::{next_turn, options, perform, Performed};
 use crate::battle::berserk;
 use crate::battle::ground::{BattleGround, BattlePlace};
+use crate::battle::ground_beyond::Beyond;
 use crate::battle::ground_heights::Heights;
 use crate::battle::scenery::Scenery;
 use crate::battle::start::{start, BattleFiles};
@@ -43,6 +44,8 @@ pub struct MapBattle {
     pub scenery: Scenery,
     /// How far the ground is raised, for drawing it.
     pub heights: Heights,
+    /// The land beside the field, for the picture too.
+    pub beyond: Beyond,
     pub attacker: ArmyId,
     pub defender: ArmyId,
     /// Where each side could go, the attacker's first.
@@ -92,6 +95,7 @@ impl MapBattle {
             battle,
             scenery,
             heights: ground.heights,
+            beyond: ground.beyond,
             attacker,
             defender,
             ways_out: leaving::ways_out(state, a, d),

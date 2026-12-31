@@ -15,10 +15,12 @@ use h4_formats::combat_actor::CombatActorModel;
 use h4_formats::recolor::Recolor;
 use h4_formats::sprite::{ActorSequence, Rect as Area};
 use h4_rules::battle::action::Performed;
+use h4_rules::battle::ground_beyond::Beyond;
 use h4_rules::battle::ground_heights::Heights;
 use h4_rules::battle::scenery::Scenery as PlacedScenery;
 use h4_rules::battle::state::{BattleState, BattleUnit, CombatEvent, UnitId, UnitKind};
 use h4_rules::battlefield::{CombatFootprint, FLAG_NO_GRID};
+use h4_rules::obstacle_placement::ObstaclePlacement;
 use h4_rules::effects::effect;
 use h4_rules::missiles::{Impact, SAND};
 use h4_rules::spells;
@@ -33,6 +35,7 @@ use crate::sounds::BattleSounds;
 use crate::playback::{Clip, Clips, Effect, Playback, Shown, SpellClip, Tint, WalkLengths};
 use crate::orders::{unit_at, Click};
 use crate::shading::{grid_colors, GridColors, REACH};
+use crate::surroundings::{draw_shade, scatter};
 use crate::scenery::{cell_corner, draw_part, load_scenery, texture, Scenery, SceneryPart};
 
 /// Size of the battlefield picture in its own pixels.
@@ -332,6 +335,8 @@ pub struct BattleView {
     ground: Texture2D,
     relief: Relief,
     scenery: PlacedScenery,
+    /// Trees and rocks beside the field, from the back to the front.
+    around: Vec<ObstaclePlacement>,
     /// Pictures of the placed models, by model index.
     pictures: HashMap<usize, Scenery>,
     sprites: Sprites,
@@ -418,14 +423,15 @@ enum Upright<'a> {
 
 impl BattleView {
     /// Load the pictures for a battle that was started with `data`; `scenery` is what the
-    /// start placed on the field, `heights` those of the ground it was started on, `colors`
-    /// the names of the players' colors, the attacker's first ("gray" for nobody's).
+    /// start placed on the field, `heights` those of the ground it was started on, `beyond` the
+    /// land beside it, `colors` the names of the players' colors, the attacker's first ("gray" for nobody's).
     pub fn new(
         res: &Resources,
         data: &BattleData,
         battle: &BattleState,
         scenery: PlacedScenery,
         heights: Heights,
+        beyond: &Beyond,
         colors: [&str; 2],
     ) -> Result<BattleView, String> {
         let mut pictures = HashMap::new();
@@ -439,11 +445,14 @@ impl BattleView {
             Some(CombatEvent::Created { seed }) => *seed,
             _ => 0,
         };
-        let ground = ground::paint(res, battle.field(), &heights, seed)?;
+        let ground = ground::paint(res, battle.field(), beyond, &heights, seed)?;
+        let mut around = scatter(&scenery.placed, &pictures, battle.field(), beyond, seed);
+        around.sort_by_key(|p| p.at.0 + p.at.1);
         Ok(BattleView {
-            ground: texture(ground::WIDTH as i32, (ground.len() / (4 * ground::WIDTH)) as i32, &ground)?,
+            ground: texture(ground::WIDE as i32, (ground.len() / (4 * ground::WIDE)) as i32, &ground)?,
             relief: Relief { heights },
             scenery,
+            around,
             pictures,
             sprites: Sprites::default(),
             playback: Playback::new(battle),
@@ -507,16 +516,23 @@ impl BattleView {
         self.sounds.play(self.playback.take_cues(), battle, audio);
     }
 
-    /// Fill the window with the battle. `clock` is the time in seconds, for animations.
+    /// Fill the window with the battle: the field where `layout` says, the land around it beside. `clock` is the time in seconds, for animations.
     pub fn draw(&mut self, res: &Resources, battle: &BattleState, layout: &Layout, marks: &Marks, clock: f32) {
         clear_background(BLACK);
         let told = self.playback.take_messages();
         // The picture is raised by the whole heights and has room for that above.
-        let corner = layout.to_window(vec2(0., self.relief.heights.base() as f32 - ground::ROOM as f32));
+        let corner = layout.to_window(vec2(-(ground::SIDE as f32), self.relief.heights.base() as f32 - ground::ROOM as f32));
         draw_texture_ex(&self.ground, corner.x, corner.y, WHITE, DrawTextureParams {
             dest_size: Some(self.ground.size() * layout.scale),
             ..Default::default()
         });
+        for placed in &self.around {
+            let at = cell_corner(placed.at.0, placed.at.1);
+            for part in self.pictures.get(&placed.model).iter().flat_map(|model| &model.parts) {
+                draw_part(part, at, layout.origin, layout.scale, clock);
+            }
+        }
+        draw_shade(layout.origin, layout.scale);
         if marks.grid {
             draw_grid(battle, &self.grid_colors, &self.relief, layout);
         }
