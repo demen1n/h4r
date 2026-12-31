@@ -8,8 +8,8 @@
 //! The one who runs the game asks [`MapAi::next`] for an order, carries it out with
 //! [`MapAi::carry_out`], fights the battles a walk leads to, and visits objects with
 //! [`visit`], which also answers the questions objects ask. When an army has come somewhere
-//! ([`Order::sends`]), an enemy may attack it there ([`movement::who_attacks`]). No order means that the turn is
-//! over.
+//! ([`Order::sends`]) and done all that, an enemy may attack it there
+//! ([`crate::zone_attack`]). No order means that the turn is over.
 //!
 //! How this one thinks:
 //! - towns first: build what brings gold and creatures, have two heroes, hire all that the
@@ -74,6 +74,11 @@ const WORTH_SAVING: i32 = 50;
 /// How many living heroes a player wants, and one or two more for each time it has so much gold.
 const HEROES: usize = 2;
 const GOLD_FOR_MORE_HEROES: i32 = 15_000;
+/// An army goes home for fresh troops if they make it stronger by at least this share. Measured
+/// on "Beyond the lake": without it, or with a tenth, armies turn back for the recruits of every
+/// single day and never reach the enemy, and up to four games of twelve have no end. With a
+/// quarter all twelve have.
+const WORTH_TURNING_BACK: f64 = 0.25;
 /// An army attacks those who are this many times weaker.
 const SURE_TO_WIN: f64 = 1.5;
 /// The strength of a hero for each level. Measured: alone against random creatures, the
@@ -489,6 +494,7 @@ fn object_value(state: &GameState, color: Color, army: &MapArmy, object: &MapObj
         Content::Plain => 0.,
         Content::Town(_) if own => {
             let waiting = state.garrison(object.id).map_or(0., |g| strength(&g.army, tables));
+            let waiting = if waiting < strength(&army.army, tables) * WORTH_TURNING_BACK { 0. } else { waiting };
             let dead = army.army.heroes().filter(|h| h.dead).count() as f64;
             // with nothing better to do, home is a good place
             let home = if is_at_door(army, object) { 0. } else { 1. + waiting * GOLD_PER_EXPERIENCE };

@@ -17,7 +17,7 @@ use h4_rules::battle::start::{BattleFiles, SceneryFiles};
 use h4_rules::battlefield::PlacedObstacle;
 use h4_rules::map_ai::{self, MapAi, Order};
 use h4_rules::map_battle::MapBattle;
-use h4_rules::movement::{self, MoveEvent};
+use h4_rules::movement::MoveEvent;
 use h4_rules::neutral_turn::NeutralTurn;
 use h4_rules::new_game::{self, Footprint, GameSetup};
 use h4_rules::obstacle_placement::ObstacleWeights;
@@ -29,6 +29,7 @@ use h4_rules::spells::SpellTable;
 use h4_rules::standing;
 use h4_rules::tables::Tables;
 use h4_rules::turns;
+use h4_rules::zone_attack;
 use h4_state::army::ArmyId;
 use h4_state::map::ObjectId;
 use h4_state::{GameState, Standing};
@@ -122,17 +123,26 @@ impl Game<'_> {
                 },
                 Order::Join { .. } | Order::MarchOut { .. } => {}
             }
-            // whoever waits there attacks, but not in the middle of another battle
-            if let Some(army) = sent.filter(|_| !matches!(events.last(), Some(MoveEvent::Attack { .. }))) {
-                if let Some(enemy) = movement::who_attacks(&self.state, army, &tables.creatures) {
-                    self.fight(enemy, army);
-                    self.ambushes += 1;
-                }
+            if sent.is_some_and(|army| self.is_attacked(army)) {
+                self.ambushes += 1;
             }
             // nobody is a person here: the heroes choose alone
             assert_eq!(skills::next_choice(&mut self.state, tables, &mut self.rng), None);
             standing::update(&mut self.state);
         }
+    }
+
+    /// Whoever waits where an army has come to falls upon it, also after its own battle there.
+    fn is_attacked(&mut self, army: ArmyId) -> bool {
+        standing::update(&mut self.state);
+        let creatures = &self.files.tables.creatures;
+        if self.is_over() {
+            return false;
+        }
+        let Some(assault) = zone_attack::come(&mut self.state, army, creatures) else { return false };
+        self.fight(army, assault.enemy);
+        zone_attack::go_home(&mut self.state, &assault, creatures);
+        true
     }
 
     fn visit(&mut self, army: ArmyId, object: ObjectId) {
@@ -154,12 +164,10 @@ impl Game<'_> {
                     }
                 }
                 Some(&MoveEvent::Entered { object }) => self.visit(walk.army, object),
-                Some(_) => {
-                    if let Some(enemy) = movement::who_attacks(&self.state, walk.army, &tables.creatures) {
-                        self.fight(enemy, walk.army);
-                    }
-                }
-                None => {}
+                _ => {}
+            }
+            if !walk.events.is_empty() {
+                self.is_attacked(walk.army);
             }
             assert_eq!(skills::next_choice(&mut self.state, tables, &mut self.rng), None);
             standing::update(&mut self.state);

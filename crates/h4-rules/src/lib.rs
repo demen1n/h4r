@@ -74,3 +74,4 @@ pub mod towns;
 pub mod turns;
 pub mod vision;
 pub mod water;
+pub mod zone_attack;

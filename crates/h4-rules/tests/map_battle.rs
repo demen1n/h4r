@@ -85,8 +85,11 @@ fn walk_attack_and_write_back() {
         game(with_hero(&[Stack { creature: 0, count: 20 }]), Army::of(&[Stack { creature: 1, count: 30 }]));
     movement::refresh_movement(g.army_mut(hero).unwrap(), &stats);
     let path = movement::find_path(&g, hero, at(2, 7), &stats).unwrap();
+    let full = movement::movement_left(g.army(hero).unwrap(), &stats);
     let events = movement::move_army(&mut g, hero, &path, &stats).unwrap();
     assert_eq!(events.last(), Some(&MoveEvent::Attack { defender: monsters }));
+    // four steps, and the attack costs as much as a fifth
+    assert_eq!(movement::movement_left(g.army(hero).unwrap(), &stats), full - 500);
 
     let before = g.clone();
     let mut battle = MapBattle::begin(&g, hero, monsters, &tables(&stats), &BARE, &mut GlobalRandom::new(5)).unwrap();
@@ -100,7 +103,8 @@ fn walk_attack_and_write_back() {
     assert_eq!(after.experience, 30 * 7);
     assert!(g.army(monsters).is_none());
     assert_eq!(g.army(hero).unwrap().army.heroes().next().unwrap().experience, 30 * 7);
-    // now the way is free: the army can step onto the lair
+    // the winner stays where it fought; now the way is free, and it can step onto the lair
+    assert_eq!(g.army(hero).unwrap().at, at(2, 6));
     let events = movement::move_army(&mut g, hero, &[at(2, 7)], &stats).unwrap();
     assert_eq!(events, [MoveEvent::Stepped { to: at(2, 7), cost: 100 }]);
 }

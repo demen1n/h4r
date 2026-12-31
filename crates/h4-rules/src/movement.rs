@@ -9,8 +9,8 @@
 //!
 //! Enemies stop who comes near ([`crate::monster_zones`]): a way that enters a zone ends there
 //! or leads on to the enemy. Whoever ends a walk in a zone is attacked: after every walk, and
-//! after the visit it may end with, ask [`who_attacks`]. The rules are the game's, see
-//! `decomp/monster_zones.md`.
+//! after the visit or the battle it may end with, ask [`crate::zone_attack::come`]. The rules
+//! are the game's, see `decomp/monster_zones.md`.
 //!
 //! Objects are entered through their doors (marked edges of the model, `decomp/adv_object.md`):
 //! an army that steps across one stays outside, and the walk ends with
@@ -539,10 +539,11 @@ pub enum MoveEvent {
     /// towards it.
     Held { enemy: ArmyId, at: Pos },
     /// The next tile holds an army that isn't ours: the walk ends and a battle should
-    /// follow. The army stays where it is.
+    /// follow. The army has paid for the step, but stays where it is, also when it wins.
     Attack { defender: ArmyId },
     /// The army came through a door of the object, which nobody hostile guards: it stays
-    /// outside and the visit follows ([`crate::objects::visit`]).
+    /// outside, though it has paid for the step, and the visit follows
+    /// ([`crate::objects::visit`]).
     Entered { object: ObjectId },
 }
 
@@ -648,6 +649,10 @@ fn walk(
             events.push(MoveEvent::OutOfMovement { at: next });
             break;
         }
+        // An attack and a visit cost as much as the step there would, though the army doesn't
+        // make it (`144bf0`).
+        let army = state.army_mut(id).expect("looked up above");
+        spend_movement(army, creatures, cost);
         if let Obstacle::Enemy(defender) = what {
             events.push(MoveEvent::Attack { defender });
             break;
@@ -656,8 +661,6 @@ fn walk(
             events.push(MoveEvent::Entered { object });
             break;
         }
-        let army = state.army_mut(id).expect("looked up above");
-        spend_movement(army, creatures, cost);
         army.at = next;
         vision::pass_by(state, id, next);
         events.push(MoveEvent::Stepped { to: next, cost });
@@ -730,12 +733,13 @@ fn sees(state: &GameState, army: &MapArmy, other: &MapArmy) -> bool {
 }
 
 /// Who attacks this army where it stands: the enemy in whose zone it has ended its walk
-/// (`f85e0`). That enemy is the attacker of the battle, and stays on its tile whatever the
-/// end. Neutral armies always attack, those of players only if the army sees them
+/// (`f85e0`). Neutral armies always attack, those of players only if the army sees them
 /// (`1260f0`).
 ///
-/// To be asked after a walk, a visit it led to, or a march out of an object; not after a battle
-/// and not at the beginning of a turn.
+/// In the battle the army that came is the attacker and the enemy the defender, though it was the
+/// enemy who wanted it (`1473e0`).
+///
+/// This only looks; [`crate::zone_attack::come`] brings the enemy.
 pub fn who_attacks(state: &GameState, id: ArmyId, creatures: &[CreatureStats]) -> Option<ArmyId> {
     let army = state.army(id).filter(|a| a.garrison_of.is_none() && living(&a.army).next().is_some())?;
     let zones = Zones::around(state, army, creatures, |_| true);

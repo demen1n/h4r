@@ -45,6 +45,7 @@ use h4_rules::teachers;
 use h4_rules::towns::building::{ARENA, GROVE, TRAINING_GROUNDS};
 use h4_rules::towns::{self, TownError};
 use h4_rules::vision;
+use h4_rules::zone_attack::{self, Assault};
 use h4_state::army::{ArmyId, Boost, Hero, Slot, Stack, SLOTS};
 use h4_state::map::{Content, ObjectId};
 use h4_state::GameState;
@@ -105,6 +106,10 @@ pub struct Route {
 struct Fight {
     battle: MapBattle,
     attacker: ArmyId,
+    /// Who wanted the battle: the attacker, or a defender to whom it has come too near.
+    assailant: ArmyId,
+    /// Where such a defender came from: it goes back there after the battle.
+    assault: Option<Assault>,
     enemy: String,
     /// The computer's color, if it attacks a person: they should hear of it.
     computer_against_person: Option<h4_state::Color>,
@@ -155,9 +160,11 @@ pub struct Play {
     agreed_attack: Option<(ArmyId, ArmyId)>,
     /// The same for an object to be visited: (visitor, object).
     pending_visit: Option<(ArmyId, ObjectId)>,
-    /// An army that has come to another place. Once all it came for is done, an enemy near by
-    /// may attack it there.
+    /// An army that has come to another place. Once all it came for is done, battles too, an
+    /// enemy near by may attack it there.
     arrived: Option<ArmyId>,
+    /// An enemy walks up to the army that has come near, to attack it.
+    assault: Option<(Assault, ArmyId)>,
     /// The computer player whose turn it is; `None` in a person's turn.
     computer: Option<MapAi>,
     /// The neutral armies under way after the last player's turn. It still counts as that
@@ -222,6 +229,7 @@ impl Play {
             agreed_attack: None,
             pending_visit: None,
             arrived: None,
+            assault: None,
             computer: None,
             neutrals: None,
             neutral_news: Vec::new(),
@@ -256,6 +264,7 @@ impl Play {
         self.route = None;
         (self.pending_attack, self.pending_visit, self.battle) = (None, None, None);
         self.arrived = None;
+        self.assault = None;
         self.agreed_attack = None;
         self.changing_seats = false;
         self.eyes.forget(&self.state);
@@ -337,7 +346,7 @@ impl Play {
 
     /// Something is still being shown (a walk, a battle).
     fn is_showing(&self) -> bool {
-        self.pending_attack.is_some() || self.pending_visit.is_some() || self.arrived.is_some() || self.battle.is_some() || self.figures.values().any(Mover::is_moving)
+        self.pending_attack.is_some() || self.pending_visit.is_some() || self.arrived.is_some() || self.assault.is_some() || self.battle.is_some() || self.figures.values().any(Mover::is_moving)
     }
 
     /// The figures to draw: those that the person at the screen sees.
@@ -531,7 +540,7 @@ impl Play {
                 return;
             }
         };
-        goals::walked(&mut self.state, id, &path, &events);
+        goals::walked(&mut self.state, id, &events);
         match events.last() {
             Some(MoveEvent::OutOfMovement { .. }) => self.message = "no movement left today".into(),
             Some(MoveEvent::Blocked { .. }) => self.message = "the way is blocked".into(),
@@ -548,10 +557,10 @@ impl Play {
     /// until it arrives.
     fn show_walk(&mut self, id: ArmyId, events: Vec<MoveEvent>) {
         let mut steps = Vec::new();
-        // whoever attacks isn't attacked at the same time
-        let came = events.iter().any(|e| matches!(e, MoveEvent::Stepped { .. } | MoveEvent::Entered { .. }));
-        let attacks = events.iter().any(|e| matches!(e, MoveEvent::Attack { .. }));
-        self.arrived = (came && !attacks).then_some(id);
+        // The game doesn't even begin a walk whose first step costs too much (`b43a0`). Any other
+        // may end in a zone, also when somebody stops the army before its first step.
+        let set_out = !matches!(events.first(), None | Some(MoveEvent::OutOfMovement { .. }));
+        self.arrived = set_out.then_some(id);
         for e in events {
             match e {
                 MoveEvent::Stepped { to, .. } => steps.push(view_pos(to)),
@@ -563,6 +572,11 @@ impl Play {
                 MoveEvent::Entered { object } => self.pending_visit = Some((id, object)),
             }
         }
+        self.show_steps(id, steps);
+    }
+
+    /// The figure of an army walks where the army has gone in the state.
+    fn show_steps(&mut self, id: ArmyId, steps: Vec<Pos>) {
         // what the computer does unseen takes no time
         let end = steps.last().copied();
         let seen = self.figures.get(&id).is_some_and(|figure| {
@@ -602,7 +616,7 @@ impl Play {
                 if self.asks_before(attacker, defender) {
                     self.window = Some(Window::Bank { army: attacker, guards: defender });
                 } else {
-                    self.start_battle(res, attacker, defender);
+                    self.start_battle(res, attacker, defender, None);
                 }
             }
         } else if let Some((visitor, object)) = self.pending_visit {
@@ -613,8 +627,17 @@ impl Play {
         } else if let Some(id) = self.arrived {
             if !self.figures.get(&id).is_some_and(Mover::is_moving) {
                 self.arrived = None;
-                if let Some(enemy) = movement::who_attacks(&self.state, id, &self.tables.creatures) {
-                    self.start_battle(res, enemy, id);
+                let assault = if self.is_over() { None } else { zone_attack::come(&mut self.state, id, &self.tables.creatures) };
+                if let Some(assault) = assault {
+                    self.show_steps(assault.enemy, assault.way.iter().copied().map(view_pos).collect());
+                    self.assault = Some((assault, id));
+                }
+            }
+        } else if let Some((assault, _)) = &self.assault {
+            if !self.figures.get(&assault.enemy).is_some_and(Mover::is_moving) {
+                if let Some((assault, prey)) = self.assault.take() {
+                    // as in the game: whoever came near is the attacker of the battle
+                    self.start_battle(res, prey, assault.enemy, Some(assault));
                 }
             }
         } else if self.computer.is_some() && !self.is_showing() && !self.is_over() {
@@ -1165,15 +1188,18 @@ impl Play {
         }
     }
 
-    fn start_battle(&mut self, res: &Resources, attacker: ArmyId, defender: ArmyId) {
+    /// `assault`: the attacker has only come too near to the defender, who wanted the battle.
+    fn start_battle(&mut self, res: &Resources, attacker: ArmyId, defender: ArmyId, assault: Option<Assault>) {
+        // who wanted it, and who has to take it
+        let (assailant, victim) = if assault.is_some() { (defender, attacker) } else { (attacker, defender) };
         // a person whose army is fallen upon in their own turn wants to know by whom
-        let fallen_upon = self.computer.is_none() && !self.is_human_army(attacker) && self.is_human_army(defender);
-        let (ours, other) = if fallen_upon { (defender, attacker) } else { (attacker, defender) };
+        let fallen_upon = self.computer.is_none() && !self.is_human_army(assailant) && self.is_human_army(victim);
+        let (ours, other) = if fallen_upon { (victim, assailant) } else { (assailant, victim) };
         let enemy = self.state.army(other).map(|a| describe(&a.army)).unwrap_or_default();
         self.agreed_attack = None;
         let guarded = self.state.army(defender).and_then(|a| a.garrison_of);
-        let owner = self.state.army(attacker).and_then(|a| a.owner);
-        let computer_against_person = owner.filter(|_| !fallen_upon && !self.is_human_army(attacker) && self.is_human_army(defender));
+        let owner = self.state.army(assailant).and_then(|a| a.owner);
+        let computer_against_person = owner.filter(|_| !fallen_upon && !self.is_human_army(assailant) && self.is_human_army(victim));
         let (state, tables, rng) = (&self.state, &self.tables, &mut self.rng);
         let battle = self
             .battle_data
@@ -1182,6 +1208,7 @@ impl Play {
             Ok(battle) => battle,
             Err(e) => {
                 self.computer_rests(attacker);
+                self.goes_home(assault);
                 self.message = format!("battle error: {e}");
                 return;
             }
@@ -1189,9 +1216,18 @@ impl Play {
         if self.hears_of(attacker, defender) {
             self.message = if fallen_upon { format!("{enemy} attack!") } else { format!("fighting {enemy}...") };
         }
-        let neutral_against = self.state.army(defender).and_then(|a| a.owner).filter(|_| self.neutrals.is_some() && fallen_upon);
-        self.battle = Some(Fight { battle, attacker, enemy, computer_against_person, neutral_against, ours, guarded, screen: None, waits_for_consent: false });
+        let neutral_against = self.state.army(victim).and_then(|a| a.owner).filter(|_| self.neutrals.is_some() && fallen_upon);
+        self.battle = Some(Fight { battle, attacker, assailant, assault, enemy, computer_against_person, neutral_against, ours, guarded, screen: None, waits_for_consent: false });
         self.open_battle_screen(res);
+    }
+
+    /// The enemy that came to attack somebody goes back to its place, if it still can.
+    fn goes_home(&mut self, assault: Option<Assault>) {
+        let Some(assault) = assault else { return };
+        let way = zone_attack::go_home(&mut self.state, &assault, &self.tables.creatures);
+        if !way.is_empty() {
+            self.show_steps(assault.enemy, way.into_iter().map(view_pos).collect());
+        }
     }
 
     /// Whether the person at the screen knows of a battle: they are in it, or see it.
@@ -1335,6 +1371,7 @@ impl Play {
             // the armies stay on the map as they were before the battle
             Err(e) => {
                 self.computer_rests(fight.attacker);
+                self.goes_home(fight.assault);
                 self.message = format!("battle error: {e}");
                 return;
             }
@@ -1354,6 +1391,7 @@ impl Play {
                 self.rebuild_figure(id, actors, looks);
             }
         }
+        self.goes_home(fight.assault);
         let enemy = &fight.enemy;
         let [attackers, defenders] = after.losses.map(|side| side.iter().sum::<i32>());
         let (lost, killed) = if fight.ours == fight.attacker { (attackers, defenders) } else { (defenders, attackers) };
@@ -1380,7 +1418,7 @@ impl Play {
         }
         if let Some(color) = fight.computer_against_person {
             self.message = match after.winner {
-                Some(id) if id == fight.attacker => format!("{} has beaten {enemy} {numbers}", color_name(color)),
+                Some(id) if id == fight.assailant => format!("{} has beaten {enemy} {numbers}", color_name(color)),
                 Some(_) => format!("{} attacked {enemy} and lost {numbers}", color_name(color)),
                 None => format!("nobody is left after {} attacked {enemy} {numbers}", color_name(color)),
             };
