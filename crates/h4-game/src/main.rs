@@ -352,7 +352,7 @@ fn creature(keyword: &str) -> usize {
 /// The free dry tile nearest to `around` on `level`, for a test hero.
 fn free_tile_near(state: &GameState, level: u8, around: Pos) -> Option<h4_state::Pos> {
     let free = |p: h4_state::Pos| {
-        let ok = state.map.tile(p).is_some_and(|t| t.inside && !t.blocked && t.terrain != h4_state::map::terrain::WATER);
+        let ok = state.map.tile(p).is_some_and(|t| t.is_walkable());
         ok && state.army_at(p).is_none()
     };
     (0..state.map.size).find_map(|r| {

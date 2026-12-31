@@ -11,7 +11,7 @@
 use std::collections::HashSet;
 
 use h4_state::army::{ArmyId, MapArmy};
-use h4_state::map::{terrain, AdventureMap};
+use h4_state::map::AdventureMap;
 use h4_state::{GameState, Pos};
 
 use crate::creatures::CreatureStats;
@@ -148,7 +148,7 @@ impl Zones {
                 }
                 let distance = length + if diagonal { DIAGONAL } else { STRAIGHT };
                 let shortest = &mut best[((rows + REACH) * SIDE + cols + REACH) as usize];
-                if shortest.is_some_and(|known| known <= distance) || (tile.terrain == terrain::WATER && !tile.bridge) {
+                if shortest.is_some_and(|known| known <= distance) || tile.is_open_water() {
                     continue;
                 }
                 let index = self.index(to);
@@ -174,7 +174,7 @@ fn apart(a: Pos, b: Pos) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use h4_state::map::Tile;
+    use h4_state::map::{terrain, Tile};
 
     /// The marks the game itself makes (`tools/testbench/monster_zones.py`).
     #[test]

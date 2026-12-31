@@ -11,7 +11,7 @@ use h4_formats::map::MapFile;
 use h4_formats::map_army::{self, Stack as MapStack};
 use h4_formats::map_body::{ObjectKind, Placed};
 use h4_state::army::{Army, Hero, HeroBonuses, Slot, Stack, SLOTS};
-use h4_state::map::{AdventureMap, Content, Door, Gem, MapObject, ObjectId, Tile};
+use h4_state::map::{terrain, AdventureMap, Content, Door, Gem, MapObject, ObjectId, Tile};
 use h4_state::{Color, GameState, Player, Pos, Resources};
 
 use crate::banks;
@@ -28,6 +28,7 @@ use crate::tables::Tables;
 use crate::teachers;
 use crate::towns;
 use crate::vision;
+use crate::water::is_water;
 
 /// Which cells of an object model can't be walked through, as `ObjectModel` stores them
 /// (`h4_formats::adv_object`): `width` × `height` flags, index `y * width + x`.
@@ -385,7 +386,7 @@ fn ground(map: &MapFile) -> AdventureMap {
                 let pos = Pos { level, row, col };
                 let stored = map.tile(level as usize, row as usize, col as usize);
                 let tile = match stored {
-                    Some(t) => Tile { terrain: t.terrain, road: t.road, ..Tile::EMPTY },
+                    Some(t) => Tile { terrain: t.terrain, road: t.road, dry: terrain::is_sea(t.terrain) && !is_water(t), ..Tile::EMPTY },
                     None => Tile { inside: false, ..Tile::EMPTY },
                 };
                 *ground.tile_mut(pos).expect("pos is within size × size × levels") = tile;

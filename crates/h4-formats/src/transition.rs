@@ -98,6 +98,17 @@ pub const MAP_MASK_SETS: [&str; 20] = [
     "land 3",
 ];
 
+/// The codes of the masks in the order of the file, the same in every set: maps refer to a mask
+/// by its position. For those who need to know what a mask covers and not how it looks.
+#[rustfmt::skip]
+pub const MASK_CODES: [i32; 93] = [
+    33, 201, 30, 3333, 1233, 300, 3000, 1010, 212, 103, 1203, 1030, 3300, 3102, 3023, 2310, 3, 312, 1003, 2,
+    2000, 21, 330, 3003, 20, 200, 121, 3103, 3123, 2020, 31, 210, 2101, 2121, 1000, 2010, 2021, 230, 1002, 1,
+    310, 302, 1200, 120, 12, 2301, 3330, 233, 1210, 3020, 23, 1012, 10, 3303, 3310, 1202, 1230, 2031, 1212,
+    3120, 3012, 3033, 2001, 1033, 102, 333, 3030, 2100, 100, 3302, 2300, 2030, 202, 3100, 3002, 123, 301, 203,
+    2120, 1020, 101, 2331, 331, 303, 1023, 2330, 231, 3010, 3312, 400, 4000, 40, 4,
+];
+
 /// All masks of the file: set name -> code -> mask.
 pub struct Transitions {
     pub sets: HashMap<String, HashMap<i32, Mask>>,

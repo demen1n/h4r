@@ -70,3 +70,4 @@ pub mod teachers;
 pub mod towns;
 pub mod turns;
 pub mod vision;
+pub mod water;

@@ -36,6 +36,7 @@ use h4_state::{ArtifactsUsed, HeroesUsed};
 
 use crate::standard_heroes::{ChosenHero, Roster};
 use crate::tables::Tables;
+use crate::water::is_water;
 
 /// What a random object turned into.
 #[derive(Debug, Clone, PartialEq)]
@@ -773,20 +774,13 @@ impl State<'_> {
         chosen
     }
 
-    /// Whether a monster at the stored position stands on water: the tile is water or a
-    /// river (rva `5340`). The game then also counts a water tile as land if a land
-    /// transition covers enough of it (more than 255 mask pixels); we don't measure masks
-    /// and take any land transition as land.
+    /// Whether a monster at the stored position stands on water (rva `5340`).
     fn is_water(&self, x: i32, y: i32, level: i32) -> bool {
-        const WATER: u8 = 0;
-        const RIVER: u8 = 9;
         // stored x is the row, y the column
         let (Ok(row), Ok(col), Ok(level)) = (usize::try_from(x), usize::try_from(y), usize::try_from(level)) else {
             return false;
         };
-        let Some(tile) = self.map.tile(level, row, col) else { return false };
-        let watery = |t: u8| t == WATER || t == RIVER;
-        watery(tile.terrain) && tile.terrain_transitions.iter().all(|t| watery(t.terrain))
+        self.map.tile(level, row, col).is_some_and(is_water)
     }
 }
 

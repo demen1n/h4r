@@ -17,7 +17,7 @@ use h4_formats::sound::{Sound, SoundFormat};
 use h4_formats::sprite::{read_bitmap_group, ActorSequence, Layer};
 use h4_formats::strings::StringTable;
 use h4_formats::terrain::{column_height, Metatile, METATILE_SIZE, TILE_HEIGHT, TILE_WIDTH};
-use h4_formats::transition::{Transitions, MAP_MASK_SETS};
+use h4_formats::transition::{Transitions, MAP_MASK_SETS, MASK_CODES};
 
 const ACTOR_SEQUENCES: usize = 13_336;
 // All archives together; the base game alone has fewer.
@@ -183,6 +183,11 @@ fn transition_masks() {
     assert_eq!(t.sets.len(), TRANSITION_SETS);
 
     let mut failures = Vec::new();
+    for (set, codes) in &t.order {
+        if codes[..] != MASK_CODES {
+            failures.push(format!("{set:?}: the masks are in another order"));
+        }
+    }
     for (set, masks) in &t.sets {
         let known = ["land ", "road ", "water ", "river ", "water_to_land ", "land_to_water "];
         if !known.iter().any(|k| set.starts_with(k)) {

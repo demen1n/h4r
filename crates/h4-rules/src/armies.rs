@@ -4,7 +4,7 @@
 //! town, mine or dwelling and its garrison.
 
 use h4_state::army::{Army, ArmyId, Bonuses, MapArmy, Slot, Stack, SLOTS};
-use h4_state::map::{terrain, MapObject, ObjectId};
+use h4_state::map::{MapObject, ObjectId};
 use h4_state::{GameState, Pos};
 
 use crate::bonuses;
@@ -189,7 +189,7 @@ pub(crate) fn free_door(state: &GameState, object: &MapObject) -> Option<Pos> {
 /// The same for somebody who doesn't like every place.
 pub(crate) fn free_door_where(state: &GameState, object: &MapObject, good: impl Fn(Pos) -> bool) -> Option<Pos> {
     let free = |at: Pos| {
-        let ok = state.map.tile(at).is_some_and(|t| t.inside && !t.blocked && (t.bridge || t.terrain != terrain::WATER));
+        let ok = state.map.tile(at).is_some_and(|t| t.is_walkable());
         ok && state.army_at(at).is_none() && good(at)
     };
     // straight out of the door if possible, not across its corner

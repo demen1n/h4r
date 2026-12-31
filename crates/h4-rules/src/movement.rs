@@ -21,7 +21,7 @@ use std::collections::{BinaryHeap, HashSet};
 
 use h4_state::army::{Army, ArmyId, Boost, Hero, MapArmy, Slot, SLOTS};
 use h4_state::fog::Sight;
-use h4_state::map::{terrain, Door, MapObject, ObjectId, Tile};
+use h4_state::map::{Door, MapObject, ObjectId, Tile};
 use h4_state::{Color, GameState, Pos};
 
 use crate::artifact_effects::{self, worn_effects, Does};
@@ -261,18 +261,12 @@ pub(crate) fn step(from: Pos, direction: usize) -> Pos {
     Pos { row: from.row + rows, col: from.col + cols, ..from }
 }
 
-/// Whether a land army can stand on this tile: inside the map, not under an object,
-/// and not water unless a bridge crosses it.
-fn walkable(tile: &Tile) -> bool {
-    tile.inside && !tile.blocked && (tile.terrain != terrain::WATER || tile.bridge)
-}
-
 /// What is in the way of `army` stepping onto `at`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Obstacle {
     /// Nothing: the step can be made.
     None,
-    /// Off the map, an object, water.
+    /// Off the map, an object, water or a river.
     Impassable,
     /// An army of the same team (meeting it would merge or trade, not done yet).
     Friend(ArmyId),
@@ -299,7 +293,7 @@ pub fn enterable_at(state: &GameState, at: Pos) -> Option<&MapObject> {
 
 pub fn obstacle(state: &GameState, army: &MapArmy, at: Pos) -> Obstacle {
     match state.map.tile(at) {
-        Some(t) if walkable(t) => {}
+        Some(t) if t.is_walkable() => {}
         _ => return Obstacle::Impassable,
     }
     match state.army_at(at) {
@@ -701,7 +695,7 @@ fn held_at(state: &GameState, path: &[Pos], zones: &Zones, seen_zones: &Zones) -
 /// army couldn't stand there in peace (`f7130`). Without `sight` everything is seen.
 pub fn target_meant(state: &GameState, id: ArmyId, at: Pos, creatures: &[CreatureStats], sight: Option<&Sight>) -> Pos {
     let seen = |other: &MapArmy| sight.is_none_or(|s| vision::notices(s, other.at, &other.army));
-    let Some(army) = state.army(id).filter(|_| state.map.tile(at).is_some_and(walkable)) else { return at };
+    let Some(army) = state.army(id).filter(|_| state.map.tile(at).is_some_and(Tile::is_walkable)) else { return at };
     if state.army_at(at).is_some_and(|a| a.id == id || seen(a)) || enterable_at(state, at).is_some() {
         return at;
     }
@@ -738,7 +732,7 @@ pub fn who_attacks(state: &GameState, id: ArmyId, creatures: &[CreatureStats]) -
 mod tests {
     use super::*;
     use h4_state::army::{Hero, Stack};
-    use h4_state::map::AdventureMap;
+    use h4_state::map::{terrain, AdventureMap};
 
     /// A creature with the given Move and town type, the rest doesn't matter here.
     fn creature(movement: i32, alignment: usize) -> CreatureStats {
@@ -806,6 +800,43 @@ mod tests {
         assert_eq!(step_cost(&costs, &gravel, &gravel, true), 112);
         assert_eq!(step_cost(&costs, &gravel, &dirt_road, false), 100);
         assert_eq!(step_cost(&costs, &grass, &Tile { bridge: true, ..Tile::EMPTY }, false), 75);
+    }
+
+    /// A river across the map: only a bridge, or land that reaches across it, lets an army
+    /// over. Lava and ice are ground like any other.
+    #[test]
+    fn a_river_is_crossed_where_it_can_be() {
+        let stats = vec![creature(27, 3)];
+        let across = |change: &dyn Fn(&mut Tile)| {
+            let (mut g, id) = game_with(Army::of(&[Stack { creature: 0, count: 5 }]));
+            refresh_movement(g.army_mut(id).unwrap(), &stats);
+            for row in 0..10 {
+                g.map.tile_mut(Pos { level: 0, row, col: 7 }).unwrap().terrain = terrain::RIVER;
+            }
+            let crossing = Pos { level: 0, row: 5, col: 7 };
+            change(g.map.tile_mut(crossing).unwrap());
+            let path = find_path(&g, id, Pos { level: 0, row: 5, col: 9 }, &stats);
+            // a path made up by somebody doesn't lead over it either
+            let steps = [Pos { col: 6, ..crossing }, crossing];
+            let walked = move_army(&mut g, id, &steps, &stats).unwrap();
+            assert_eq!(path.is_none(), walked.last() == Some(&MoveEvent::Blocked { at: crossing }), "{walked:?}");
+            path.map(|p| p.len())
+        };
+        assert_eq!(across(&|_| {}), None);
+        assert_eq!(across(&|t| t.road = 1), None);
+        assert_eq!(across(&|t| t.bridge = true), Some(4));
+        assert_eq!(across(&|t| t.dry = true), Some(4));
+        assert_eq!(across(&|t| t.terrain = 10), Some(4), "lava");
+        assert_eq!(across(&|t| t.terrain = 11), Some(4), "ice");
+    }
+
+    /// Two monsters on the installed maps stand in a river: whoever is there can get out.
+    #[test]
+    fn an_army_in_the_river_can_leave_it() {
+        let stats = vec![creature(27, 3)];
+        let (mut g, id) = game_with(Army::of(&[Stack { creature: 0, count: 5 }]));
+        g.map.tile_mut(Pos { level: 0, row: 5, col: 5 }).unwrap().terrain = terrain::RIVER;
+        assert!(find_path(&g, id, Pos { level: 0, row: 5, col: 8 }, &stats).is_some());
     }
 
     #[test]

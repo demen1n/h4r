@@ -659,3 +659,12 @@ radius and the footprint's size are supplied values.
 `monster_zones.py`: the zones of one to three armies on the adventure map (`97b90`,
 `decomp/monster_zones.md`), 300 small maps with trees, water, doors and other armies. The place
 and the scouting of an army are supplied values, the fog is off.
+
+```sh
+.venv/bin/python tools/testbench/river_tiles.py --exe bin/heroes4.exe \
+  --out crates/h4-rules/tests/river_tiles_vectors.tsv
+```
+
+`river_tiles.py`: which tiles are water for armies (`5340`, `decomp/movement.md`), 1194 cases: all
+terrains, and land drawn over water and rivers through one to three masks. The codes of the masks
+are supplied values, in the order of the game's file.

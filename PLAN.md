@@ -392,7 +392,8 @@ Real maps, the state model, the vertical slice and the minimal testbench already
 - [x] Road edges on the generated map as the editor lays them (rule derived from the transitions in all 106 maps; `road_cut_code`/`road_edge_code`)
 - [ ] Decompile `transition_calculator` and fix terrain mask selection on the generated map (shallows)
 - [x] Metatile offsets as in the game: 4×4 block mosaic from the header's `terrain_seed` (`t_metatile_map`, rva `395400`; `h4-terrain/src/mosaic.rs`); not yet compared visually with the original
-- [ ] Verify against the game: river passability, hero sorting against object depth columns; what the game does with empty map armies (108 of them, e.g. "Three Queens" (39,29)) and armies on objects ("Final Grounds", skeletons)
+- [x] Rivers (#51): only a bridge or a place where land reaches across the river lets an army over; the rule for a tile is executed in the exe, its use is read (`decomp/movement.md`)
+- [ ] Verify against the game: hero sorting against object depth columns; what the game does with empty map armies (108 of them, e.g. "Three Queens" (39,29)) and armies on objects ("Final Grounds", skeletons)
 - [x] Terrain shading from heights by the exe's formula (`decomp/heights.md`, `shade_by_height`); stretching the light across a tile is our guess (linear over two triangles); compared by eye with the starts of «Земли наших пращуров»
 - [x] Elevation of terrain, objects and armies from heights (`decomp/heights.md`, `h4-game/src/relief.rs`); map heights are terrain only. Compared by eye with the starts of «Земли наших пращуров». Remaining: bridges ("bridge height"), the tile flag in the object height, verifying against the game how a hero rises while walking and whether the draw order accounts for height
 - [ ] Some spruces on "Beebee" (near the barrel house at the start) are drawn semi-transparent; verify against the game

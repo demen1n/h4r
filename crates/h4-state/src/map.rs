@@ -10,10 +10,16 @@ use crate::{Color, Pos, Resources};
 /// to tell apart. The others are only looked at by the drawing code.
 pub mod terrain {
     pub const WATER: u8 = 0;
+    pub const RIVER: u8 = 9;
+
+    /// Water and rivers, which armies on foot don't cross. Lava and ice carry them.
+    pub fn is_sea(terrain: u8) -> bool {
+        matches!(terrain, WATER | RIVER)
+    }
 
     /// Water, a river, lava or ice: what a cartographer counts as the sea.
     pub fn is_liquid(terrain: u8) -> bool {
-        matches!(terrain, WATER | 9 | 10 | 11)
+        matches!(terrain, WATER | RIVER | 10 | 11)
     }
 }
 
@@ -28,6 +34,9 @@ pub struct Tile {
     /// An object stands here that nobody can walk through (a tree, a mountain, the body of
     /// a building).
     pub blocked: bool,
+    /// Water that counts as land, because the land beside it reaches across the tile
+    /// (`h4_rules::water`).
+    pub dry: bool,
     /// A bridge covers the tile: it can be crossed although it is water.
     pub bridge: bool,
     /// Part of the map. A map is a diamond inside a square (`h4_formats::map::row_ranges`),
@@ -37,7 +46,17 @@ pub struct Tile {
 
 impl Tile {
     /// Plain grass, nothing on it.
-    pub const EMPTY: Tile = Tile { terrain: 1, road: 0, blocked: false, bridge: false, inside: true };
+    pub const EMPTY: Tile = Tile { terrain: 1, road: 0, blocked: false, dry: false, bridge: false, inside: true };
+
+    /// Water that no bridge crosses here.
+    pub fn is_open_water(&self) -> bool {
+        terrain::is_sea(self.terrain) && !self.dry && !self.bridge
+    }
+
+    /// Whether an army on foot can stand here.
+    pub fn is_walkable(&self) -> bool {
+        self.inside && !self.blocked && !self.is_open_water()
+    }
 }
 
 /// All levels of the map, `size` × `size` tiles each.
