@@ -16,6 +16,7 @@ use h4_state::{Color, GameState, Player, Pos, Resources};
 
 use crate::banks;
 use crate::battle::rewards::experience_for_level;
+use crate::bonuses;
 use crate::creatures::{KEYWORDS, TOWN_TYPES};
 use crate::objects::STOCK_UNIT;
 use crate::magic::GuildDraw;
@@ -363,7 +364,7 @@ fn content_of(
             let found = crate::artifacts::KEYWORDS.iter().position(|k| k.eq_ignore_ascii_case(&p.major));
             found.map_or_else(|| alone(Content::Plain), |artifact| alone(Content::Artifact { artifact }))
         }
-        _ => alone(Content::Plain),
+        other => alone(bonuses::content_of(other, &p.major).unwrap_or(Content::Plain)),
     }
 }
 

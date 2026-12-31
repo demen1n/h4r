@@ -35,6 +35,7 @@ pub mod artifacts;
 pub mod banks;
 pub mod battle;
 pub mod battlefield;
+pub mod bonuses;
 pub mod combat_ai;
 pub mod creatures;
 pub mod damage;

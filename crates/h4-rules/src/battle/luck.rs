@@ -12,8 +12,8 @@
 //!
 //! Only one of them can happen: for a positive luck `-luck` is negative, and
 //! the roll is never below 0. Every blow and shot asks for it (`175ea0`), except a blocked
-//! one. The luck number (`1efb00`) is the bonus from the map, auras and effects; so far the
-//! battle doesn't know the first one ([`super::state::BattleState::luck`]; #213).
+//! one. The luck number (`1efb00`) is the bonus from the map, auras and effects
+//! ([`super::state::BattleState::luck`]).
 
 /// What the roll did to the hit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

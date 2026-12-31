@@ -20,12 +20,13 @@
 
 use std::collections::HashSet;
 
-use h4_state::army::{Army, ArmyId, MapArmy, Slot, SLOTS};
+use h4_state::army::{Army, ArmyId, Boost, MapArmy, Slot, SLOTS};
 use h4_state::map::{Content, MapObject, ObjectId};
 use h4_state::town::{Town, DWELLINGS};
 use h4_state::{Color, GameState, Pos};
 
 use crate::armies::{self, Place};
+use crate::bonuses::{self, Gives};
 use crate::movement::{self, hostile, hostile_garrison, movement_left, Distances, MoveEvent};
 use crate::objects::{self, VisitEvent};
 use crate::random::GlobalRandom;
@@ -73,6 +74,14 @@ const GOLD_PER_EXPERIENCE: f64 = 4.;
 const MATERIAL_VALUE: [f64; 7] = [1., 100., 100., 200., 200., 200., 200.];
 /// What an artifact of each level is worth (`artifacts::LEVELS`).
 const ARTIFACT_VALUE: [f64; 4] = [500., 2000., 4000., 8000.];
+/// How much better a point of luck or morale makes an army until its next battle, as a part of
+/// its worth: the numbers of the game's own computer (`1192d0`, `1193f0`).
+const LUCK_POINT: f64 = 0.025;
+const MORALE_POINT: f64 = 0.007;
+/// The same for a hero with a spell from a fountain, and what a point of movement is worth in
+/// gold. Our guesses: enough to turn aside, not enough to cross the map for it.
+const HERO_SPELL: f64 = 0.1;
+const MOVEMENT_VALUE: f64 = 0.1;
 
 /// The thoughts of a computer player during one turn. Make a new one for every turn.
 #[derive(Debug, Default)]
@@ -90,15 +99,18 @@ pub struct MapAi {
 /// game gives far more experience than it is worth in a fight, so heroes count by our own
 /// rough measure.
 pub fn strength(army: &Army, tables: &Tables) -> f64 {
-    let worth = |s: &Slot| match s {
+    army.slots.iter().flatten().map(|member| worth(member, tables)).sum()
+}
+
+fn worth(member: &Slot, tables: &Tables) -> f64 {
+    match member {
         Slot::Creatures(c) => {
             let each = tables.creatures.get(c.creature).map_or(0, |c| c.experience);
             f64::from(c.count) * f64::from(each)
         }
         Slot::Hero(h) if h.dead => 0.,
         Slot::Hero(h) => HERO_STRENGTH * f64::from(h.level.max(1)),
-    };
-    army.slots.iter().flatten().map(worth).sum()
+    }
 }
 
 fn has_living_hero(army: &Army) -> bool {
@@ -470,6 +482,30 @@ fn object_value(state: &GameState, color: Color, army: &MapArmy, object: &MapObj
         Content::Teacher { .. } | Content::Shrine { .. } | Content::School { .. } => {
             if teachers::pupils(state, army.id, object.id, tables).is_empty() { 0. } else { 2500. }
         }
+        Content::Bonus(source) => {
+            let takers = bonuses::takers(&army.army, *source);
+            let helped: f64 = takers.iter().filter_map(|&slot| army.army.slots[slot].as_ref()).map(|m| worth(m, tables)).sum();
+            match bonuses::gives(*source) {
+                // The game's own computer reckons so: a point of luck is a fortieth of the army
+                // that gets it (`1192d0`), a point of morale 0.007 of it (`1193f0`).
+                Gives::UntilBattle(gifts) => {
+                    let part = |&(boost, amount): &(Boost, i32)| {
+                        f64::from(amount) * if boost == Boost::Luck { LUCK_POINT } else { MORALE_POINT }
+                    };
+                    helped * GOLD_PER_EXPERIENCE * gifts.iter().map(part).sum::<f64>()
+                }
+                Gives::LuckOrMorale => helped * GOLD_PER_EXPERIENCE * (LUCK_POINT + MORALE_POINT) / 2.,
+                // Ours. An army that still has it needn't come again, and one with nothing to
+                // do would stand at a watering hole every morning.
+                Gives::Movement { days, .. } if days < 7 || army.army.bonuses.iter().any(|b| b.has_from(*source)) => 0.,
+                Gives::Movement { amount, days } => f64::from(amount) * f64::from(days) * MOVEMENT_VALUE,
+            }
+        }
+        Content::HeroFountain { spells } => {
+            let drinkers = bonuses::drinkers(&army.army, spells);
+            let helped = drinkers.iter().filter_map(|&slot| army.army.slots[slot].as_ref()).map(|m| worth(m, tables));
+            helped.sum::<f64>() * GOLD_PER_EXPERIENCE * HERO_SPELL
+        }
         Content::Bank(bank) => {
             let treasure: f64 = (0..).zip(bank.materials).map(|(material, amount)| materials(material, amount)).sum();
             treasure + if hero { bank.artifacts.iter().map(|&a| artifact(a)).sum() } else { 0. }
@@ -533,7 +569,7 @@ pub fn visit(
 mod tests {
     use super::*;
     use crate::creatures::CreatureStats;
-    use h4_state::army::{Hero, Stack};
+    use h4_state::army::{BonusSource, Hero, Stack};
     use h4_state::map::{AdventureMap, Door};
     use h4_state::Player;
 
@@ -688,6 +724,24 @@ mod tests {
             visit(&mut g, id, chest, &tables, &mut GlobalRandom::new(1));
             assert!(g.object(chest).is_none(), "it is opened");
             assert_eq!(g.players[0].resources[0] == gold, learns);
+        }
+    }
+
+    /// Places that give a bonus are worth a visit only to who has something to gain there.
+    #[test]
+    fn drinks_from_a_fountain_once() {
+        let mut g = game();
+        let tables = tables();
+        let id = army(&mut g, Some(0), at(12, 12), 50);
+        // for heroes, and there are none; and for a day, which isn't worth the way
+        put(&mut g, at(12, 14), None, Content::HeroFountain { spells: vec![1] });
+        put(&mut g, at(14, 14), None, Content::Bonus(BonusSource::WateringHole));
+        assert_eq!(goal(&g), None);
+        for (pos, source) in [(at(12, 9), BonusSource::FountainOfFortune), (at(9, 12), BonusSource::Stables)] {
+            let object = put(&mut g, pos, None, Content::Bonus(source));
+            assert_eq!(goal(&g), Some(pos));
+            visit(&mut g, id, object, &tables, &mut GlobalRandom::new(1));
+            assert_eq!(goal(&g), None, "nothing more there");
         }
     }
 

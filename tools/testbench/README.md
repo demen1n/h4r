@@ -628,3 +628,16 @@ and a building; the answer is `crates/h4-rules/tests/town_buildings.tsv`.
 `hero_skills.py`: the skills offered to a hero (`32a9a0`), levels gained without a player
 (`32bc30`), the class that fits the skills (`337b80`) and the lowest level that explains them
 (`338250`); 1200 cases with made-up skill weights (`decomp/hero_skills.md`).
+
+```sh
+.venv/bin/python tools/testbench/map_bonuses.py --exe bin/heroes4.exe \
+  --out crates/h4-rules/tests/map_bonuses_vectors.tsv
+.venv/bin/python tools/testbench/hero_income.py --exe bin/heroes4.exe \
+  --out crates/h4-rules/tests/hero_income_vectors.tsv
+```
+
+`map_bonuses.py`: luck, morale, movement and spells that members of an army have for a while
+(`decomp/bonuses.md`). 600 random sequences of the exe's own operations on two stacks: a bonus
+until the battle, movement for some days, a new day, the end of a battle, merging the stacks.
+`hero_income.py`: what estates and mining bring on a day (`32d680`), 1200 cases
+(`decomp/economy.md`).
