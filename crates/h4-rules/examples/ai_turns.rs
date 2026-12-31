@@ -20,6 +20,7 @@ use h4_rules::map_battle::MapBattle;
 use h4_rules::obstacle_placement::ObstacleWeights;
 use h4_rules::random::GlobalRandom;
 use h4_rules::spells::SpellTable;
+use h4_rules::tables::Tables;
 use h4_state::army::{Army, Hero, Slot, Stack};
 use h4_state::map::AdventureMap;
 use h4_state::{GameState, Pos};
@@ -31,6 +32,7 @@ fn main() -> Result<(), String> {
     let table = |name: &str| Table::read(&read(&format!("table.{name}.h4d"))?, name).map_err(|e| e.to_string());
 
     let stats = creatures::in_enum_order(&creatures::from_table(&table("creatures")?)?)?;
+    let tables = Tables { creatures: stats.clone(), ..Tables::default() };
     let models = CombatHeaderTable::read(&read(CombatHeaderTable::RESOURCE)?).map_err(|e| e.to_string())?.entries;
     let weights = ObstacleWeights::from_table(&table("combat_obstacles")?);
     let spells = SpellTable::from_table(&table("Spells")?)?;
@@ -66,7 +68,7 @@ fn main() -> Result<(), String> {
         game.map.tile_mut(to).expect("the tile is on the map").terrain = (n % 8 + 1) as u8;
 
         let mut rng = GlobalRandom::new(n as u32 + 1);
-        let mut battle = MapBattle::begin(&game, attacker, defender, &stats, &files, &mut rng)?;
+        let mut battle = MapBattle::begin(&game, attacker, defender, &tables, &files, &mut rng)?;
         while battle.begin_turn()?.is_some() {
             // The same steps as `MapBattle::play_turn`, to see the decision.
             let started = Instant::now();

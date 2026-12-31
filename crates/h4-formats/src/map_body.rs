@@ -81,6 +81,9 @@ pub struct Placed {
     pub name: Option<String>,
     /// Garrison of towns, mines, garrisons.
     pub garrison: Option<Army>,
+    /// The garrison of this mine or gate has sworn to stay: it may neither retreat nor
+    /// surrender.
+    pub sworn: bool,
     /// What is built in a town.
     pub buildings: Option<TownBuildings>,
     /// What the map says of a town's mage guild; random towns say nothing.
@@ -362,6 +365,7 @@ fn read_placed(r: &mut Reader) -> Result<Placed> {
         owner: None,
         name: None,
         garrison: None,
+        sworn: false,
         buildings: None,
         guild: None,
         hero: None,
@@ -587,7 +591,8 @@ fn read_garrisonable(r: &mut Reader, p: &mut Placed) -> Result<()> {
     let owner = if v >= 1 { r.u8()? } else { 6 };
     p.owner = Some(owner);
     if v >= 2 && owner != 6 {
-        r.u8()?;
+        // The game keeps this byte (`+0xdc`) and looks at it when a battle begins (`3e6760`).
+        p.sworn = r.u8()? == 0;
     }
     if v >= 2 {
         for _ in 0..4 {

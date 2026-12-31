@@ -5,12 +5,14 @@
 
 use h4_formats::archive::Resources;
 use h4_rules::battle::state::{BattleState, BattleUnit, UnitKind};
-use h4_rules::battle::Side;
+use h4_rules::battle::{BattleResult, Side};
+use h4_rules::leaving::{Escape, Leaving};
 use h4_ui::{font_for_height, Button, ButtonLook, Ink, Layers, Screen, TextFont, Ui};
 use macroquad::prelude::*;
 
 use crate::portraits::{PortraitSize, Portraits};
 use crate::texts::Texts;
+use crate::windows::hero_name;
 
 /// Height of the main text; the names and headings are as high as their places (`2a9c30`).
 const TEXT_SIZE: u32 = 20;
@@ -70,7 +72,7 @@ impl ResultsWindow {
         clicked || is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::Escape)
     }
 
-    /// `by_hand`: the sides played by a person, to tell whose victory it is.
+    /// `refuge`: the name of the town a loser who left the battle went to. `by_hand`: the sides played by a person, to tell whose victory it is.
     #[allow(clippy::too_many_arguments)] // all of them are only read
     pub fn draw(
         &self,
@@ -79,28 +81,30 @@ impl ResultsWindow {
         texts: &Texts,
         portraits: &mut Portraits,
         battle: &BattleState,
-        winner: Option<Side>,
+        result: &BattleResult,
+        refuge: &str,
         by_hand: &[Side],
     ) {
+        let winner = result.winner;
         let corner = self.corner(screen);
         for name in ["background", "winner_frame", "loser_frame", "cut_scene_frame"] {
             self.layers.draw(screen, name, corner);
         }
         // the winner is at the left; if nobody is left both have lost
         let left = winner.unwrap_or(Side::Attacker);
-        let right = match left {
-            Side::Attacker => Side::Defender,
-            Side::Defender => Side::Attacker,
-        };
+        let right = left.other();
         let lost = by_hand.len() == 1 && winner != Some(by_hand[0]);
-        let text = match winner {
-            None => "both_died.combat",
-            Some(_) if lost => "player_loses_battle.combat",
-            Some(_) => "player_won_battle.combat",
+        let text = match (winner, result.escape) {
+            (None, _) => texts.get("both_died.combat").to_string(),
+            (_, Some(escape)) if lost => escape_text(texts, battle, right, &escape, refuge),
+            // the game says so of a surrender too, though it has other words for it
+            (_, Some(_)) => texts.get("enemy_retreats.combat").to_string(),
+            _ if lost => texts.get("player_loses_battle.combat").to_string(),
+            _ => texts.get("player_won_battle.combat").to_string(),
         };
         let place = |name: &str| self.layers.place(name).map(|r| r.offset(corner));
         if let Some(area) = place("combat_results_text") {
-            self.text.draw_centered(screen, texts.get(text), area, Ink::RAISED);
+            self.text.draw_centered(screen, &text, area, Ink::RAISED);
         }
         for (name, font) in &self.headings {
             let key = match *name {
@@ -121,7 +125,11 @@ impl ResultsWindow {
                 portraits.draw(res, screen, leader, PortraitSize::Large, area.point() + area.size() / 2.);
             }
             if let Some(area) = place(rings) {
-                self.draw_losses(res, screen, portraits, battle, side, area);
+                // heroes who got away are alive again
+                let heroes_saved = side == right && result.escape.is_some();
+                let mut lost = losses(battle, side);
+                lost.retain(|(unit, _)| !heroes_saved || unit.creature().is_some());
+                self.draw_losses(res, screen, portraits, lost, area);
             }
         }
         // over the portraits, which reach under the frames
@@ -136,8 +144,7 @@ impl ResultsWindow {
         res: &Resources,
         screen: &Screen,
         portraits: &mut Portraits,
-        battle: &BattleState,
-        side: Side,
+        losses: Vec<(&BattleUnit, i32)>,
         area: Rect,
     ) {
         let (columns, rows) = RINGS;
@@ -145,7 +152,7 @@ impl ResultsWindow {
             (area.w - RING_CELL) / (columns - 1) as f32,
             (area.h - RING_CELL) / (rows - 1) as f32,
         );
-        for (i, (unit, lost)) in losses(battle, side).into_iter().take(columns * rows).enumerate() {
+        for (i, (unit, lost)) in losses.into_iter().take(columns * rows).enumerate() {
             let cell = (area.point() + vec2((i % columns) as f32, (i / columns) as f32) * step).floor();
             if let Some(place) = self.rings.place("portrait") {
                 portraits.draw(res, screen, unit, PortraitSize::Small, cell + place.point() + place.size() / 2.);
@@ -163,6 +170,21 @@ impl ResultsWindow {
             }
         }
     }
+}
+
+/// What the loser reads who has left the battle (`2abbe0`).
+fn escape_text(texts: &Texts, battle: &BattleState, side: Side, escape: &Escape, refuge: &str) -> String {
+    if escape.how == Leaving::Surrender {
+        return texts.fill("player_surrenders.combat", &[("town_name", refuge)]);
+    }
+    let heroes = battle.units().iter().filter(|u| u.side == side).filter_map(|u| match &u.kind {
+        UnitKind::Hero { hero, .. } => Some(hero_name(hero)),
+        UnitKind::Creature { .. } => None,
+    });
+    let names: Vec<&str> = heroes.collect();
+    let key = if names.len() == 1 { "one_hero_retreats.combat" } else { "player_retreats.combat" };
+    let names = names.join(", ");
+    texts.fill(key, &[("hero_names", &names), ("hero_name", &names), ("town_name", refuge)])
 }
 
 /// Everybody a side has lost creatures of, and how many, in the order of the army's slots.

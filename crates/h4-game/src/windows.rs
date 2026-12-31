@@ -514,6 +514,12 @@ fn is_library(b: usize) -> bool {
     (building::MAGE_GUILD_1..building::MAGE_GUILD_1 + LEVELS).contains(&b) || building::LIBRARIES.contains(&b)
 }
 
+/// Its name; the kind of a town that has none.
+pub fn town_name(town: &Town) -> &str {
+    let kind = TOWN_TYPES.get(town.town_type).copied().unwrap_or("town");
+    if town.name.is_empty() { kind } else { &town.name }
+}
+
 fn town_title(town: &Town) -> String {
     let kind = TOWN_TYPES.get(town.town_type).copied().unwrap_or("town");
     if town.name.is_empty() { kind.to_string() } else { format!("{} ({kind})", town.name) }
@@ -641,7 +647,7 @@ pub fn standing_line(state: &GameState) -> String {
 }
 
 /// The name of a hero. Only our own test hero has none.
-fn hero_name(hero: &Hero) -> &str {
+pub fn hero_name(hero: &Hero) -> &str {
     if hero.name.is_empty() { "a hero" } else { &hero.name }
 }
 

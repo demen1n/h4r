@@ -81,7 +81,7 @@ fn left(members: &[(i32, i32)]) -> [Option<Left>; SLOTS] {
 }
 
 fn win(state: &mut GameState, a: ArmyId, d: ArmyId, ours: &[(i32, i32)], theirs: usize) -> Aftermath {
-    let result = BattleResult { winner: Some(Side::Attacker), left: [left(ours), left(&vec![(0, 0); theirs])] };
+    let result = BattleResult { winner: Some(Side::Attacker), left: [left(ours), left(&vec![(0, 0); theirs])], escape: None };
     settle(state, a, d, &result, &tables()).unwrap()
 }
 
@@ -137,7 +137,7 @@ fn spent_magic_is_spent_for_the_dead_too() {
         let (mut state, a, d) = game(vec![Slot::Hero(mage), stack("squire", 10)], vec![stack("orc", 1)]);
         let mut left = [left(&[(count, 0), (10, 0)]), left(&[(0, 0)])];
         left[0][0] = Some(Left { count, wounds: 0, spell_points: points });
-        settle(&mut state, a, d, &BattleResult { winner: Some(Side::Attacker), left }, &tables()).unwrap();
+        settle(&mut state, a, d, &BattleResult { winner: Some(Side::Attacker), left, escape: None }, &tables()).unwrap();
         let mage = hero_at(&state, a, 0);
         assert_eq!((mage.dead, mage.spell_points), (count == 0, points));
     }
@@ -153,7 +153,7 @@ fn the_first_living_hero_takes_the_things_of_the_beaten() {
     dead.dead = true;
     let (mut state, a, d) = game(vec![Slot::Hero(dead), hero(1, &[])], theirs);
     let left = Some(Left { count: 1, wounds: 0, spell_points: 0 });
-    let mut result = BattleResult { winner: Some(Side::Attacker), left: [[None; SLOTS]; 2] };
+    let mut result = BattleResult { winner: Some(Side::Attacker), left: [[None; SLOTS]; 2], escape: None };
     result.left[0][1] = left;
     result.left[1][0] = Some(Left { count: 0, wounds: 0, spell_points: 0 });
     let after = settle(&mut state, a, d, &result, &tables()).unwrap();
@@ -231,7 +231,7 @@ fn necromancy_raises_the_killed() {
 #[test]
 fn a_draw_removes_both_armies() {
     let (mut state, a, d) = game(vec![hero(1, &[])], vec![stack("orc", 20)]);
-    let result = BattleResult { winner: None, left: [left(&[(0, 0)]), left(&[(0, 0)])] };
+    let result = BattleResult { winner: None, left: [left(&[(0, 0)]), left(&[(0, 0)])], escape: None };
     let after = settle(&mut state, a, d, &result, &tables()).unwrap();
     assert_eq!((after.winner, after.experience, after.removed), (None, 0, vec![a, d]));
     assert!(state.armies.is_empty());
@@ -242,10 +242,10 @@ fn a_result_that_does_not_fit_changes_nothing() {
     let (mut state, a, d) = game(vec![stack("squire", 3)], vec![stack("orc", 20)]);
     let before = state.clone();
     for ours in [&[(4, 0)][..], &[(3, 0), (1, 0)]] {
-        let result = BattleResult { winner: Some(Side::Attacker), left: [left(ours), left(&[(0, 0)])] };
+        let result = BattleResult { winner: Some(Side::Attacker), left: [left(ours), left(&[(0, 0)])], escape: None };
         assert!(settle(&mut state, a, d, &result, &tables()).is_err());
     }
-    let result = BattleResult { winner: None, left: Default::default() };
+    let result = BattleResult { winner: None, left: Default::default(), escape: None };
     assert!(settle(&mut state, a, a, &result, &tables()).is_err());
     assert_eq!(state, before);
 }

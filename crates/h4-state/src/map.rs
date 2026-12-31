@@ -110,6 +110,9 @@ pub struct MapObject {
     pub blocks: Vec<Pos>,
     /// Where armies can enter it. Empty: nobody can.
     pub doors: Vec<Door>,
+    /// The garrison the map put here has sworn to stay: it neither retreats nor surrenders.
+    /// Only mines and gates have such, until somebody takes them.
+    pub sworn: bool,
     pub content: Content,
 }
 

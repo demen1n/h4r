@@ -129,6 +129,7 @@ mod tests {
             map_index: None,
             blocks: Vec::new(),
             doors: Vec::new(),
+            sworn: false,
             content: Content::Town(Town {
                 name: String::new(),
                 town_type: 0,

@@ -209,6 +209,7 @@ pub fn from_map(
                     map_index: Some(i),
                     blocks,
                     doors,
+                    sworn: p.sworn,
                     content,
                 });
                 towns::set_garrison(&mut state, id, garrison);

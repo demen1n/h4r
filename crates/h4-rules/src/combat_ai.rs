@@ -271,6 +271,35 @@ fn promise(battle: &BattleState, tried: &BattleState, after: &AfterHit, side: Si
     good * ours * share * worth(target)
 }
 
+/// Whether it is time to leave the battle, if one can. As in the game (`1e1bc0`) the enemy is
+/// twice as strong, and the end is near; how the game foresees that isn't ported (#127). Here:
+/// one more round of the enemy's blows takes about all the hit points that are left.
+pub fn is_hopeless(battle: &BattleState, side: Side) -> bool {
+    // attack and defense in the units of the creature table; blows grow with one and shrink
+    // with the other
+    let blow = |u: &BattleUnit| match &u.kind {
+        UnitKind::Creature { stats, .. } => f64::from(stats.damage_low + stats.damage_high) / 2. * f64::from(stats.attack),
+        UnitKind::Hero { stats, .. } => {
+            f64::from(stats.damage_low + stats.damage_high) / 2. * f64::from(stats.attack.melee.max(stats.attack.ranged)) * 10.
+        }
+    };
+    let defense = |u: &BattleUnit| match &u.kind {
+        UnitKind::Creature { stats, .. } => f64::from(stats.defense),
+        UnitKind::Hero { stats, .. } => f64::from(stats.defense.melee) * 10.,
+    };
+    let (mut worths, mut blows, mut endurance) = ([0.; 2], 0., 0.);
+    for unit in battle.units().iter().filter(|u| u.alive()) {
+        if unit.controller() == side {
+            worths[0] += worth(unit);
+            endurance += f64::from(unit.total_hits().unwrap_or(0)) * defense(unit);
+        } else {
+            worths[1] += worth(unit);
+            blows += blow(unit) * f64::from(unit.body.count);
+        }
+    }
+    worths[1] >= worths[0] * 2. && blows >= endurance
+}
+
 /// What our units are worth minus what the enemy's are.
 fn balance(battle: &BattleState, side: Side) -> f64 {
     battle.units().iter().map(|u| if u.side == side { worth(u) } else { -worth(u) }).sum()

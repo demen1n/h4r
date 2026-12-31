@@ -14,6 +14,9 @@ pub struct Help {
     pub text: String,
 }
 
+/// Varieties of mines in `table.Adventure Object`, by material.
+const MINES: [&str; 7] = ["gold_mine", "sawmill", "ore_pit", "crystal_mine", "sulfur_mine", "alchemists_lab", "gem_mine"];
+
 pub struct Texts {
     strings: StringTable,
     /// By window and element, both in lower case.
@@ -22,6 +25,8 @@ pub struct Texts {
     artifacts: Vec<Option<Help>>,
     /// Names of spells by keyword, in lower case.
     spells: HashMap<String, String>,
+    /// Texts about objects of the map, by kind, variety (may be empty) and key, in lower case.
+    objects: HashMap<[String; 3], String>,
 }
 
 impl Texts {
@@ -38,13 +43,34 @@ impl Texts {
         let (keyword, name) = (column("Keyword")?, column("Name")?);
         let spells = table.data_rows().iter().filter_map(|row| Some((row.get(keyword)?.trim().to_lowercase(), row.get(name)?.clone())));
         let artifacts = artifact_help(&Table::read(&read("table.Artifacts.h4d")?, "table.Artifacts").map_err(|e| e.to_string())?)?;
-        Ok(Texts { strings, artifacts, help: help.collect(), spells: spells.collect() })
+        let table = Table::read(&read("table.Adventure Object.h4d")?, "table.Adventure Object").map_err(|e| e.to_string())?;
+        let objects = table.rows.into_iter().filter_map(|row| {
+            let [kind, variety, _, key, text] = <[String; 5]>::try_from(row.into_iter().take(5).collect::<Vec<_>>()).ok()?;
+            Some(([kind, variety, key].map(|s| s.trim().to_lowercase()), text))
+        });
+        Ok(Texts { objects: objects.collect(), strings, artifacts, help: help.collect(), spells: spells.collect() })
     }
 
     /// The text of a key, such as `victorious.combat`. A key the game's files don't have
     /// shows itself: better than nothing on the screen.
     pub fn get<'a>(&'a self, key: &'a str) -> &'a str {
         self.strings.get(key).unwrap_or(key)
+    }
+
+    /// The same with names and numbers put in: `values` are `("town_name", "Rapax")`. The game
+    /// writes a capital letter in the place of a name that begins a sentence.
+    pub fn fill(&self, key: &str, values: &[(&str, &str)]) -> String {
+        fill(self.get(key), values)
+    }
+
+    /// A text about an object of the map, such as `mine`, any variety (empty), `initial`.
+    pub fn object<'a>(&'a self, kind: &str, variety: &str, key: &'a str) -> &'a str {
+        self.objects.get(&[kind.to_string(), variety.to_string(), key.to_lowercase()]).map_or(key, String::as_str)
+    }
+
+    /// The name of a mine by its material.
+    pub fn mine(&self, material: usize) -> &str {
+        MINES.get(material).map_or("mine", |variety| self.object("mine", variety, "name"))
     }
 
     /// The hint for an element of a window, such as `combat_screen`, `wait`.
@@ -63,6 +89,16 @@ impl Texts {
     }
 }
 
+fn fill(text: &str, values: &[(&str, &str)]) -> String {
+    let mut text = text.to_string();
+    for (name, value) in values {
+        let mut capital = name.to_string();
+        capital[..1].make_ascii_uppercase();
+        text = text.replace(&format!("%{name}"), value).replace(&format!("%{capital}"), value);
+    }
+    text
+}
+
 fn artifact_help(table: &Table) -> Result<Vec<Option<Help>>, String> {
     let column = |title: &str| table.column(title).ok_or_else(|| format!("table.Artifacts has no column {title:?}"));
     let (keyword, name, text) = (column("Keyword")?, column("Name")?, column("Help Text")?);
@@ -71,4 +107,16 @@ fn artifact_help(table: &Table) -> Result<Vec<Option<Help>>, String> {
         Some(Help { name: row.get(name)?.clone(), text: row.get(text)?.clone() })
     };
     Ok(artifacts::KEYWORDS.iter().map(help).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fill;
+
+    #[test]
+    fn names_go_into_texts() {
+        let values = [("hero_name", "Tawni"), ("town_name", "Rapax")];
+        assert_eq!(fill("%Hero_name flees to %town_name.", &values), "Tawni flees to Rapax.");
+        assert_eq!(fill("nothing to fill", &values), "nothing to fill");
+    }
 }

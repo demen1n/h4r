@@ -13,6 +13,7 @@ use h4_rules::creatures::{self, KEYWORDS};
 use h4_rules::map_battle::MapBattle;
 use h4_rules::random::GlobalRandom;
 use h4_rules::spells::{self, SpellTable};
+use h4_rules::tables::Tables;
 use h4_state::army::{Army, Hero, Slot, Stack};
 use h4_state::map::AdventureMap;
 use h4_state::{GameState, Pos};
@@ -133,7 +134,7 @@ fn fight(known: &[&str], summoners: bool) -> Option<([usize; 256], usize, usize)
         let (from, to) = (Pos { level: 0, row: 2, col: 2 }, Pos { level: 0, row: 2, col: 7 });
         let ours = game.add_army(Some(0), from, army(n, "archangel"));
         let theirs = game.add_army(Some(1), to, army(n + 11, "phoenix"));
-        let mut battle = MapBattle::begin(&game, ours, theirs, &stats, &files, &mut GlobalRandom::new(n as u32)).unwrap();
+        let mut battle = MapBattle::begin(&game, ours, theirs, &Tables { creatures: stats.clone(), ..Tables::default() }, &files, &mut GlobalRandom::new(n as u32)).unwrap();
         if !summoners {
             // Something to steal from the start.
             for unit in battle.battle.units().iter().map(|u| u.id).collect::<Vec<_>>() {
