@@ -90,8 +90,10 @@ pub struct MapHeader {
     /// Custom texts; `None` means the game's default text.
     pub loss_text: Option<String>,
     pub victory_text: Option<String>,
-    /// From version 25 on (`true` before). Meaning unknown.
-    pub unknown_flag_a: bool,
+    /// From version 25 on (`true` before): the only team with towns wins after some days
+    /// (`d15c0` puts it where the victory check `c4c30` looks). The maps without it all have
+    /// a victory of their own ("Catch all six wumpuses").
+    pub standard_victory: bool,
     /// From version 24 on. Two optional scenes, probably intro and ending.
     pub cut_scenes: [Option<CutScene>; 2],
     /// From version 27 on; free text, maps use it for author and version notes.
@@ -325,7 +327,7 @@ impl MapHeader {
 
         let loss_text = if r.u8()? != 0 { Some(str16(&mut r)?) } else { None };
         let victory_text = if r.u8()? != 0 { Some(str16(&mut r)?) } else { None };
-        let unknown_flag_a = if version >= 25 { r.u8()? != 0 } else { true };
+        let standard_victory = if version >= 25 { r.u8()? != 0 } else { true };
         let mut cut_scenes = [None, None];
         if version >= 24 {
             for scene in cut_scenes.iter_mut() {
@@ -350,7 +352,7 @@ impl MapHeader {
             teams,
             loss_text,
             victory_text,
-            unknown_flag_a,
+            standard_victory,
             cut_scenes,
             notes,
             unknown_flag_b,

@@ -9,7 +9,7 @@
 use h4_state::army::{Army, Hero, Slot, EQUIPMENT};
 
 use crate::artifacts::ArtifactInfo;
-use crate::hero_stats::keep_health_share;
+use crate::hero_stats::keep_wounds;
 
 const LEFT_RING: usize = 3;
 const FIRST_MISC: usize = 4;
@@ -61,7 +61,7 @@ fn free_place(hero: &Hero, artifact: usize, artifacts: &[ArtifactInfo]) -> Optio
 /// goes into the backpack.
 pub fn give(hero: &mut Hero, artifact: usize, artifacts: &[ArtifactInfo]) {
     match free_place(hero, artifact, artifacts) {
-        Some(place) => keep_health_share(hero, |hero| hero.equipped[place] = Some(artifact)),
+        Some(place) => keep_wounds(hero, |hero| hero.equipped[place] = Some(artifact)),
         None => hero.backpack.push(artifact),
     }
 }
@@ -74,7 +74,7 @@ pub fn put_on(hero: &mut Hero, index: usize, artifacts: &[ArtifactInfo]) -> bool
     let place = free_place(hero, artifact, artifacts).or(places(artifact, artifacts).first().copied());
     let Some(place) = place else { return false };
     let other = also_empty(hero, artifact, place, artifacts);
-    keep_health_share(hero, |hero| {
+    keep_wounds(hero, |hero| {
         hero.backpack.remove(index);
         let in_the_way = [Some(place), other].into_iter().flatten().filter_map(|p| hero.equipped[p].take());
         let in_the_way: Vec<usize> = in_the_way.collect();
@@ -87,7 +87,7 @@ pub fn put_on(hero: &mut Hero, index: usize, artifacts: &[ArtifactInfo]) -> bool
 /// Take off what is worn at `place`, into the backpack. False if nothing is there.
 pub fn take_off(hero: &mut Hero, place: usize) -> bool {
     let Some(artifact) = hero.equipped.get(place).copied().flatten() else { return false };
-    keep_health_share(hero, |hero| {
+    keep_wounds(hero, |hero| {
         hero.equipped[place] = None;
         hero.backpack.push(artifact);
     });
@@ -153,6 +153,36 @@ mod tests {
         assert!(put_on(&mut hero, 0, &table()));
         assert_eq!((hero.equipped[LEFT_HAND], hero.equipped[RIGHT_HAND]), (None, Some(BOTH_HANDS)));
         assert_eq!(hero.backpack, [LEFT_HAND]);
+    }
+
+    /// The exe's answers for the helm of power and the ring of health, `decomp/artifacts.md`.
+    #[test]
+    fn wounds_stay_when_things_change() {
+        const HELM: usize = 85;
+        const RING_OF_HEALTH: usize = 151;
+        let mut table = vec![ArtifactInfo { level: 0, slot: RING, allowed_by_default: true }; RING_OF_HEALTH + 1];
+        table[HELM].slot = 0;
+        let full = |hero: &Hero| crate::hero_stats::stats_of_hero(hero).unwrap().hit_points;
+        for (thing, place, with, without) in [(HELM, 0, 110, 110), (RING_OF_HEALTH, RIGHT_RING, 165, 110)] {
+            for wounds in [1, 37, 109] {
+                let mut hero = Hero::new(0, true);
+                hero.level = 2;
+                give(&mut hero, thing, &table);
+                hero.wounds = wounds;
+                assert_eq!(full(&hero), with);
+                assert!(take_off(&mut hero, place));
+                assert_eq!((full(&hero), hero.wounds), (without, wounds), "{thing} off");
+                assert!(put_on(&mut hero, 0, &table));
+                assert_eq!((full(&hero), hero.wounds), (with, wounds), "{thing} on");
+            }
+        }
+        // more wounds than health without the ring: our own rule, one hit point is left
+        let mut hero = Hero::new(0, true);
+        hero.level = 2;
+        give(&mut hero, RING_OF_HEALTH, &table);
+        hero.wounds = 140;
+        assert!(take_off(&mut hero, RIGHT_RING));
+        assert_eq!(hero.wounds, 109);
     }
 
     #[test]

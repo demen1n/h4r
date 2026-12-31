@@ -216,7 +216,20 @@ pub fn from_map(
         }
     }
     prepare_heroes(&mut state, tables, rng);
+    state.standard_victory = standard_victory(map, &state);
     Ok(state)
+}
+
+/// Whether the only team with towns wins on this map (`d15c0`). The map maker can turn that
+/// off; the game does so itself if at the start a person's team is the only one with towns, or
+/// if no color open to people has any: such a map has to be won some other way.
+fn standard_victory(map: &MapFile, state: &GameState) -> bool {
+    let has_town = |color| state.objects.iter().any(|o| o.owner == Some(color) && matches!(o.content, Content::Town(_)));
+    let owners: Vec<&Player> = state.players.iter().filter(|p| has_town(p.color)).collect();
+    let one_team = owners.iter().all(|p| p.team == owners[0].team);
+    let already_alone = one_team && owners.iter().any(|p| p.human);
+    let open_to_people = |p: &&Player| map.header.players.iter().any(|slot| slot.color == p.color && slot.playable);
+    map.header.standard_victory && !already_alone && owners.iter().any(open_to_people)
 }
 
 /// The school (life, order, death, chaos, nature) and the spell level (1..=5) of a shrine.

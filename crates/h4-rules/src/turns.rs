@@ -38,23 +38,30 @@ pub enum TurnEvent {
 
 /// Get a game made by `new_game::from_map` ready for day 1: every army gets its
 /// movement. (In the game a fresh stack starts with its movement already set.)
-pub fn begin_game(state: &mut GameState, creatures: &[CreatureStats]) {
+///
+/// Also looks at once how the players stand, so that it doesn't depend on when the first
+/// battle or visit happens to make somebody look.
+pub fn begin_game(state: &mut GameState, creatures: &[CreatureStats]) -> Vec<StandingEvent> {
     for army in &mut state.armies {
         movement::refresh_movement(army, creatures);
     }
+    standing::update(state)
 }
 
 /// The current player ends their turn. The next player still in the game moves next; if
 /// there is none after them, a new day begins and the first player still in the game
-/// moves.
+/// moves. Nothing happens once the game is over.
 pub fn end_turn(state: &mut GameState, tables: &Tables, rng: &mut GlobalRandom) -> Vec<TurnEvent> {
     let mut events = Vec::new();
+    if state.standing.is_over() {
+        return events;
+    }
     let next = (state.current_player + 1..state.players.len()).find(|&i| state.players[i].alive);
     let player = match next {
         Some(p) => p,
         None => {
             new_day(state, tables, rng, &mut events);
-            // with nobody left alive the turn stays where it is
+            // somebody is alive as long as the game goes on
             (0..state.players.len()).find(|&i| state.players[i].alive).unwrap_or(state.current_player)
         }
     };
@@ -176,7 +183,8 @@ mod tests {
         g.players[1].alive = false;
         let mine = g.add_army(Some(0), Pos { level: 0, row: 1, col: 1 }, Army::of(&[Stack { creature: 0, count: 5 }]));
         let wild = g.add_army(None, Pos { level: 0, row: 6, col: 6 }, Army::of(&[Stack { creature: 0, count: 70 }]));
-        begin_game(&mut g, stats);
+        g.add_army(Some(2), Pos { level: 0, row: 4, col: 4 }, Army::of(&[Stack { creature: 0, count: 5 }]));
+        assert_eq!(begin_game(&mut g, stats), []);
         let full = movement::movement_left(g.army(mine).unwrap(), stats);
         assert!(full > 0);
         movement::spend_movement(g.army_mut(mine).unwrap(), stats, 500);

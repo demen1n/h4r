@@ -13,6 +13,7 @@ use h4_rules::movement;
 use h4_rules::new_game::{self, Footprint, GameSetup, NewGameError};
 use h4_rules::placement::{place_random_objects, Placements, Setup};
 use h4_rules::random::GlobalRandom;
+use h4_rules::standing::StandingEvent;
 use h4_rules::tables::Tables;
 use h4_rules::turns;
 use h4_rules::towns::{building, building::GRAIL};
@@ -68,6 +69,7 @@ fn states_of_all_maps() {
     let (mut armies, mut blocked_tiles, mut towns, mut odd_towns) = (0, 0, 0, 0);
     let mut on_objects = Vec::new();
     let (mut heroes, mut with_spells) = (0, 0);
+    let mut standard = 0;
     let (mut paths, mut unreachable_monsters) = (0, 0);
     let (mut grown, mut neutrals) = (0_i64, 0_i64);
     for path in &files {
@@ -154,7 +156,15 @@ fn states_of_all_maps() {
         // a way to the nearest monster on its level if there is one; each step of the way
         // touches the one before and can be entered.
         let mut state = state;
-        turns::begin_game(&mut state, stats);
+        let standing = turns::begin_game(&mut state, stats);
+        // where a team starts as the only one with towns, that is no victory
+        if standing.iter().any(|e| matches!(e, StandingEvent::AloneWithTowns { .. })) {
+            failures.push(format!("{name}: the countdown runs from the start"));
+        }
+        if !standing.is_empty() || (map.header.standard_victory && !state.standard_victory) {
+            println!("{name}: standard victory {} -> {}, {standing:?}", map.header.standard_victory, state.standard_victory);
+        }
+        standard += usize::from(state.standard_victory);
         for a in state.armies.iter().filter(|a| a.owner.is_some() && a.garrison_of.is_none()) {
             let full = movement::max_movement(&a.army, stats);
             // twice as much with the best Pathfinding and boots
@@ -215,6 +225,7 @@ fn states_of_all_maps() {
         }
     }
     println!("{heroes} heroes, {with_spells} know spells");
+    println!("the only team with towns wins on {standard} maps");
     println!("{} maps, {armies} armies, {blocked_tiles} blocked tiles", files.len());
     println!("{towns} towns, {odd_towns} with a building of another town type");
     println!("{} armies stand on a blocking object: {on_objects:?}", on_objects.len());

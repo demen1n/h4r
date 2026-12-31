@@ -70,8 +70,8 @@ pub enum Window {
     Guild { town: ObjectId, page: usize },
     /// Who can be hired in the tavern of a town.
     Tavern { town: ObjectId, guest: Guest },
-    /// Somebody has won.
-    End { team: u8 },
+    /// The game is over; without a team nobody has won.
+    End { winner: Option<u8> },
 }
 
 /// What the player wants from the open window.
@@ -226,7 +226,7 @@ impl WindowArt {
                 let armies = armies.map_or(Vec::new(), |color| special_buildings::guests(scene.state, town, color));
                 self.show_heroes(living_heroes(scene, &armies), title, scene, ui, corner)
             }
-            Window::End { team } => show_end(team, scene, ui, corner),
+            Window::End { winner } => show_end(winner, scene, ui, corner),
         };
         ui.cover(ui.screen.top_band(ui.screen.size.y));
         order
@@ -596,12 +596,15 @@ pub fn gem_effect(gem: Gem) -> &'static str {
 }
 
 /// Who has won, and how everybody stands.
-fn show_end(team: u8, scene: &Scene, ui: &mut Ui, corner: Vec2) -> Option<WindowOrder> {
+fn show_end(winner: Option<u8>, scene: &Scene, ui: &mut Ui, corner: Vec2) -> Option<WindowOrder> {
     let state = scene.state;
     let area = Rect::new(corner.x + 120., corner.y + 100., 560., 380.);
     ui.screen.fill(area, PANEL);
-    let winners: Vec<&str> = state.players.iter().filter(|p| p.team == team).map(|p| color_name(p.color)).collect();
-    let title = format!("Victory of {} on day {}", winners.join(", "), state.day);
+    let winners: Vec<&str> = state.players.iter().filter(|p| Some(p.team) == winner).map(|p| color_name(p.color)).collect();
+    let title = match winner {
+        Some(_) => format!("Victory of {} on day {}", winners.join(", "), state.day),
+        None => format!("Nobody is left on day {}", state.day),
+    };
     scene.fonts.title.draw_centered(&ui.screen, &title, Rect::new(area.x, area.y + 15., area.w, 40.), Ink::light(YELLOW));
     for (i, player) in state.players.iter().enumerate() {
         let color = Some(player.color);
@@ -615,7 +618,7 @@ fn show_end(team: u8, scene: &Scene, ui: &mut Ui, corner: Vec2) -> Option<Window
             state.armies.iter().filter(|a| a.owner == color).count(),
             player.resources[0],
         );
-        let ink = Ink::light(if player.team == team { GREEN } else { LIGHTGRAY });
+        let ink = Ink::light(if Some(player.team) == winner { GREEN } else { LIGHTGRAY });
         scene.fonts.text.draw(&ui.screen, &line, vec2(area.x + 30., area.y + 80. + i as f32 * 28.), ink);
     }
     let ok = Rect::new(area.x + 180., area.y + 325., 200., 34.);
@@ -633,6 +636,7 @@ pub fn standing_line(state: &GameState) -> String {
             format!("only {} has towns: victory in {days_left} days", team_name(team))
         }
         Standing::Won { team } => format!("the game is over, {} has won", team_name(team)),
+        Standing::NobodyLeft => "the game is over, nobody is left".into(),
     }
 }
 

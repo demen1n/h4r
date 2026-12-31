@@ -40,7 +40,7 @@ use h4_rules::towns::building::{ARENA, GROVE, TRAINING_GROUNDS};
 use h4_rules::towns::{self, TownError};
 use h4_state::army::{ArmyId, Hero, Slot, Stack, SLOTS};
 use h4_state::map::{Content, ObjectId};
-use h4_state::{GameState, Standing};
+use h4_state::GameState;
 use h4_ui::Ui;
 use macroquad::prelude::show_mouse;
 
@@ -158,9 +158,7 @@ impl Play {
         looks: &ArmyLooks,
     ) -> Play {
         // a loaded game is under way
-        if fresh {
-            turns::begin_game(&mut state, &tables.creatures);
-        }
+        let standing = if fresh { turns::begin_game(&mut state, &tables.creatures) } else { Vec::new() };
         let mut play = Play {
             state,
             tables,
@@ -182,6 +180,10 @@ impl Play {
             message: String::new(),
         };
         play.rebuild_figures(actors, looks);
+        for event in standing {
+            play.tell_standing(event);
+            play.news.push(std::mem::take(&mut play.message));
+        }
         play.begin_turn();
         play.ask_for_skill();
         play
@@ -402,7 +404,7 @@ impl Play {
     }
 
     pub fn is_over(&self) -> bool {
-        matches!(self.state.standing, Standing::Won { .. })
+        self.state.standing.is_over()
     }
 
     /// A person is asked before attacking a creature bank, once: its guards don't show
@@ -516,7 +518,11 @@ impl Play {
             StandingEvent::Interrupted { .. } => "both sides have towns again".into(),
             StandingEvent::AloneWithTowns { .. } => standing_line(&self.state),
             StandingEvent::Won { team } => {
-                self.window = Some(Window::End { team });
+                self.window = Some(Window::End { winner: Some(team) });
+                standing_line(&self.state)
+            }
+            StandingEvent::NobodyLeft => {
+                self.window = Some(Window::End { winner: None });
                 standing_line(&self.state)
             }
         };
