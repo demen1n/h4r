@@ -62,9 +62,19 @@ pub struct MapObject {
 #[derive(Debug, Clone)]
 pub enum ObjectKind {
     /// A creature army or hero walking on the map (`t_army`).
-    Army { owner: u8, army: Army, events: OwnedEvents },
+    /// `patrol` is `None` if the map says nothing about it.
+    Army { owner: u8, army: Army, events: OwnedEvents, patrol: Option<Patrol> },
     /// Anything placed from an `adv_object.*` model.
     Placed(Placed),
+}
+
+/// What the map maker told an army to do while nobody commands it (rva `123a10`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Patrol {
+    /// As in the file: 0 guards its place, 1 wanders. The editor offers nothing else.
+    pub kind: i8,
+    /// How far from its place it goes, in tiles; negative for "no limit".
+    pub radius: i8,
 }
 
 #[derive(Debug, Clone)]
@@ -97,6 +107,8 @@ pub struct Placed {
     /// peasant's experience (the game multiplies them by it, rva `3f38a0`). `None` means
     /// the default range for the monster's level.
     pub monster_range: Option<(i32, i32)>,
+    /// How a random monster patrols, if the map says it.
+    pub patrol: Option<Patrol>,
     /// Primary skills a random teacher may teach, bit i = skill i (tactics, combat,
     /// scouting, nobility, then the five magic schools); `None` = all nine (`0x1ff`, the
     /// default of `t_random_altar`, rva `2dcf0`).
@@ -294,7 +306,19 @@ fn read_objects(r: &mut Reader) -> Result<Vec<MapObject>> {
     Ok(objects)
 }
 
-/// The map reader of `t_army` (rva `523a10`), versions up to 9.
+/// The two bytes of the patrol settings, behind a flag.
+fn read_patrol(r: &mut Reader) -> Result<Option<Patrol>> {
+    if r.u8()? == 0 {
+        return Ok(None);
+    }
+    read_patrol_settings(r).map(Some)
+}
+
+fn read_patrol_settings(r: &mut Reader) -> Result<Patrol> {
+    Ok(Patrol { kind: r.u8()? as i8, radius: r.u8()? as i8 })
+}
+
+/// The map reader of `t_army` (rva `123a10`), versions up to 9.
 fn read_map_army(r: &mut Reader) -> Result<ObjectKind> {
     let at = r.pos;
     let version = r.u16()?;
@@ -306,18 +330,19 @@ fn read_map_army(r: &mut Reader) -> Result<ObjectKind> {
         return bad(format!("map army version {version} (not seen in maps yet) at {at:#x}"));
     }
     let army = read_army(r)?;
-    // patrol settings: two bytes, since version 5 behind a flag
-    if version == 4 || (version >= 5 && r.u8()? != 0) {
-        r.u8()?;
-        r.u8()?;
-    }
+    let patrol = match version {
+        // its armies wander (constructor `120270`)
+        ..=3 => Some(Patrol { kind: 1, radius: -1 }),
+        4 => Some(read_patrol_settings(r)?),
+        _ => read_patrol(r)?,
+    };
     let events = if version >= 6 { read_owned_events(r, 3)? } else { OwnedEvents::default() };
     for v in 7..=9 {
         if version >= v {
             r.u8()?;
         }
     }
-    Ok(ObjectKind::Army { owner, army, events })
+    Ok(ObjectKind::Army { owner, army, events, patrol })
 }
 
 /// Object types whose map reader is the base one (that of `t_adventure_object`,
@@ -371,6 +396,7 @@ fn read_placed(r: &mut Reader) -> Result<Placed> {
         hero: None,
         random_link: None,
         monster_range: None,
+        patrol: None,
         teacher_skills: None,
         school_skills: None,
         shrine_spells: None,
@@ -458,9 +484,8 @@ fn read_placed_body(r: &mut Reader, p: &mut Placed) -> Result<()> {
                 if v >= 1 {
                     p.owner = Some(r.u8()?);
                     p.name = Some(text(r)?);
-                    if v >= 2 && r.u8()? != 0 {
-                        r.u8()?;
-                        r.u8()?;
+                    if v >= 2 {
+                        read_patrol(r)?;
                     }
                     read_owned_events(r, 3)?;
                 }
@@ -489,11 +514,10 @@ fn read_placed_body(r: &mut Reader, p: &mut Placed) -> Result<()> {
                 }
             }
             "random_monster" | "random_random_monster" => {
-                // map reader of the random monster (rva 7f36a0)
+                // map reader of the random monster (rva 3f36a0)
                 let v = version(r, 4, t)?;
-                if v >= 3 && r.u8()? != 0 {
-                    r.u8()?;
-                    r.u8()?;
+                if v >= 3 {
+                    p.patrol = read_patrol(r)?;
                 }
                 if v >= 2 {
                     read_owned_events(r, 3)?;

@@ -10,7 +10,7 @@ use h4_formats::adv_object::{ObjectModel, TriggerEdges};
 use h4_formats::map::MapFile;
 use h4_formats::map_army::{self, Stack as MapStack};
 use h4_formats::map_body::{ObjectKind, Placed};
-use h4_state::army::{Army, Hero, HeroBonuses, Slot, Stack, SLOTS};
+use h4_state::army::{Army, Errand, Hero, HeroBonuses, Patrol, Slot, Stack, SLOTS};
 use h4_state::map::{terrain, AdventureMap, Content, Door, Gem, MapObject, ObjectId, Tile};
 use h4_state::{Color, GameState, Player, Pos, Resources};
 
@@ -151,6 +151,7 @@ pub fn from_map(
         .collect();
     let mut state = GameState::new(ground(map), players);
     state.difficulty = setup.difficulty;
+    state.guards_stay = setup.guards_stay;
     state.allowed_skills = body.allowed_skills.unwrap_or(u64::MAX);
     state.heroes_used = placements.heroes_used.clone();
     state.artifacts_used = placements.artifacts_used.clone();
@@ -161,17 +162,22 @@ pub fn from_map(
         let placement = placements.objects.get(i).and_then(Option::as_ref);
         let members = placements.armies.get(&i);
         match &o.kind {
-            ObjectKind::Army { owner: color, army, .. } => {
+            ObjectKind::Army { owner: color, army, patrol, .. } => {
                 let army = army_of(army, members);
                 if !army.is_empty() {
-                    state.add_army(owner(*color), at, army);
+                    let owner = owner(*color);
+                    let id = state.add_army(owner, at, army);
+                    if owner.is_none() {
+                        state.patrols.insert(id, patrol_of(*patrol, at));
+                    }
                 }
             }
             ObjectKind::Placed(p) if matches!(p.type_name.as_str(), "random_monster" | "random_random_monster") => {
                 // a random monster becomes a wandering army, or nothing if no creature fitted
                 if let Some(Placement::Monster { stacks }) = placement {
                     let stacks: Vec<Stack> = stacks.iter().map(|&(creature, count)| Stack { creature, count }).collect();
-                    state.add_army(None, at, Army::of(&stacks));
+                    let id = state.add_army(None, at, Army::of(&stacks));
+                    state.patrols.insert(id, patrol_of(p.patrol, at));
                 }
             }
             ObjectKind::Placed(p) => {
@@ -226,6 +232,17 @@ pub fn from_map(
     Ok(state)
 }
 
+/// How a neutral army patrols (`123a10`, a random monster `3f36a0`): it guards its place if the
+/// map says nothing. For guards the radius of the file doesn't count, they all have the same.
+fn patrol_of(told: Option<h4_formats::map_body::Patrol>, home: Pos) -> Patrol {
+    let errand = match told {
+        Some(p) if p.radius < 0 => Errand::Wander { radius: None },
+        Some(p) if p.kind != 0 => Errand::Wander { radius: Some(p.radius.into()) },
+        _ => Errand::Guard,
+    };
+    Patrol { errand, ..Patrol::at(home) }
+}
+
 /// Whether the only team with towns wins on this map (`d15c0`). The map maker can turn that
 /// off; the game does so itself if at the start a person's team is the only one with towns, or
 /// if no color open to people has any: such a map has to be won some other way.
@@ -269,6 +286,8 @@ pub struct GameSetup<'a> {
     pub difficulty: usize,
     /// The colors people play; `None`: all that the map lets them.
     pub humans: Option<&'a [Color]>,
+    /// See `GameState::guards_stay`; the game's usual choice is `false`.
+    pub guards_stay: bool,
 }
 
 /// What players begin with, by difficulty (`3e1320`, VA `0x98e9e8`): the harder the game,

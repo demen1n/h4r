@@ -76,7 +76,8 @@ impl Zones {
         counts: impl Fn(&MapArmy) -> bool,
     ) -> Zones {
         let mut zones = Zones::empty(state.map.size, walker.at.level);
-        let ground = Ground::of(state);
+        // goes through all objects of the map: only if there is a zone to draw
+        let mut ground = None;
         let stealth = army_stealth(&walker.army);
         for army in &state.armies {
             let enemy = army.garrison_of.is_none()
@@ -84,7 +85,7 @@ impl Zones {
                 && hostile(state, walker.owner, army.owner)
                 && living(&army.army).next().is_some();
             if enemy && counts(army) {
-                zones.add(&ground, army.at, army_scouting(&army.army, creatures), stealth);
+                zones.add(ground.get_or_insert_with(|| Ground::of(state)), army.at, army_scouting(&army.army, creatures), stealth);
             }
         }
         zones

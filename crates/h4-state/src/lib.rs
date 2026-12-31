@@ -17,7 +17,7 @@ pub mod fog;
 pub mod map;
 pub mod town;
 
-use army::{Army, ArmyId, MapArmy};
+use army::{Army, ArmyId, MapArmy, Patrol};
 use fog::Sight;
 use map::{AdventureMap, Content, MapObject, ObjectId};
 use serde::{Deserialize, Serialize};
@@ -25,7 +25,7 @@ use std::collections::BTreeMap;
 
 /// Version of the state layout. Saved games will store it, so an old save can be told
 /// apart from a new one; raise it whenever a field changes meaning or is added.
-pub const VERSION: u32 = 16;
+pub const VERSION: u32 = 17;
 
 /// Player color as in the game and its maps: 0..=5. Objects with no owner have `None`
 /// in our state (the maps store 6 for "nobody").
@@ -99,6 +99,9 @@ pub struct GameState {
     pub objects: Vec<MapObject>,
     /// Everything that walks: heroes with their troops and wandering monsters.
     pub armies: Vec<MapArmy>,
+    /// What the neutral armies of the map do in their turn. Whoever isn't here has no place of
+    /// its own and wanders.
+    pub patrols: BTreeMap<ArmyId, Patrol>,
     /// The id the next new army gets. Ids are never reused, so an id kept in a log or
     /// in an event still means the same army after others are removed.
     pub next_army_id: u32,
@@ -108,6 +111,8 @@ pub struct GameState {
     /// Whether a team wins by being the only one with towns for some days. Off on maps with
     /// a victory of their own.
     pub standard_victory: bool,
+    /// Chosen when the game starts: neutral armies that guard a place never leave it to attack.
+    pub guards_stay: bool,
     /// Skills heroes may learn in this game, bit i = skill i of the game's enum.
     pub allowed_skills: u64,
     /// Which of the game's own heroes have come to the map.
@@ -150,10 +155,12 @@ impl GameState {
             map,
             objects: Vec::new(),
             armies: Vec::new(),
+            patrols: BTreeMap::new(),
             next_army_id: 1,
             next_object_id: 1,
             standing: Standing::Open,
             standard_victory: true,
+            guards_stay: false,
             allowed_skills: u64::MAX,
             heroes_used: HeroesUsed::default(),
             artifacts_used: ArtifactsUsed::default(),
@@ -315,6 +322,7 @@ impl GameState {
     /// `None` if there was no army with this id.
     pub fn remove_army(&mut self, id: ArmyId) -> Option<MapArmy> {
         let i = self.armies.iter().position(|a| a.id == id)?;
+        self.patrols.remove(&id);
         Some(self.armies.remove(i))
     }
 }

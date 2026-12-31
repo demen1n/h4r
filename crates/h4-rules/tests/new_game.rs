@@ -9,7 +9,8 @@ use h4_formats::map::MapFile;
 use h4_formats::map_army::Stack;
 use h4_formats::map_body::ObjectKind;
 use h4_formats::table::Table;
-use h4_rules::movement;
+use h4_rules::movement::{self, MoveEvent};
+use h4_rules::neutral_turn::NeutralTurn;
 use h4_rules::new_game::{self, Footprint, GameSetup, NewGameError};
 use h4_rules::placement::{place_random_objects, Placements, Setup};
 use h4_rules::random::GlobalRandom;
@@ -17,6 +18,7 @@ use h4_rules::standing::StandingEvent;
 use h4_rules::tables::Tables;
 use h4_rules::turns;
 use h4_rules::towns::{building, building::GRAIL};
+use h4_state::army::Errand;
 use h4_state::map::Content;
 
 /// Nobody builds a prison, but maps have them.
@@ -72,12 +74,15 @@ fn states_of_all_maps() {
     let mut standard = 0;
     let (mut paths, mut unreachable_monsters) = (0, 0);
     let (mut grown, mut neutrals) = (0_i64, 0_i64);
+    // without and with an attack at the end
+    let mut neutral_walks = [0; 2];
+    let mut slowest_week = std::time::Duration::ZERO;
     for path in &files {
         let name = path.file_name().unwrap().to_string_lossy().to_string();
         let map = MapFile::read(&std::fs::read(path).unwrap(), &name).unwrap();
         let mut rng = GlobalRandom::new(1);
         let placements = place_random_objects(&map, &tables, &Setup::from_header(&map.header, 1), &mut rng);
-        let setup = GameSetup { difficulty: 1, humans: None };
+        let setup = GameSetup { difficulty: 1, ..GameSetup::default() };
         let state = new_game::from_map(&map, &placements, &setup, &tables, &mut rng, |model| {
             let entry = models.entry(model.to_string()).or_insert_with(|| {
                 let data = res.read(&format!("adv_object.{model}.h4d")).ok()?;
@@ -202,6 +207,32 @@ fn states_of_all_maps() {
             }
         }
 
+        // A week of the neutral armies' turns, their battles left out: the guards are back at
+        // their places afterwards and wanderers not too far from theirs.
+        let mut wild = state.clone();
+        let started = std::time::Instant::now();
+        for _ in 0..7 {
+            wild.armies.iter_mut().for_each(|a| movement::refresh_movement(a, stats));
+            let mut turn = NeutralTurn::begin(&wild);
+            while let Some(walk) = turn.next(&mut wild, &tables, &mut rng) {
+                let attacks = matches!(walk.events.last(), Some(MoveEvent::Attack { .. }));
+                neutral_walks[usize::from(attacks)] += 1;
+            }
+        }
+        slowest_week = slowest_week.max(started.elapsed());
+        for army in wild.armies.iter().filter(|a| a.owner.is_none() && a.garrison_of.is_none()) {
+            let patrol = wild.patrols[&army.id];
+            let far = (army.at.row - patrol.home.row).pow(2) + (army.at.col - patrol.home.col).pow(2);
+            let most = match patrol.errand {
+                Errand::Guard => 0,
+                // it may stop a tile outside, beside somebody it attacks
+                Errand::Wander { radius } => radius.map_or(i32::MAX, |r| (r + 1).pow(2)),
+            };
+            if far > most || !wild.map.tile(army.at).is_some_and(|t| t.inside) {
+                failures.push(format!("{name}: {:?} of {patrol:?} is at {:?}", army.id, army.at));
+            }
+        }
+
         // a week of turns: everybody ends their turn seven times; neutral monsters grow,
         // nobody else does
         let before: i32 = state.armies.iter().filter(|a| a.owner.is_none()).flat_map(|a| a.army.stacks()).map(|s| s.count).sum();
@@ -233,6 +264,7 @@ fn states_of_all_maps() {
     println!("{towns} towns, {odd_towns} with a building of another town type");
     println!("{} armies stand on a blocking object: {on_objects:?}", on_objects.len());
     println!("{paths} paths to the nearest monster, {unreachable_monsters} monsters out of reach");
+    println!("in a week of neutral turns: {} strolls, {} attacks, {slowest_week:?} on the slowest map", neutral_walks[0], neutral_walks[1]);
     println!("neutral creatures: {neutrals}, grew by {grown} in a week");
     assert!(armies > 5000, "only {armies} armies");
     // a few are the maps' own quirks, many would mean footprints are put down wrong

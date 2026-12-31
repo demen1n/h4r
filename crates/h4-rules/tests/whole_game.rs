@@ -18,6 +18,7 @@ use h4_rules::battlefield::PlacedObstacle;
 use h4_rules::map_ai::{self, MapAi, Order};
 use h4_rules::map_battle::MapBattle;
 use h4_rules::movement::{self, MoveEvent};
+use h4_rules::neutral_turn::NeutralTurn;
 use h4_rules::new_game::{self, Footprint, GameSetup};
 use h4_rules::obstacle_placement::ObstacleWeights;
 use h4_rules::placement::{place_random_objects, Setup};
@@ -54,6 +55,8 @@ struct Game<'a> {
     done: [u32; 5],
     /// How many times an enemy fell upon an army that came near.
     ambushes: u32,
+    /// How many times a neutral army attacked in its own turn.
+    assaults: u32,
 }
 
 impl Files {
@@ -66,10 +69,10 @@ impl Files {
             let read = || ObjectModel::read(&self.res.read(&format!("adv_object.{model}.h4d")).ok()?).ok().map(|m| Footprint::of(&m));
             models.entry(model.to_string()).or_insert_with(read).clone()
         };
-        let setup = GameSetup { difficulty: 1, humans: Some(&[]) };
+        let setup = GameSetup { difficulty: 1, humans: Some(&[]), guards_stay: false };
         let mut state = new_game::from_map(map, &placements, &setup, &self.tables, &mut rng, footprint).unwrap();
         turns::begin_game(&mut state, &self.tables.creatures);
-        Game { files: self, state, rng, done: [0; 5], ambushes: 0 }
+        Game { files: self, state, rng, done: [0; 5], ambushes: 0, assaults: 0 }
     }
 }
 
@@ -136,11 +139,41 @@ impl Game<'_> {
         self.done[3] += map_ai::visit(&mut self.state, army, object, &self.files.tables, &mut self.rng).len() as u32;
     }
 
+    /// The turn of the armies that belong to nobody.
+    fn neutrals_move(&mut self) {
+        let tables = &self.files.tables;
+        let mut turn = NeutralTurn::begin(&self.state);
+        while let Some(walk) = turn.next(&mut self.state, tables, &mut self.rng) {
+            match walk.events.last() {
+                Some(&MoveEvent::Attack { defender }) => {
+                    let inside = self.state.army(defender).unwrap().garrison_of;
+                    self.assaults += 1;
+                    let won = self.fight(walk.army, defender);
+                    if let Some(object) = inside.filter(|_| won) {
+                        self.visit(walk.army, object);
+                    }
+                }
+                Some(&MoveEvent::Entered { object }) => self.visit(walk.army, object),
+                Some(_) => {
+                    if let Some(enemy) = movement::who_attacks(&self.state, walk.army, &tables.creatures) {
+                        self.fight(enemy, walk.army);
+                    }
+                }
+                None => {}
+            }
+            assert_eq!(skills::next_choice(&mut self.state, tables, &mut self.rng), None);
+            standing::update(&mut self.state);
+        }
+    }
+
     fn is_over(&self) -> bool {
         self.state.standing.is_over()
     }
 
     fn end_turn(&mut self) {
+        if turns::is_last_of_day(&self.state) {
+            self.neutrals_move();
+        }
         turns::end_turn(&mut self.state, &self.files.tables, &mut self.rng);
     }
 
@@ -175,7 +208,8 @@ fn beyond_the_lake_from_the_first_day_to_the_victory() {
     let seeds = if cfg!(debug_assertions) { 1..=1 } else { 1..=3 };
     for seed in seeds {
         let mut game = files.new_game(&map, seed);
-        game.play_to(4);
+        // before anybody has won: the computer can lose its last army early
+        game.play_to(3);
         let json = SavedGame::new("map".into(), game.state.clone(), &game.rng).to_json().unwrap();
         let saved = SavedGame::from_json(&json).unwrap();
         assert_eq!(saved.state, game.state);
@@ -185,11 +219,11 @@ fn beyond_the_lake_from_the_first_day_to_the_victory() {
             panic!("seed {seed}: nobody has won by day {}: {:?}", game.state.day, game.state.standing);
         };
         let [battles, built, hired, visits, heroes] = game.done;
-        println!("seed {seed}: team {team} wins on day {}: {battles} battles, {built} built, {hired} hired, {visits} visits, {heroes} heroes, {} attacked on the way", game.state.day, game.ambushes);
+        println!("seed {seed}: team {team} wins on day {}: {battles} battles, {built} built, {hired} hired, {visits} visits, {heroes} heroes, {} attacked on the way, {} by neutral armies in their turn", game.state.day, game.ambushes, game.assaults);
         assert!(battles > 0 && hired > 0 && visits > 0);
 
         // the loaded game comes to the very same end
-        let mut again = Game { files: &files, rng: saved.rng(), state: saved.state, done: [0; 5], ambushes: 0 };
+        let mut again = Game { files: &files, rng: saved.rng(), state: saved.state, done: [0; 5], ambushes: 0, assaults: 0 };
         again.play_to(200);
         assert!(again.state == game.state, "seed {seed}: the loaded game went another way");
     }

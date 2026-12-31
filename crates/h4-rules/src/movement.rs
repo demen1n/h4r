@@ -339,6 +339,11 @@ enum Knows<'a> {
     NoZones,
 }
 
+/// The cheapest way that no zone bars, however long.
+pub(crate) fn way_past_zones(state: &GameState, id: ArmyId, to: Pos, creatures: &[CreatureStats]) -> Option<Vec<Pos>> {
+    path_between(state, id, to, creatures, Knows::NoZones)
+}
+
 fn path_between(state: &GameState, id: ArmyId, to: Pos, creatures: &[CreatureStats], knows: Knows) -> Option<Vec<Pos>> {
     let army = state.army(id)?;
     let from = army.at;
@@ -566,8 +571,7 @@ fn check_path(start: Pos, path: &[Pos]) -> Result<(), MoveError> {
 /// A step is made only if it costs no more than the movement left, and attacking an
 /// army on the next tile needs the same: with 50 points left a step of 100 is not made,
 /// and with nothing left there is no attack (`decomp/movement.md`, "Ходьба"). This is
-/// the rule for players' (and the AI's) armies; the original lets neutral monsters that
-/// chase someone ignore it, which isn't modelled yet. The walk ends early at an enemy
+/// the rule for players' (and the AI's) armies. The walk ends early at an enemy
 /// army ([`MoveEvent::Attack`]), at something in the way, or when movement runs out; the
 /// steps made until then count. An error means the path makes no sense, and then the army
 /// hasn't moved at all.
@@ -579,13 +583,29 @@ fn check_path(start: Pos, path: &[Pos]) -> Result<(), MoveError> {
 ///
 /// The walk may leave the army in a zone: see [`who_attacks`].
 pub fn move_army(state: &mut GameState, id: ArmyId, path: &[Pos], creatures: &[CreatureStats]) -> Result<Vec<MoveEvent>, MoveError> {
+    walk(state, id, path, creatures, true)
+}
+
+/// The same, but no zone stops the army: so walk the neutral ones in their turn
+/// ([`crate::neutral_turn`]). They pay for their steps like everybody.
+pub fn move_past_zones(state: &mut GameState, id: ArmyId, path: &[Pos], creatures: &[CreatureStats]) -> Result<Vec<MoveEvent>, MoveError> {
+    walk(state, id, path, creatures, false)
+}
+
+fn walk(
+    state: &mut GameState,
+    id: ArmyId,
+    path: &[Pos],
+    creatures: &[CreatureStats],
+    heeds_zones: bool,
+) -> Result<Vec<MoveEvent>, MoveError> {
     let mut events = Vec::new();
     let army = state.army(id).ok_or(MoveError::NoSuchArmy(id))?;
     check_path(army.at, path)?;
     let costs = army_costs(&army.army, creatures);
     // As in the game, what is seen at the start counts for the whole walk.
-    let zones = Zones::around(state, army, creatures, |_| true);
-    let seen_zones = Zones::around(state, army, creatures, |other| sees(state, army, other));
+    let zones = Zones::around(state, army, creatures, |_| heeds_zones);
+    let seen_zones = Zones::around(state, army, creatures, |other| heeds_zones && sees(state, army, other));
     let scouting = vision::army_scouting(&army.army, creatures);
     let held = held_at(state, path, &zones, &seen_zones);
     let mut last_step = false;
