@@ -5,6 +5,7 @@ use h4_rules::creatures::{CreatureStats, KEYWORDS};
 use h4_rules::hero_stats::skill;
 use h4_rules::movement::{self, target_meant, who_attacks, Distances, MoveEvent};
 use h4_rules::vision;
+use h4_rules::zone_attack;
 use h4_state::army::{Army, ArmyId, Hero, Slot, Stack, SLOTS};
 use h4_state::map::{terrain, AdventureMap, Content, Door, MapObject, ObjectId};
 use h4_state::{Color, GameState, Player, Pos};
@@ -225,6 +226,52 @@ fn a_winner_is_attacked_by_the_next_enemy() {
     // the battle is won
     g.remove_army(first);
     assert_eq!(end(&g, id), (at(20, 17), Some(second)));
+}
+
+/// The enemy walks up to who has come near, for nothing, and after the battle back again.
+#[test]
+fn the_enemy_comes_and_goes_home() {
+    let stats = creatures();
+    let mut g = game();
+    let id = put(&mut g, Some(0), at(20, 17), stack("orc"));
+    let enemy = put(&mut g, Some(2), at(20, 20), stack("orc"));
+    vision::refresh(&mut g, &stats);
+    assert_eq!(zone_attack::come(&mut g, id, &stats), None, "too far away");
+    walk(&mut g, id, &[at(20, 18)]);
+    g.army_mut(enemy).unwrap().goal = Some(at(30, 30));
+    let left = g.army(enemy).unwrap().movement_left;
+    let assault = zone_attack::come(&mut g, id, &stats).unwrap();
+    assert_eq!((assault.enemy, assault.home, &assault.way[..]), (enemy, at(20, 20), &[at(20, 19)][..]));
+    let army = g.army(enemy).unwrap();
+    assert_eq!((army.at, army.goal, army.movement_left), (at(20, 19), None, left));
+
+    // it has fled to a town: nobody goes anywhere
+    let mut fled = g.clone();
+    fled.army_mut(enemy).unwrap().at = at(5, 5);
+    assert!(zone_attack::go_home(&mut fled, &assault, &stats).is_empty());
+    assert_eq!(fled.army(enemy).unwrap().at, at(5, 5));
+    // it has lost
+    let mut fallen = g.clone();
+    fallen.remove_army(enemy);
+    assert!(zone_attack::go_home(&mut fallen, &assault, &stats).is_empty());
+    assert_eq!(fallen.army(id).unwrap().at, at(20, 18), "the winner stays, too");
+
+    assert_eq!(zone_attack::go_home(&mut g, &assault, &stats), [at(20, 20)]);
+    let army = g.army(enemy).unwrap();
+    assert_eq!((army.at, army.movement_left), (at(20, 20), left));
+}
+
+#[test]
+fn an_enemy_beside_its_prey_needs_not_walk() {
+    let stats = creatures();
+    let mut g = game();
+    let id = put(&mut g, Some(0), at(20, 19), stack("orc"));
+    let enemy = put(&mut g, None, at(20, 20), stack("orc"));
+    let before = g.clone();
+    let assault = zone_attack::come(&mut g, id, &stats).unwrap();
+    assert_eq!((assault.enemy, assault.way.len()), (enemy, 0));
+    assert!(zone_attack::go_home(&mut g, &assault, &stats).is_empty());
+    assert_eq!(g, before);
 }
 
 #[test]

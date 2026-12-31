@@ -17,7 +17,7 @@ use h4_rules::battle::start::{BattleFiles, SceneryFiles};
 use h4_rules::battlefield::PlacedObstacle;
 use h4_rules::map_ai::{self, MapAi, Order};
 use h4_rules::map_battle::MapBattle;
-use h4_rules::movement::{self, MoveEvent};
+use h4_rules::movement::MoveEvent;
 use h4_rules::neutral_turn::NeutralTurn;
 use h4_rules::new_game::{self, Footprint, GameSetup};
 use h4_rules::obstacle_placement::ObstacleWeights;
@@ -29,6 +29,7 @@ use h4_rules::spells::SpellTable;
 use h4_rules::standing;
 use h4_rules::tables::Tables;
 use h4_rules::turns;
+use h4_rules::zone_attack;
 use h4_state::army::ArmyId;
 use h4_state::map::ObjectId;
 use h4_state::{GameState, Standing};
@@ -134,11 +135,14 @@ impl Game<'_> {
     /// Whoever waits where an army has come to falls upon it, also after its own battle there.
     fn is_attacked(&mut self, army: ArmyId) -> bool {
         standing::update(&mut self.state);
-        let enemy = movement::who_attacks(&self.state, army, &self.files.tables.creatures).filter(|_| !self.is_over());
-        if let Some(enemy) = enemy {
-            self.fight(army, enemy);
+        let creatures = &self.files.tables.creatures;
+        if self.is_over() {
+            return false;
         }
-        enemy.is_some()
+        let Some(assault) = zone_attack::come(&mut self.state, army, creatures) else { return false };
+        self.fight(army, assault.enemy);
+        zone_attack::go_home(&mut self.state, &assault, creatures);
+        true
     }
 
     fn visit(&mut self, army: ArmyId, object: ObjectId) {

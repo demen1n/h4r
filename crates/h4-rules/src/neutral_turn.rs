@@ -13,7 +13,7 @@
 //! let mut turn = NeutralTurn::begin(&state);
 //! while let Some(walk) = turn.next(&mut state, &tables, &mut rng) {
 //!     // the last event of the walk: fight or visit, as after `movement::move_army`;
-//!     // then `movement::who_attacks` as well, unless there were no events
+//!     // then `zone_attack::come` as well, unless there were no events
 //! }
 //! turns::end_turn(&mut state, &tables, &mut rng);
 //! ```

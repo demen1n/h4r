@@ -9,8 +9,8 @@
 //!
 //! Enemies stop who comes near ([`crate::monster_zones`]): a way that enters a zone ends there
 //! or leads on to the enemy. Whoever ends a walk in a zone is attacked: after every walk, and
-//! after the visit or the battle it may end with, ask [`who_attacks`]. The rules are the
-//! game's, see `decomp/monster_zones.md`.
+//! after the visit or the battle it may end with, ask [`crate::zone_attack::come`]. The rules
+//! are the game's, see `decomp/monster_zones.md`.
 //!
 //! Objects are entered through their doors (marked edges of the model, `decomp/adv_object.md`):
 //! an army that steps across one stays outside, and the walk ends with
@@ -739,8 +739,7 @@ fn sees(state: &GameState, army: &MapArmy, other: &MapArmy) -> bool {
 /// In the battle the army that came is the attacker and the enemy the defender, though it was the
 /// enemy who wanted it (`1473e0`).
 ///
-/// To be asked once after a walk and the visit or the battle it led to, or after a march out of
-/// an object; not after the battle with the owner of a zone, and not at the beginning of a turn.
+/// This only looks; [`crate::zone_attack::come`] brings the enemy.
 pub fn who_attacks(state: &GameState, id: ArmyId, creatures: &[CreatureStats]) -> Option<ArmyId> {
     let army = state.army(id).filter(|a| a.garrison_of.is_none() && living(&a.army).next().is_some())?;
     let zones = Zones::around(state, army, creatures, |_| true);
