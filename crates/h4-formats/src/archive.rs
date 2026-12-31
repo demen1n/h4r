@@ -25,6 +25,10 @@ pub const LOAD_ORDER: &[&str] = &[
     "heroes4.h4r",
 ];
 
+/// How many aliases may follow one another. The longest chain in the game's archives has 8
+/// (the sound of a creature bank); a longer one than this can only be a loop.
+const MAX_ALIASES: usize = 64;
+
 /// The largest unpacked entry we accept; the largest one of the game takes 14 MB.
 const MAX_UNPACKED: usize = 256 << 20;
 
@@ -160,7 +164,7 @@ impl Resources {
     /// Read a resource, following aliases.
     pub fn read(&self, name: &str) -> Result<Vec<u8>> {
         let mut name = name.to_lowercase();
-        for _ in 0..8 {
+        for _ in 0..MAX_ALIASES {
             let Some(&(a, e)) = self.index.get(&name) else {
                 return bad(format!("no resource {name}"));
             };

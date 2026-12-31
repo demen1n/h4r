@@ -6,6 +6,7 @@ license.workspace = true
 description = "Drawing of Heroes of Might and Magic IV battlefields, shared by the game and the viewers"
 
 [dependencies]
+h4-audio = { path = "../h4-audio" }
 h4-formats = { path = "../h4-formats" }
 h4-rules = { path = "../h4-rules" }
 h4-terrain = { path = "../h4-terrain" }

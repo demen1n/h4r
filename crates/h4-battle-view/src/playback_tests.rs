@@ -605,3 +605,70 @@ fn whoever_is_reborn_falls_first() {
     watch(&mut playback, &state, |p| spells.extend(p.spells().iter().map(|s| s.spell)));
     assert!(spells.contains(&effect::REBIRTH));
 }
+
+/// Everything heard until the end.
+fn heard(playback: &mut Playback, state: &BattleState) -> Vec<Cue> {
+    while playback.is_playing() {
+        playback.update(state, &mut Fixture, 0.02);
+    }
+    playback.take_cues()
+}
+
+#[test]
+fn a_blow_is_heard_as_it_begins() {
+    let (mut state, a, t) = battle(100, 1);
+    let mut playback = Playback::new(&state);
+    let report = melee_attack(&mut state, a, t, &MeleeContext::default()).unwrap();
+    playback.play(&struck(report));
+    playback.update(&state, &mut Fixture, 0.01);
+    assert_eq!(playback.take_cues(), [Cue::Action(a, "melee"), Cue::Action(t, "melee")]);
+    // the blows go on without a sound of their own; the attackers may flinch
+    let rest = heard(&mut playback, &state);
+    assert!(rest.contains(&Cue::Action(t, "die")), "{rest:?}");
+    assert!(!rest.contains(&Cue::Action(a, "melee")));
+}
+
+#[test]
+fn a_walk_is_heard_all_the_way() {
+    let (state, a, _) = battle(5, 5);
+    let path: Vec<_> = (1..=9).map(|i| (48, 48 - i)).collect();
+    let walk = ActionReport::Moved(MoveReport { unit: a, from: (48, 48), to: path[8], path, cost: 0 });
+    let mut playback = Playback::new(&state);
+    playback.play(&walk);
+    playback.update(&state, &mut Fixture, 0.1);
+    assert_eq!(playback.take_cues(), [Cue::WalkBegins(a)]);
+    assert_eq!(heard(&mut playback, &state), [Cue::WalkEnds]);
+    // also when the player doesn't want to see the rest of it
+    playback.play(&walk);
+    playback.update(&state, &mut Fixture, 0.1);
+    playback.skip(&state);
+    assert_eq!(playback.take_cues(), [Cue::WalkBegins(a), Cue::WalkEnds]);
+    // what never began isn't heard
+    playback.play(&walk);
+    playback.skip(&state);
+    assert_eq!(playback.take_cues(), []);
+}
+
+#[test]
+fn spells_are_heard_once() {
+    let (mut state, a, t) = battle(50, 50);
+    state.add_damage(t, 25, false).unwrap();
+    let losses = state.apply_damage(t).unwrap();
+    let sounds = |spell, after| {
+        let mut playback = Playback::new(&state);
+        let (target, bursts) = (SpellTarget::Nobody, Vec::new());
+        playback.play(&ActionReport::Cast(CastReport { caster: a, spell, cost: 2, target, walked: None, bursts, after }));
+        heard(&mut playback, &state)
+    };
+    let hand = Cue::Action(a, "cast_spell");
+    // over the unit, and then it flinches
+    let lightning = sounds(effect::LIGHTNING, vec![AfterHit::Damage { unit: t, effect: effect::LIGHTNING, losses }]);
+    assert_eq!(lightning, [hand, Cue::Spell(effect::LIGHTNING), Cue::Action(t, "flinch")]);
+    // an explosion has no picture over the unit
+    let fireball = sounds(0x2b, vec![AfterHit::Damage { unit: t, effect: 0x2b, losses }]);
+    assert_eq!(fireball, [hand, Cue::Spell(0x2b), Cue::Action(t, "flinch")]);
+    // two units get the same
+    let slowed = |unit| AfterHit::Effect { unit, effect: effect::AGING };
+    assert_eq!(sounds(0x02, vec![slowed(a), slowed(t)]), [hand, Cue::Spell(effect::AGING)]);
+    assert_eq!(sounds(0x02, vec![AfterHit::Resisted { unit: t }]), [hand]);
+}

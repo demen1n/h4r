@@ -21,7 +21,8 @@
 //!   `cast summon wolf` or `cast resurrection at 50,40` casts a spell, one that needs more
 //!   clicks has them all: `cast teleport at 50,40 to 30,50`; `H4_SCREENSHOT=out.png` saves a frame
 //!   after the last order and quits (for checks without a person); `H4_SCREENSHOT_AT=0.8`
-//!   takes it that many seconds into the last order's animation.
+//!   takes it that many seconds into the last order's animation;
+//! - `H4_SOUND_VOLUME=0..100`, `H4_MUTE=1` — how loud it is; silent with `H4_SCREENSHOT`.
 //!
 //! Keys: click — move to the cell, or attack the enemy stack in it from the side the mouse points
 //! at (shooters shoot, with Shift they strike);
@@ -41,6 +42,7 @@
 //! their army nothing (tactics, offense, defense, leadership); the
 //! draw order of units and scenery is our own (by the near corner), not the game's.
 
+use h4_audio::{Audio, Settings};
 use h4_battle_view::files::BattleData;
 use h4_battle_view::cursors::Cursors;
 use h4_battle_view::orders::{action_at, describe, idle_pointer, name, preview, spell_name, turn_news, Aimed, Click, Pointer};
@@ -262,7 +264,8 @@ fn config() -> Conf {
 #[macroquad::main(config)]
 async fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
-    let res = match Resources::open(data_dir(std::env::args().nth(1))) {
+    let dir = data_dir(std::env::args().nth(1));
+    let res = match Resources::open(&dir) {
         Ok(res) => res,
         Err(e) => return log::error!("{e}"),
     };
@@ -281,6 +284,7 @@ async fn main() {
         Ok(b) => b,
         Err(e) => return log::error!("{e}"),
     };
+    let mut audio = Audio::start(&dir, Settings::from_env());
     // How the scenery changed the ground, for checking the terrain costs.
     let field = battle.field();
     let rough = (0..field.row_count() as i32)
@@ -347,6 +351,7 @@ async fn main() {
             if is_key_pressed(KeyCode::Space) {
                 view.skip(&battle);
             }
+            view.play_sounds(&battle, &mut audio);
         }
         // One order per frame: from H4_ORDERS, the keyboard or the mouse.
         let ai_acts = over.is_none()

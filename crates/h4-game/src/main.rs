@@ -34,6 +34,7 @@ mod relief;
 mod saves;
 mod skill_icons;
 mod skill_window;
+mod sounds;
 mod tavern_window;
 mod terrain_view;
 mod texts;
@@ -45,6 +46,7 @@ use std::rc::Rc;
 
 use h4_battle_view::files::BattleData;
 use h4_battle_view::orders::Click;
+use h4_audio::{Audio, Settings};
 use h4_formats::archive::{data_dir, Resources};
 use h4_formats::adv_object::ObjectModel;
 use h4_formats::map::MapFile;
@@ -458,6 +460,11 @@ fn window_conf() -> Conf {
     }
 }
 
+/// The tile in the middle of the screen, for what is heard there.
+fn middle(view: &MapView, camera: &Camera) -> Pos {
+    view.relief.pick(&view.iso, camera.to_map(vec2(screen_width(), screen_height()) / 2.))
+}
+
 #[macroquad::main(window_conf)]
 async fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
@@ -531,6 +538,8 @@ async fn main() {
     }
 
     let battle_data = BattleData::load(&res).unwrap_or_else(give_up("battle data"));
+    // H4_SOUND_VOLUME, H4_MUSIC_VOLUME=0..100, H4_MUTE=1; silent with H4_SCREENSHOT
+    let mut audio = Audio::start(&dir, Settings::from_env());
     let fonts = Fonts::load(&res).unwrap_or_else(give_up("fonts"));
     let mut window_art = WindowArt::load(&res).unwrap_or_else(give_up("windows"));
     let flags = Flags::load(&res);
@@ -592,6 +601,7 @@ async fn main() {
             }
             play.read_battle_input(&mut ui);
             play.update(&res, &actors, &looks, dt);
+            play.play_sounds(middle(&view, &camera), &mut audio);
             log_new_message(&play, &mut last_message);
             play.draw_battle(&res, &mut ui, &fonts);
             frames += 1;
@@ -765,6 +775,7 @@ async fn main() {
             play.wants_focus = true;
         }
         play.update(&res, &actors, &looks, dt);
+        play.play_sounds(middle(&view, &camera), &mut audio);
         log_new_message(&play, &mut last_message);
         view.drop_taken(&play.state);
         if std::mem::take(&mut play.wants_focus) {

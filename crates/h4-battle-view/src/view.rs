@@ -9,6 +9,7 @@ use std::collections::HashMap;
 
 use h4_formats::adv_actor::DIRECTIONS;
 use h4_formats::animation;
+use h4_audio::Audio;
 use h4_formats::archive::Resources;
 use h4_formats::combat_actor::CombatActorModel;
 use h4_formats::recolor::Recolor;
@@ -28,6 +29,7 @@ use crate::files::BattleData;
 use crate::ground;
 use crate::labels::{Content, Label, Labels};
 use crate::messages::Messages;
+use crate::sounds::BattleSounds;
 use crate::playback::{Clip, Clips, Effect, Playback, Shown, SpellClip, Tint, WalkLengths};
 use crate::orders::{unit_at, Click};
 use crate::shading::{grid_colors, GridColors, REACH};
@@ -338,6 +340,7 @@ pub struct BattleView {
     labels: Labels,
     messages: Messages,
     rings: Rings,
+    sounds: BattleSounds,
 }
 
 /// The rings on the ground around units, by the size of the footprint: a golden one for the
@@ -448,6 +451,7 @@ impl BattleView {
             labels: Labels::load(res, colors)?,
             messages: Messages::load(res, colors)?,
             rings: Rings::default(),
+            sounds: BattleSounds::default(),
         })
     }
 
@@ -495,6 +499,12 @@ impl BattleView {
         let dt = dt.min(0.1);
         self.playback.update(battle, &mut SpriteClips { sprites: &mut self.sprites, res, relief: &self.relief }, dt);
         self.messages.update(dt);
+    }
+
+    /// Let everything be heard that has begun since the last call. `battle` is the battle after
+    /// the action, as in [`Self::update`].
+    pub fn play_sounds(&mut self, battle: &BattleState, audio: &mut Audio) {
+        self.sounds.play(self.playback.take_cues(), battle, audio);
     }
 
     /// Fill the window with the battle. `clock` is the time in seconds, for animations.
