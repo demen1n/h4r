@@ -1,0 +1,16 @@
+[package]
+name = "h4-audio"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+description = "Sounds and music of Heroes of Might and Magic IV: decoding, mixing and output"
+
+[dependencies]
+h4-formats = { path = "../h4-formats" }
+cpal = "0.18"
+log.workspace = true
+# only MP3: nothing else is in the game's archives
+symphonia = { version = "0.6", default-features = false, features = ["mp3"] }
+
+[dev-dependencies]
+env_logger.workspace = true

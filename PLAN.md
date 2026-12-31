@@ -241,7 +241,7 @@ The result: campaigns with story events can be played through, and the game can 
 
 The result: the game feels finished. Some items (sound, music) are worth hooking up earlier; they're simple and bring the prototype to life. Version 1.0 commits to sound, music and video; multiplayer, the editor and mods are not included.
 
-1. Sound and music: PCM and MP3 from `sound.*` (the format is known), music by terrain type and town, animation sounds, Russian voice-over.
+1. Sound and music: PCM and MP3 from `sound.*` (the format is known), music by terrain type and town, animation sounds — these are done (`crates/h4-audio`); left are the sounds of map objects, buttons, menu music and the Russian voice-over.
 2. Bink video (intro, campaign videos), through an existing open decoder.
 3. Multiplayer: our own protocol; compatibility with the original isn't needed.
 4. Map editor: optional; the original one works under Wine for now.
@@ -393,4 +393,4 @@ Real maps, the state model, the vertical slice and the minimal testbench already
 - [x] Elevation of terrain, objects and armies from heights (`decomp/heights.md`, `h4-game/src/relief.rs`); map heights are terrain only. Compared by eye with the starts of «Земли наших пращуров». Remaining: bridges ("bridge height"), the tile flag in the object height, verifying against the game how a hero rises while walking and whether the draw order accounts for height
 - [ ] Some spruces on "Beebee" (near the barrel house at the start) are drawn semi-transparent; verify against the game
 - [ ] Choosing who plays which color at map start (now by `H4_HUMANS`: one person by default, the computer plays the rest; no window for it yet)
-- [ ] Music and footstep sounds in the prototype: cheap and brings it to life, if it doesn't slow the critical path
+- [x] Music and footstep sounds in the prototype, and the sounds of battles (`crates/h4-audio`, `decomp/sound.md`)

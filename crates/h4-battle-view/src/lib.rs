@@ -7,6 +7,7 @@
 //! - [`scenery`] — pictures of backdrops and obstacles;
 //! - [`view`] — the field with its scenery and units;
 //! - [`playback`] — an action's report as walks, blows and deaths over time;
+//! - [`sounds`] — which sounds the action makes;
 //! - [`cursors`] — the pictures of the mouse;
 //! - [`orders`] — what a click on the field means, and an action's result in words.
 
@@ -19,4 +20,5 @@ pub mod orders;
 pub mod playback;
 pub mod scenery;
 mod shading;
+pub mod sounds;
 pub mod view;

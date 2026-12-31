@@ -16,6 +16,7 @@
 use std::collections::BTreeMap;
 
 use h4_battle_view::files::BattleData;
+use h4_audio::Audio;
 use h4_formats::archive::Resources;
 use h4_rules::battle::{Aftermath, Side};
 use h4_rules::armies::{self, Place};
@@ -51,6 +52,7 @@ use crate::battle_screen::{BattleOrder, BattleScreen};
 use crate::fonts::Fonts;
 use crate::mover::Mover;
 use crate::magic_window::BOOKMARKS;
+use crate::sounds::{GameSounds, MapSound, Scene, Walker, WindowSound};
 use crate::tavern_window::Guest;
 use crate::windows::{color_name, describe, gem_effect, standing_line, Window, WindowOrder};
 use crate::world::Pos;
@@ -142,6 +144,9 @@ pub struct Play {
     pub battle_settings: BattleSettings,
     /// The last thing that happened, for the status line.
     pub message: String,
+    /// What happened that is heard but not seen, for [`Self::play_sounds`].
+    heard: Vec<MapSound>,
+    sounds: GameSounds,
 }
 
 impl Play {
@@ -179,6 +184,8 @@ impl Play {
             battle_data,
             battle_settings: BattleSettings::default(),
             message: String::new(),
+            heard: Vec::new(),
+            sounds: GameSounds::default(),
         };
         play.rebuild_figures(actors, looks);
         for event in standing {
@@ -447,6 +454,7 @@ impl Play {
             return;
         }
         let events = objects::visit(&mut self.state, visitor, object, &self.tables, &mut self.rng);
+        self.heard.extend(MapSound::of_visit(&events));
         self.tell_visit(visitor, events);
         self.check_standing();
     }
@@ -615,7 +623,9 @@ impl Play {
                 Ok(())
             }
             (Window::Buildings { town }, WindowOrder::Build(b)) => {
-                towns::build(&mut self.state, town, b, &self.tables).map_err(|e| e.to_string())
+                let built = towns::build(&mut self.state, town, b, &self.tables).map_err(|e| e.to_string());
+                self.heard.extend(built.is_ok().then_some(MapSound::Built));
+                built
             }
             (Window::Troops { object: Some(object), army, .. }, WindowOrder::Hire { dwelling, count }) => {
                 self.hire(object, army, dwelling, count)
@@ -1094,6 +1104,28 @@ impl Play {
             let turn = format!("day {}, {} to move", self.state.day, color_name(self.color()));
             std::iter::once(turn).chain(self.news.iter().cloned()).collect::<Vec<_>>().join("; ")
         };
+    }
+
+    /// Let everything be heard that goes on now. Called every frame, after [`Self::update`].
+    /// `middle` is the tile in the middle of the screen.
+    pub fn play_sounds(&mut self, middle: Pos, audio: &mut Audio) {
+        if let Some(Fight { battle, screen: Some(screen), .. }) = &mut self.battle {
+            screen.play_sounds(battle, audio);
+        }
+        // the figure is still on its way when the army in the state has arrived
+        let ground = self.selected_figure().map(|f| state_pos(self.level, f.tile)).and_then(|at| self.state.map.tile(at));
+        let walker = self.figures.iter().find(|(_, figure)| figure.is_moving()).and_then(|(&id, figure)| {
+            let (cols, rows) = ((figure.tile.col - middle.col) as f32, (figure.tile.row - middle.row) as f32);
+            Some(Walker { id, army: &self.state.army(id)?.army, distance: cols.hypot(rows) })
+        });
+        let scene = Scene {
+            in_battle: self.in_battle(),
+            others_move: self.computer.is_some() && !self.is_over(),
+            window: self.window.and_then(|window| WindowSound::of(window, &self.state)),
+            terrain: ground.map(|tile| tile.terrain),
+            walker,
+        };
+        self.sounds.update(&scene, std::mem::take(&mut self.heard), audio);
     }
 
     /// What a click on `p` would do.

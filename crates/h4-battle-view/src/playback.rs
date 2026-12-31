@@ -177,6 +177,18 @@ pub struct Message {
     pub lines: Vec<(Icon, i32)>,
 }
 
+/// Something to be heard now. What it sounds like is up to [`crate::sounds`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Cue {
+    /// A unit begins this action.
+    Action(UnitId, &'static str),
+    /// A spell or an effect, by its number.
+    Spell(u8),
+    /// A unit walks or flies until [`Cue::WalkEnds`].
+    WalkBegins(UnitId),
+    WalkEnds,
+}
+
 /// One frame of a walk.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct WalkFrame {
@@ -208,7 +220,7 @@ enum Step {
     /// One blow, or two that fall together.
     Blows(Vec<StrikeReport>, &'static str),
     /// A unit casts a spell, and what comes of it.
-    Cast { caster: UnitId, after: Vec<AfterHit>, impacts: Vec<FieldPicture> },
+    Cast { caster: UnitId, spell: u8, after: Vec<AfterHit>, impacts: Vec<FieldPicture> },
     /// The picture of a spell on a unit; if it takes something from the unit, that is seen
     /// at the end.
     Spell { unit: UnitId, spell: u8, losses: Option<Losses> },
@@ -235,6 +247,8 @@ struct Act {
     magic: Vec<AfterHit>,
     /// What is seen on the field when it is cast, and where, in 1/16 of a cell.
     bursts: Vec<FieldPicture>,
+    /// Its sound has been called for.
+    heard: bool,
 }
 
 /// A missile on its way. Points are x and y in 1/16 of a cell and the height in pixels.
@@ -324,6 +338,8 @@ struct Flash {
     clock: f32,
     /// What it does to the unit when it's over.
     hit: Option<Hit>,
+    /// Its sound has been called for.
+    heard: bool,
 }
 
 impl Flash {
@@ -354,6 +370,9 @@ struct Scene {
     die_later: Vec<UnitId>,
     /// Who comes back to life.
     rising: Vec<UnitId>,
+    /// The spell being cast, until it works, if it has a sound even without a picture over
+    /// a unit.
+    spell: Option<u8>,
 }
 
 impl Scene {
@@ -383,6 +402,7 @@ pub struct Playback {
     sand: Vec<(i32, i32)>,
     /// Not yet taken by the view.
     messages: Vec<Message>,
+    cues: Vec<Cue>,
 }
 
 impl Playback {
@@ -422,6 +442,11 @@ impl Playback {
         std::mem::take(&mut self.messages)
     }
 
+    /// What there is to hear since the last call.
+    pub fn take_cues(&mut self) -> Vec<Cue> {
+        std::mem::take(&mut self.cues)
+    }
+
     /// Pictures of spells being played on units.
     pub fn spells(&self) -> Vec<SpellShown> {
         match &self.running {
@@ -436,7 +461,9 @@ impl Playback {
     /// Show the battle as it is, dropping whatever was still to be played.
     pub fn skip(&mut self, battle: &BattleState) {
         self.steps.clear();
-        self.running = None;
+        if let Some(Running::Walk { .. }) = self.running.take() {
+            self.cues.push(Cue::WalkEnds);
+        }
         self.shown = battle.units().iter().filter_map(|u| Some((u.id, standing(u)?))).collect();
         self.sand = battle.quicksand();
     }
@@ -457,7 +484,12 @@ impl Playback {
                 let price = |after: &AfterHit| matches!(after, AfterHit::Damage { effect: effect::SPELL_SHACKLE, .. });
                 let (prices, after) = report.after.iter().copied().partition(price);
                 self.steps.extend(report.walked.clone().map(Step::Walk));
-                self.steps.push_back(Step::Cast { caster: report.caster, after, impacts: self.impacts_of(report) });
+                self.steps.push_back(Step::Cast {
+                    caster: report.caster,
+                    spell: report.spell,
+                    after,
+                    impacts: self.impacts_of(report),
+                });
                 let prices: Vec<_> = prices;
                 self.steps.extend(prices.into_iter().filter_map(|price| match price {
                     AfterHit::Damage { unit, effect, losses } => Some(Step::Spell { unit, spell: effect, losses: Some(losses) }),
@@ -545,6 +577,8 @@ impl Playback {
                 let goes_on = self.show_walk(unit, &points, &frames, clock);
                 if goes_on {
                     self.running = Some(Running::Walk { unit, points, frames, clock });
+                } else if !frames.is_empty() {
+                    self.cues.push(Cue::WalkEnds);
                 }
                 !goes_on
             }
@@ -580,6 +614,13 @@ impl Playback {
                     Some(mover) if !teleports => walk_frames(clips, mover, &points, flies),
                     _ => Vec::new(),
                 };
+                if !frames.is_empty() {
+                    self.cues.push(Cue::WalkBegins(report.unit));
+                } else if teleports {
+                    // The game plays one as the unit goes and the other as it comes
+                    // (`47e2a0`, `47e450`). Here it is there at once.
+                    self.cues.extend(["prewalk", "postwalk"].map(|action| Cue::Action(report.unit, action)));
+                }
                 Running::Walk { unit: report.unit, points, frames, clock: 0. }
             }
             Step::Blows(blows, action) => {
@@ -603,12 +644,21 @@ impl Playback {
                 }
                 Running::Acts(Scene { acts, after, ..Default::default() })
             }
-            Step::Cast { caster, after, impacts } => {
+            Step::Cast { caster, spell, after, impacts } => {
                 if let (Some(shown), Some(unit)) = (self.shown.get_mut(&caster), battle.unit(caster)) {
                     shown.facing = unit.facing;
                 }
+                // What works on the field sounds as it begins (`2123c0`), and so does damage
+                // without a picture (`16b500`). A blessing nobody gets makes no sound.
+                let on_the_field = !impacts.is_empty() || missiles::hits_without_picture(spell) || {
+                    let changes = |a: &AfterHit| {
+                        matches!(a, AfterHit::Damage { .. } | AfterHit::Appeared { .. } | AfterHit::Carried { .. })
+                    };
+                    after.iter().any(changes)
+                };
+                let spell = on_the_field.then_some(spell);
                 let act = Act { magic: after, bursts: impacts, ..self.act(battle, clips, caster, "cast_spell", Vec::new()) };
-                Running::Acts(Scene { acts: vec![act], ..Default::default() })
+                Running::Acts(Scene { acts: vec![act], spell, ..Default::default() })
             }
             Step::Spell { unit, spell, losses } => {
                 let mut hit = losses.map(|losses| self.hit(battle, unit, &losses));
@@ -664,7 +714,7 @@ impl Playback {
         let clip = battle.unit(unit).and_then(|u| clips.clip(u, action, facing));
         // Without an animation the act is over at once, its consequences still happen.
         let clip = clip.unwrap_or(Clip { frames: 0, fps: 10, key_frame: 0 });
-        Act { unit, action, backwards: false, clip, clock: 0., hits, missile: None, fell_on: None, magic: Vec::new(), bursts: Vec::new() }
+        Act { unit, action, backwards: false, clip, clock: 0., hits, missile: None, fell_on: None, magic: Vec::new(), bursts: Vec::new(), heard: false }
     }
 
     /// Put the walker where it is at `clock`. Returns whether the walk goes on.
@@ -721,8 +771,10 @@ impl Playback {
     }
 
     fn update_scene(&mut self, battle: &BattleState, clips: &mut dyn Clips, scene: &mut Scene, dt: f32) {
-        let Scene { acts, flights, impacts, flashes, fades, slides, after, die_later, rising } = scene;
+        let Scene { acts, flights, impacts, flashes, fades, slides, after, die_later, rising, spell } = scene;
+        call_for_sounds(&mut self.cues, acts, flashes);
         let mut landed = Vec::new();
+        let mut cast = None;
         fades.retain_mut(|fade| {
             fade.clock += dt;
             let moves = (fade.clock / FADE_TICK).floor();
@@ -782,6 +834,7 @@ impl Playback {
             let last = act.clip.frames.saturating_sub(1);
             // The blow lands on its frame, on the last one at the latest.
             if frame >= act.clip.key_frame.min(last) {
+                cast = cast.or(spell.take());
                 for FieldPicture { picture, at: (x, y), facing } in std::mem::take(&mut act.bursts) {
                     let ground = clips.ground((x as f32 / 16., y as f32 / 16.)) as i32;
                     impacts.extend(impact(clips, picture, (x, y, ground), facing));
@@ -856,6 +909,8 @@ impl Playback {
                     // The unit itself freezes, there is no picture over it.
                     AfterHit::Effect { unit, effect: effect::FROZEN } => {
                         fades.push(Fade { unit, tint: Tint::Ice, clock: 0. });
+                        self.cues.push(Cue::Spell(effect::FROZEN)); // `4792c0`
+                        cast = None;
                     }
                     // One picture over the martyr, another over whom it suffers for (`38b970`).
                     AfterHit::Effect { unit, effect: effect::MARTYR } => {
@@ -902,6 +957,12 @@ impl Playback {
         let ready: Vec<UnitId> = ready;
         acts.extend(ready.into_iter().map(|unit| self.fall(battle, clips, unit)));
         acts.extend(rising.drain(..).map(|unit| Act { backwards: true, ..self.act(battle, clips, unit, "die", Vec::new()) }));
+        // Spells seen on the field have their own sound; the others are heard with the
+        // pictures over the units.
+        if let Some(spell) = cast.filter(|_| flashes.iter().all(|flash| flash.heard || flash.clip.steps == 0)) {
+            self.cues.push(Cue::Spell(spell));
+        }
+        call_for_sounds(&mut self.cues, acts, flashes);
     }
 
     /// The number of a healed unit, and what it got over it. Returns whether it was dead and
@@ -999,7 +1060,27 @@ fn impact(
 fn flash(clips: &mut dyn Clips, unit: UnitId, spell: u8, hit: Option<Hit>) -> Flash {
     // Without a picture it is over at once, what it does still happens.
     let clip = clips.spell_clip(spell).unwrap_or(SpellClip { steps: 0, milliseconds: 1 });
-    Flash { unit, spell, clip, clock: 0., hit }
+    Flash { unit, spell, clip, clock: 0., hit, heard: false }
+}
+
+/// The sounds of what has just begun. An action or a picture that isn't there is not heard
+/// either, as in the game.
+fn call_for_sounds(cues: &mut Vec<Cue>, acts: &mut [Act], flashes: &mut [Flash]) {
+    for act in acts.iter_mut().filter(|act| !act.heard) {
+        act.heard = true;
+        if act.clip.frames > 0 {
+            cues.push(Cue::Action(act.unit, act.action));
+        }
+    }
+    let begun = cues.len();
+    for flash in flashes.iter_mut().filter(|flash| !flash.heard) {
+        flash.heard = true;
+        let cue = Cue::Spell(flash.spell);
+        // One spell on many units is heard once: ten times the same would only be too loud.
+        if flash.clip.steps > 0 && !cues[begun..].contains(&cue) {
+            cues.push(cue);
+        }
+    }
 }
 
 /// A unit standing where the battle has it; a dead one lies there.

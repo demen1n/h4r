@@ -41,7 +41,8 @@ The screenshots show original game data rendered by h4r. The data is read from a
 | Adventure objects | 🟡 Mines, mills, dwellings, resources, chests, gems, wagons, artifacts; the rest cannot be visited |
 | Saves | 🟡 One quick save in our own format |
 | Victory and defeat | 🟡 The standard conditions; not those of map scripts |
-| Original AI, sound, campaigns | 🔴 Not yet |
+| Sound and music | 🟡 Battles, steps on the map, melodies of windows, music by terrain and town; no ambient sounds of map objects, button clicks or voice-overs |
+| Original AI, campaigns | 🔴 Not yet |
 
 Current focus: the combat interface, creature abilities in battle, and verifying recovered rules against the original executable.
 
@@ -81,7 +82,7 @@ The project still needs experienced eyes. Independent review of the code and res
 
 **An attack on the adventure map opens a battle.** You give orders to your units, heroes included, and the computer moves the monsters; it can also finish the battle for you (`A`). Beside the field is the original's panel (the spell book, wait, defend, shoot or strike, auto-combat; the other buttons are off for now), and its results window closes the battle. Units walk, strike, shoot, flinch and fall with the original animations (a click or `Space` skips them), and missiles fly, but there is no retreat or surrender. The ground is made from the map around the battle as in the original. Heroes and creatures cast spells: choose one in the book (`C`), then its target or the place where it should burst; dark ones can't be cast now. A teleport needs two clicks, the unit and its new place; quicksand is drawn with the mouse after a click. There are no sieges yet. Some rare creature abilities do nothing; area blows and shots, poison, life drain, stoning, freezing and other effects of a hit work.
 
-There is no original AI, no campaigns, map scripts, or sound playback in the prototype yet. Multiplayer and a map editor are outside the initial release scope.
+There is no original AI, no campaigns or map scripts in the prototype yet. Multiplayer and a map editor are outside the initial release scope.
 
 Reconstructed behavior is documented with its evidence and remaining uncertainties. Passing tests and successfully reading files do not by themselves prove exact compatibility with the original game.
 
@@ -95,7 +96,7 @@ You need:
 
 - Your own legally acquired copy of Heroes of Might and Magic IV, with its files installed or extracted locally.
 - Rust and Cargo. The current development toolchain is Rust **1.99.1**; a minimum supported version has not been established.
-- A native build toolchain and a desktop graphics environment for the graphical programs.
+- A native build toolchain and a desktop graphics environment for the graphical programs. On Linux also the ALSA headers for sound (`libasound2-dev` and `pkg-config` on Debian and Ubuntu).
 
 The engine runs natively. Wine is not required by the engine; some research and comparison tools use the original Windows executable separately.
 
@@ -186,6 +187,9 @@ Optional environment variables:
 | `H4_OVERVIEW=1` | Start with an overview of the map |
 | `H4_SCREENSHOT=out.png` | Capture a rendered frame and exit; requires a graphics environment |
 | `H4_ORDERS="10,30;end;tab;level"` | Execute scripted movement and turn commands; useful with screenshots. Also `town`, `build N`, `hire DWELLING [COUNT]`, `give SLOT`, `take SLOT`, `out`, `page`, `gold`, `learn`, `hero SLOT`, `skill N`, `inspect`, `spells`, `bookmark N`, `turn PAGE`, `tavern`, `class N`, `gender`, `recruit`, `vortex`, `close`, `save`, `load`. In a battle: `x,y` (a cell), `w`, `d`, `auto`, `book`, `cast SPELL` (a click then aims it) |
+| `H4_SOUND_VOLUME=0..100` | Volume of sound effects in percent; the default is `100` |
+| `H4_MUSIC_VOLUME=0..100` | Volume of music in percent; the default is `100` |
+| `H4_MUTE=1` | No sound at all; `H4_SCREENSHOT` silences the program too |
 | `H4_AUTO_BATTLE=1` | The computer plays all battles and only the result is shown |
 
 Applications and resource-check examples use `log` + `env_logger`. Diagnostics go to stderr with a level and module target; normal CLI reports remain on stdout. Set `RUST_LOG=debug` for all diagnostics or select modules (Rust targets use underscores, e.g. `h4_rules=warn`). `RUST_LOG=off` silences logs; CLI usage and returned errors are still displayed.
@@ -254,6 +258,7 @@ cargo run -p h4-formats --example check_combat_actors -- "/path/to/Heroes IV/dat
 | `h4-rules` | Game rules and state transitions, without graphics |
 | `h4-terrain` | Ground pictures from the game's metatiles, shared by the map and the battlefield |
 | `h4-ui` | Interface foundation: coordinates, clicks, focus, text in the game's fonts |
+| `h4-audio` | Sounds and music: decoding, mixing, the audio device |
 | `h4-battle-view` | Battlefield drawing and clicks, shared by the game and the viewers |
 | `h4-game` | Adventure map prototype with the battle screen, rendering, and input |
 | `h4-viewer` | Animation and battlefield viewers, the battle sandbox, and PNG export |

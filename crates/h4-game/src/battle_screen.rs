@@ -6,6 +6,7 @@
 //! after the battle comes its results window ([`ResultsWindow`]). The lines over the field
 //! that tell what happened are ours, the game has only cursors and numbers.
 
+use h4_audio::Audio;
 use h4_battle_view::files::BattleData;
 use h4_battle_view::cursors::Cursors;
 use h4_battle_view::orders::{
@@ -139,6 +140,10 @@ impl BattleScreen {
             clock: 0.,
             since_action: 0.,
         })
+    }
+
+    pub fn play_sounds(&mut self, battle: &MapBattle, audio: &mut Audio) {
+        self.view.play_sounds(&battle.battle, audio);
     }
 
     /// The battle stands still until the player says something.
