@@ -93,7 +93,9 @@ pub struct GameState {
     pub current_player: usize,
     pub players: Vec<Player>,
     pub map: AdventureMap,
-    /// Objects standing on the map that don't walk (towns, mines, trees, chests...).
+    /// Objects standing on the map that don't walk (towns, mines, trees, chests...), in the
+    /// order of their ids: [`GameState::object`] relies on it. Add and remove them only with
+    /// [`GameState::add_object`] and [`GameState::remove_object`].
     pub objects: Vec<MapObject>,
     /// Everything that walks: heroes with their troops and wandering monsters.
     pub armies: Vec<MapArmy>,
@@ -181,6 +183,10 @@ impl GameState {
         if self.armies.iter().any(|a| a.id.0 >= self.next_army_id) || self.objects.iter().any(|o| o.id.0 >= self.next_object_id) {
             return Err("an id that wasn't given yet".into());
         }
+        // before anything looks an object up
+        if !self.objects.is_sorted_by(|a, b| a.id < b.id) {
+            return Err("the objects are not in the order of their ids".into());
+        }
         if let Some(a) = self.armies.iter().find(|a| a.garrison_of.is_some_and(|o| self.object(o).is_none())) {
             return Err(format!("army {} guards an object that isn't there", a.id.0));
         }
@@ -242,18 +248,27 @@ impl GameState {
         id
     }
 
+    /// Where in `objects` one is. The largest maps have over ten thousand objects, and the
+    /// screen asks for hundreds of them in every frame, so going through all of them each time
+    /// is too slow. New ids are always larger than the old ones, so the list is sorted by them
+    /// and halving it finds any in a few steps.
+    fn object_index(&self, id: ObjectId) -> Option<usize> {
+        self.objects.binary_search_by_key(&id.0, |o| o.id.0).ok()
+    }
+
     pub fn object(&self, id: ObjectId) -> Option<&MapObject> {
-        self.objects.iter().find(|o| o.id == id)
+        self.objects.get(self.object_index(id)?)
     }
 
     pub fn object_mut(&mut self, id: ObjectId) -> Option<&mut MapObject> {
-        self.objects.iter_mut().find(|o| o.id == id)
+        let i = self.object_index(id)?;
+        self.objects.get_mut(i)
     }
 
     /// Take an object off the map (a chest was opened). Its tiles can be walked on again,
     /// unless another object covers them too.
     pub fn remove_object(&mut self, id: ObjectId) -> Option<MapObject> {
-        let i = self.objects.iter().position(|o| o.id == id)?;
+        let i = self.object_index(id)?;
         let gone = self.objects.remove(i);
         for &at in &gone.blocks {
             let still = self.objects.iter().any(|o| o.blocks.contains(&at));
@@ -313,6 +328,23 @@ mod tests {
         GameState::new(AdventureMap::new(8, 1), Vec::new())
     }
 
+    fn chest(at: Pos) -> map::MapObject {
+        let outside = Pos { col: at.col + 1, ..at };
+        map::MapObject {
+            id: ObjectId(0),
+            model: String::new(),
+            type_name: "treasure".into(),
+            at,
+            size: (1, 1),
+            owner: None,
+            map_index: None,
+            blocks: vec![at],
+            doors: vec![map::Door { outside, inside: at }],
+            sworn: false,
+            content: map::Content::Chest { gold: 1000 },
+        }
+    }
+
     #[test]
     fn calendar() {
         let mut g = empty_game();
@@ -342,19 +374,7 @@ mod tests {
         let mut g = empty_game();
         let at = Pos { level: 0, row: 2, col: 2 };
         let outside = Pos { col: 3, ..at };
-        let chest = map::MapObject {
-            id: ObjectId(0),
-            model: String::new(),
-            type_name: "treasure".into(),
-            at,
-            size: (1, 1),
-            owner: None,
-            map_index: None,
-            blocks: vec![at],
-            doors: vec![map::Door { outside, inside: at }],
-            sworn: false,
-            content: map::Content::Chest { gold: 1000 },
-        };
+        let chest = chest(at);
         let (first, second) = (g.add_object(chest.clone()), g.add_object(chest));
         assert_eq!(g.door_between(outside, at).map(|o| o.id), Some(first));
         assert!(g.door_between(at, outside).is_none());
@@ -368,5 +388,25 @@ mod tests {
         assert!(g.remove_object(second).is_some());
         assert!(!g.map.tile(at).expect("on the map").blocked);
         assert!(g.remove_object(second).is_none());
+    }
+
+    #[test]
+    fn objects_are_found_by_id_after_others_are_gone() {
+        let mut g = empty_game();
+        let at = Pos { level: 0, row: 2, col: 2 };
+        let ids: Vec<ObjectId> = (0..10).map(|_| g.add_object(chest(at))).collect();
+        for &gone in &[ids[0], ids[4], ids[9]] {
+            assert!(g.remove_object(gone).is_some());
+        }
+        let late = g.add_object(chest(at));
+        for id in ids.into_iter().chain([late]) {
+            let there = g.objects.iter().any(|o| o.id == id);
+            assert_eq!(g.object(id).map(|o| o.id), there.then_some(id));
+            assert_eq!(g.object_mut(id).map(|o| o.id), there.then_some(id));
+        }
+        assert_eq!(g.check(), Ok(()));
+        // a file with the objects in another order is refused: they wouldn't be found
+        g.objects.swap(0, 1);
+        assert!(g.check().is_err());
     }
 }
