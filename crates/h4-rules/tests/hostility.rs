@@ -61,7 +61,7 @@ fn battle(ours: &[Placed], theirs: &[Placed], seed: u32) -> (BattleState, Vec<Un
         army: Army::of(&stacks.iter().map(|s| Stack { creature: number(s.0), count: s.1 }).collect::<Vec<_>>()),
         movement_left: [0.; SLOTS],
         growth_remainder: [0; SLOTS],
-        garrison_of: None,
+        garrison_of: None, goal: None,
     };
     let field = BattlefieldGrid::standard(CellSurface::default());
     let mut state = BattleState::from_armies(&army(1, ours), &army(2, theirs), &creatures(), field, seed).unwrap();

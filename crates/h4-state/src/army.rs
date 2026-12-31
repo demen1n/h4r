@@ -255,6 +255,10 @@ pub struct MapArmy {
     /// `at` is where the object is, and it is met by entering the object.
     #[serde(default)]
     pub garrison_of: Option<ObjectId>,
+    /// Where a person has told it to go and it hasn't come yet. The game saves it with the
+    /// army too (`1232c0`).
+    #[serde(default)]
+    pub goal: Option<Pos>,
 }
 
 #[cfg(test)]

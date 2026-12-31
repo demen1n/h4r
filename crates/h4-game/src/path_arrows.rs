@@ -5,8 +5,8 @@
 //! The game has yellow arrows too, for tiles that somebody hostile can reach. We don't work that
 //! out yet, so such tiles are green here.
 //!
-//! When they are shown is ours: the game draws them after a click on the tile, and only a second
-//! click sends the army. Here one click sends it, so they follow the mouse.
+//! They show the way to the goal the selected army remembers (`h4_rules::goals`): after the first
+//! click on a tile, and again when the army has walked a part of the way.
 
 use std::rc::Rc;
 

@@ -145,7 +145,7 @@ fn battle(ours: Vec<Slot>, theirs: Vec<Slot>) -> (BattleState, Vec<UnitId>) {
         army: army(slots),
         movement_left: [0.; SLOTS],
         growth_remainder: [0; SLOTS],
-        garrison_of: None,
+        garrison_of: None, goal: None,
     };
     let field = BattlefieldGrid::standard(CellSurface::default());
     let stats = vec![creature(); KEYWORDS.len()];

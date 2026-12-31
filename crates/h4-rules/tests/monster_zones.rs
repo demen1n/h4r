@@ -243,13 +243,17 @@ fn the_dead_and_garrisons_have_none() {
 
 #[test]
 fn trees_and_water_cut_a_zone_off() {
-    for wall in ["trees", "water"] {
+    for wall in ["trees", "water", "river"] {
         let mut g = game();
         let id = put(&mut g, Some(0), at(20, 18), stack("orc"));
         let enemy = put(&mut g, None, at(20, 20), stack("orc"));
         for row in 0..40 {
             let tile = g.map.tile_mut(at(row, 19)).unwrap();
-            if wall == "trees" { tile.blocked = true } else { tile.terrain = terrain::WATER }
+            match wall {
+                "trees" => tile.blocked = true,
+                "water" => tile.terrain = terrain::WATER,
+                _ => tile.terrain = terrain::RIVER,
+            }
         }
         assert_eq!(end(&g, id).1, None, "{wall}");
         // with a gap the zone comes through

@@ -337,7 +337,7 @@ impl MapAi {
         }
         // nor does it go out to a stronger one who waits at the door
         let waiting = armies::free_door(state, object).and_then(|at| {
-            let outside = MapArmy { at, garrison_of: None, ..garrison.clone() };
+            let outside = MapArmy { at, garrison_of: None, goal: None, ..garrison.clone() };
             let zones = Zones::around(state, &outside, &tables.creatures, |_| true);
             state.army(zones.holder(state, at)?)
         });

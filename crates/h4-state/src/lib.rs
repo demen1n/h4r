@@ -25,7 +25,7 @@ use std::collections::BTreeMap;
 
 /// Version of the state layout. Saved games will store it, so an old save can be told
 /// apart from a new one; raise it whenever a field changes meaning or is added.
-pub const VERSION: u32 = 14;
+pub const VERSION: u32 = 16;
 
 /// Player color as in the game and its maps: 0..=5. Objects with no owner have `None`
 /// in our state (the maps store 6 for "nobody").
@@ -217,7 +217,7 @@ impl GameState {
         let id = ArmyId(self.next_army_id);
         self.next_army_id += 1;
         let (movement_left, growth_remainder) = ([0.0; army::SLOTS], [0; army::SLOTS]);
-        self.armies.push(MapArmy { id, owner, at, army, movement_left, growth_remainder, garrison_of: None });
+        self.armies.push(MapArmy { id, owner, at, army, movement_left, growth_remainder, garrison_of: None, goal: None });
         id
     }
 
