@@ -183,9 +183,14 @@ pub fn march_out(state: &mut GameState, object: ObjectId) -> Result<ArmyId, Tran
 
 /// A place at a door of the object where an army can stand, if one is free.
 pub(crate) fn free_door(state: &GameState, object: &MapObject) -> Option<Pos> {
+    free_door_where(state, object, |_| true)
+}
+
+/// The same for somebody who doesn't like every place.
+pub(crate) fn free_door_where(state: &GameState, object: &MapObject, good: impl Fn(Pos) -> bool) -> Option<Pos> {
     let free = |at: Pos| {
         let ok = state.map.tile(at).is_some_and(|t| t.inside && !t.blocked && (t.bridge || t.terrain != terrain::WATER));
-        ok && state.army_at(at).is_none()
+        ok && state.army_at(at).is_none() && good(at)
     };
     // straight out of the door if possible, not across its corner
     let straight = |d: &h4_state::map::Door| (d.outside.row - d.inside.row).abs() + (d.outside.col - d.inside.col).abs() == 1;
