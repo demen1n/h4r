@@ -1,22 +1,28 @@
 //! What the special buildings of towns do (`decomp/special_buildings.md`): those that make a
-//! visiting hero better for good, the mana vortex, the treasury, and those that work from
+//! visiting hero better for good, those that help all who come for a while, the mana vortex, the treasury, and those that work from
 //! afar for all their owner has.
 
-use h4_state::army::{ArmyId, MapArmy, Slot};
+use h4_state::army::{ArmyId, BonusSource, MapArmy, Slot};
 use h4_state::map::{Content, ObjectId};
 use h4_state::town::Town;
 use h4_state::{Color, GameState};
 
 use crate::battle::outcome::raise_level;
+use crate::bonuses;
 use crate::magic;
 use crate::tables::Tables;
 use crate::towns::building::{
-    ACADEMY, ARENA, GRAIL, GROVE, MAGIC_DAMPENER, MANA_VORTEX, NECROMANCY_AMPLIFIER, TRAINING_GROUNDS, TREASURY,
+    ABBEY, ACADEMY, ARENA, GRAIL, GROVE, MAGIC_DAMPENER, MANA_VORTEX, NECROMANCY_AMPLIFIER, RAINBOW, STABLES, TRAINING_GROUNDS, TREASURY,
 };
 use crate::towns::{own_town, TownError};
 
 /// Buildings that a hero gains from once in each town, in the order of the game (`496360`).
 pub const TEACHERS: [usize; 4] = [GROVE, ARENA, ACADEMY, TRAINING_GROUNDS];
+
+/// Buildings that give everybody who comes a bonus for a while, in the order of the game
+/// (`495b30`).
+pub const HELPERS: [(usize, BonusSource); 3] =
+    [(STABLES, BonusSource::Stables), (ABBEY, BonusSource::Abbey), (RAINBOW, BonusSource::Rainbow)];
 
 /// Days between two uses of a mana vortex (`49e390`).
 const VORTEX_REST: u32 = 7;
@@ -28,11 +34,14 @@ pub enum Gift {
     Spells(Vec<u8>),
     /// The work of one of the [`TEACHERS`].
     Building(usize),
+    /// A bonus for a while, from one of the [`HELPERS`]. It is for the whole army; the slot
+    /// told with it is just the first that got it.
+    Bonus(BonusSource),
 }
 
 /// Somebody has come to a town, or something new stands there: the heroes of these armies
-/// learn in its guild and get what its [`TEACHERS`] give (`496360`, `4950b0`). Tells who got
-/// what: army, slot, gift.
+/// learn in its guild and get what its [`TEACHERS`] give, and everybody gets the bonuses of
+/// its [`HELPERS`] (`496360`, `4950b0`). Tells who got what: army, slot, gift.
 pub fn welcome(state: &mut GameState, id: ObjectId, armies: &[ArmyId], tables: &Tables) -> Vec<(ArmyId, usize, Gift)> {
     let learned = magic::teach(state, id, armies, &tables.spells);
     let mut gifts: Vec<_> = learned.into_iter().map(|(army, slot, spells)| (army, slot, Gift::Spells(spells))).collect();
@@ -58,6 +67,12 @@ pub fn welcome(state: &mut GameState, id: ObjectId, armies: &[ArmyId], tables: &
                 }
                 gifts.push((army, slot, Gift::Building(building)));
             }
+        }
+    }
+    for (_, source) in HELPERS.into_iter().filter(|&(b, _)| built.contains(b)) {
+        for &army in armies {
+            let slot = state.army_mut(army).and_then(|a| bonuses::from_town(a, source));
+            gifts.extend(slot.map(|slot| (army, slot, Gift::Bonus(source))));
         }
     }
     gifts

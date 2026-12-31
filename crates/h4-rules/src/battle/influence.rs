@@ -264,9 +264,9 @@ impl BattleState {
         super::unit_effects::speed_with_effects(unit.speed() + self.aura(id).speed, &unit.effect_ids())
     }
 
-    /// Luck from auras and effects, -10..10. The bonus a unit brings from the map is #213.
+    /// Luck a unit brought from the map, from auras and effects, -10..10 (`1efb00`).
     pub fn luck(&self, id: UnitId) -> i32 {
         let Some(unit) = self.unit(id) else { return 0 };
-        super::unit_effects::luck_with_effects(self.aura(id).luck, &unit.effect_ids())
+        super::unit_effects::luck_with_effects(unit.body.luck + self.aura(id).luck, &unit.effect_ids())
     }
 }

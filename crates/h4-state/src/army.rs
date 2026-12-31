@@ -135,11 +135,74 @@ pub enum Slot {
     Hero(Hero),
 }
 
+/// What a [`Bonus`] is added to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Boost {
+    Luck,
+    Morale,
+    /// Movement points of the member itself, in its own units, every day.
+    Movement,
+}
+
+/// Who gave a bonus. A member can't have two from the same source, and the game doesn't look
+/// which one of them it was: the stables of a town and those on the map are the same.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BonusSource {
+    Stables,
+    Oasis,
+    WateringHole,
+    RallyFlag,
+    /// The building of a town; there is no abbey on the map.
+    Abbey,
+    Rainbow,
+    Oyster,
+    CloverField,
+    DolphinSchool,
+    FaerieRing,
+    FountainOfFortune,
+    FountainOfYouth,
+    Buoy,
+    BlattnerStone,
+    IdolOfFortune,
+}
+
+/// Something a member of an army has for a while.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Bonus {
+    pub source: BonusSource,
+    pub boost: Boost,
+    pub amount: i32,
+    /// Days it still works, today included. `None`: until the next battle is over.
+    pub days_left: Option<u32>,
+}
+
+/// All that a member of an army has for a while.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Bonuses {
+    /// In the order they came.
+    pub list: Vec<Bonus>,
+    /// Spells that will be on it when the next battle begins (row of `table.Spells`).
+    pub spells: BTreeSet<u8>,
+}
+
+impl Bonuses {
+    /// All it has of this kind together.
+    pub fn sum(&self, boost: Boost) -> i32 {
+        self.list.iter().filter(|b| b.boost == boost).map(|b| b.amount).sum()
+    }
+
+    pub fn has_from(&self, source: BonusSource) -> bool {
+        self.list.iter().any(|b| b.source == source)
+    }
+}
+
 /// Seven places, some of them empty. The position matters: it is the order in the army
 /// window and the start position in battle.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Army {
     pub slots: [Option<Slot>; SLOTS],
+    /// What the member in each slot has for a while; nothing for empty slots.
+    pub bonuses: [Bonuses; SLOTS],
 }
 
 impl Army {

@@ -40,6 +40,8 @@ pub mod skill {
     pub const PATHFINDING: u8 = 15;
     pub const SEAMANSHIP: u8 = 16;
     pub const STEALTH: u8 = 17;
+    pub const ESTATES: u8 = 18;
+    pub const MINING: u8 = 19;
     pub const DIPLOMACY: u8 = 20;
     pub const RESURRECTION: u8 = 23;
     pub const CHARM: u8 = 26;
