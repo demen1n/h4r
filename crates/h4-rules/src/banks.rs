@@ -404,6 +404,7 @@ mod tests {
             model: String::new(),
             type_name: "creature_bank".into(),
             at: Pos { level: 0, row: 1, col: 1 },
+            size: (1, 1),
             owner: None,
             map_index: None,
             blocks: Vec::new(),

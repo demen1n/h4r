@@ -125,6 +125,7 @@ mod tests {
             model: String::new(),
             type_name: "town".into(),
             at: AT,
+            size: (1, 1),
             owner,
             map_index: None,
             blocks: Vec::new(),

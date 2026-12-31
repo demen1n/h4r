@@ -23,6 +23,7 @@
 //! - [`standing`]: who is out of the game and who has won.
 //! - [`tables`]: the game's tables gathered for these rules.
 //! - [`turns`]: ending a turn and what a new day brings.
+//! - [`vision`]: what each team sees of the map: the fog of war.
 //! - [`combat_ai`]: a simple computer player for battles (ours, not the game's).
 //! - [`battlefield`]: combat field cells, presets and obstacle footprints.
 //! - [`obstacle_placement`]: random scenery on a combat field.
@@ -67,3 +68,4 @@ pub mod tavern;
 pub mod teachers;
 pub mod towns;
 pub mod turns;
+pub mod vision;

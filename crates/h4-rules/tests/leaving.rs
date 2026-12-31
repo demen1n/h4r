@@ -74,6 +74,7 @@ fn put(g: &mut GameState, owner: Option<Color>, pos: Pos, content: Content) -> O
         model: String::new(),
         type_name: String::new(),
         at: pos,
+        size: (1, 1),
         owner,
         map_index: None,
         blocks: vec![pos],
@@ -137,6 +138,7 @@ fn a_retreat_saves_only_the_heroes() {
 
     let saved = g.army(a).unwrap();
     assert_eq!(saved.at, at(6, 5), "at the door of the town");
+    assert!(g.sight[&0].visible(at(6, 5)), "and it looks around there");
     assert!(saved.army.slots[0].is_none(), "the creatures are lost");
     let heroes: Vec<&Hero> = saved.army.heroes().collect();
     assert_eq!(heroes.len(), 2);

@@ -93,6 +93,7 @@ fn put(g: &mut GameState, content: Content) -> ObjectId {
         model: String::new(),
         type_name: String::new(),
         at: at(5, 5),
+        size: (1, 1),
         owner: Some(0),
         map_index: None,
         blocks: vec![at(5, 5)],

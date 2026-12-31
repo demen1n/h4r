@@ -33,7 +33,7 @@ The screenshots show original game data rendered by h4r. The data is read from a
 | --- | --- |
 | Archives, sprites, animations, terrain | ✅ Read and decoded |
 | Original maps (`.h4c`) | ✅ All 106 in the reference installation are read; scripts are not executed |
-| Adventure map rendering | 🟡 Terrain, roads, elevation, objects, and armies; not yet compared pixel-for-pixel with the original |
+| Adventure map rendering | 🟡 Terrain, roads, elevation, objects, armies, and fog of war; not yet compared pixel-for-pixel with the original |
 | Movement and turns | 🟡 Movement costs, paths, new days, neutral growth, and overnight healing of heroes; no ships or skills |
 | Combat | 🟡 Battles of the adventure map are played by hand against a simple AI; there is also a separate sandbox. Ordinary spells, those on an area, summoning, raising the dead, resurrection, teleport and quicksand, sacrifice, sanctuary, martyr and guardian angel work; no smoke yet, no sieges |
 | Heroes | 🟡 Fight in battles, gain experience and levels, learn skills and change class, wear artifacts, learn spells and cast many of them in battle |
@@ -190,6 +190,7 @@ Optional environment variables:
 | `H4_SOUND_VOLUME=0..100` | Volume of sound effects in percent; the default is `100` |
 | `H4_MUSIC_VOLUME=0..100` | Volume of music in percent; the default is `100` |
 | `H4_MUTE=1` | No sound at all; `H4_SCREENSHOT` silences the program too |
+| `H4_FOG=0` | No fog of war: the whole map is shown |
 | `H4_AUTO_BATTLE=1` | The computer plays all battles and only the result is shown |
 
 Applications and resource-check examples use `log` + `env_logger`. Diagnostics go to stderr with a level and module target; normal CLI reports remain on stdout. Set `RUST_LOG=debug` for all diagnostics or select modules (Rust targets use underscores, e.g. `h4_rules=warn`). `RUST_LOG=off` silences logs; CLI usage and returned errors are still displayed.

@@ -28,6 +28,7 @@ use crate::leaving::{self, Escape, Leaving, Refusal, WayOut};
 use crate::random::GlobalRandom;
 use crate::special_buildings;
 use crate::tables::Tables;
+use crate::vision;
 
 /// The purpose of the die that tells whether the computer leaves (`1e1bc0`).
 const DESPAIR: u32 = 0xa;
@@ -224,7 +225,10 @@ impl MapBattle {
     /// Write the result of the finished battle into the game ([`settle`]).
     pub fn finish(&self, state: &mut GameState, tables: &Tables) -> Result<Aftermath, String> {
         let result = self.result().ok_or("the battle isn't over")?;
-        settle(state, self.attacker, self.defender, &result, tables)
+        let after = settle(state, self.attacker, self.defender, &result, tables)?;
+        // Somebody is gone, or in another town now, or has learned to see farther.
+        vision::refresh(state, &tables.creatures);
+        Ok(after)
     }
 }
 

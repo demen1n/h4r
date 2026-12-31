@@ -114,7 +114,8 @@ fn states_of_all_maps() {
             if KNOWN.contains(&o.type_name.as_str()) && o.content == Content::Plain {
                 failures.push(format!("{name}: nothing known about {} {} at {:?}", o.type_name, o.model, o.at));
             }
-            if o.content != Content::Plain && o.doors.is_empty() {
+            // nobody enters an eye of the magi
+            if !matches!(o.content, Content::Plain | Content::Eye { .. }) && o.doors.is_empty() {
                 failures.push(format!("{name}: no door in {} {} at {:?}", o.type_name, o.model, o.at));
             }
             if let Content::Town(town) = &o.content {

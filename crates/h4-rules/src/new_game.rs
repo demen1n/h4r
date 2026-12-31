@@ -27,6 +27,7 @@ use crate::spells::SCHOOLS;
 use crate::tables::Tables;
 use crate::teachers;
 use crate::towns;
+use crate::vision;
 
 /// Which cells of an object model can't be walked through, as `ObjectModel` stores them
 /// (`h4_formats::adv_object`): `width` × `height` flags, index `y * width + x`.
@@ -183,8 +184,9 @@ pub fn from_map(
                     let spell = guilds.draw_shrine(school, level, p.shrine_spells.as_ref(), rng);
                     content = spell.map_or(Content::Plain, |spell| Content::Shrine { spell });
                 }
-                let (mut blocks, mut doors) = (Vec::new(), Vec::new());
+                let (mut blocks, mut doors, mut size) = (Vec::new(), Vec::new(), (1, 1));
                 if let Some(f) = footprint(model) {
+                    size = (f.width, f.height);
                     let bridge = p.type_name == "bridge";
                     for (cell, blocked) in f.cells(at) {
                         // a bridge's cells are its deck: walkable, and over water too
@@ -196,7 +198,7 @@ pub fn from_map(
                             blocks.push(cell);
                         }
                     }
-                    if content != Content::Plain {
+                    if !matches!(content, Content::Plain | Content::Eye { .. }) {
                         doors = f.doors(at);
                     }
                 }
@@ -205,6 +207,7 @@ pub fn from_map(
                     model: model.to_string(),
                     type_name: p.type_name.clone(),
                     at,
+                    size,
                     owner,
                     map_index: Some(i),
                     blocks,
@@ -365,7 +368,10 @@ fn content_of(
             let found = crate::artifacts::KEYWORDS.iter().position(|k| k.eq_ignore_ascii_case(&p.major));
             found.map_or_else(|| alone(Content::Plain), |artifact| alone(Content::Artifact { artifact }))
         }
-        other => alone(bonuses::content_of(other, &p.major).unwrap_or(Content::Plain)),
+        other => {
+            let known = bonuses::content_of(other, &p.major).or_else(|| vision::content_of(other, &p.major));
+            alone(known.unwrap_or(Content::Plain))
+        }
     }
 }
 
