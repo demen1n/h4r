@@ -12,6 +12,7 @@
 //! enemy, enter mines, towns and chests, build and hire, end the turn. Visiting works like
 //! attacking: it happens when the figure has arrived. For players who aren't human
 //! [`MapAi`] gives the orders, and they go the same way, only without windows and questions.
+//! So do the neutral armies, when the last player of the day has ended their turn.
 
 use std::collections::BTreeMap;
 
@@ -31,6 +32,7 @@ use h4_rules::goals::{self, Click};
 use h4_rules::map_ai::{self, MapAi};
 use h4_rules::map_battle::MapBattle;
 use h4_rules::movement::{self, MoveEvent, Obstacle};
+use h4_rules::neutral_turn::NeutralTurn;
 use h4_rules::objects::{self, VisitEvent};
 use h4_rules::random::GlobalRandom;
 use h4_rules::skills;
@@ -106,6 +108,8 @@ struct Fight {
     enemy: String,
     /// The computer's color, if it attacks a person: they should hear of it.
     computer_against_person: Option<h4_state::Color>,
+    /// The person whom neutral armies attack in their own turn: they hear of it when they move.
+    neutral_against: Option<h4_state::Color>,
     /// Whose battle the messages tell about: the attacker's, or that of a person's army which
     /// has come too near to somebody.
     ours: ArmyId,
@@ -156,6 +160,11 @@ pub struct Play {
     arrived: Option<ArmyId>,
     /// The computer player whose turn it is; `None` in a person's turn.
     computer: Option<MapAi>,
+    /// The neutral armies under way after the last player's turn. It still counts as that
+    /// player's until the new day begins.
+    neutrals: Option<NeutralTurn>,
+    /// What the neutral armies did to each person, until it is their turn.
+    neutral_news: Vec<(h4_state::Color, String)>,
     /// What the computer players did that a person should know, since the last person's turn.
     news: Vec<String>,
     /// The window over the map. Armies wait while it is open.
@@ -214,6 +223,8 @@ impl Play {
             pending_visit: None,
             arrived: None,
             computer: None,
+            neutrals: None,
+            neutral_news: Vec::new(),
             news: Vec::new(),
             window: None,
             figures_stale: false,
@@ -251,6 +262,8 @@ impl Play {
         self.window = None;
         self.rebuild_figures(actors, looks);
         self.news.clear();
+        self.neutrals = None;
+        self.neutral_news.clear();
         self.begin_turn();
         self.ask_for_skill();
         self.look();
@@ -308,7 +321,18 @@ impl Play {
     /// It isn't the time for a person's orders: something is still being shown, or the
     /// computer moves.
     pub fn busy(&self) -> bool {
-        self.computer.is_some() && !self.is_over() || self.is_showing() || self.changing_seats
+        self.others_move() || self.is_showing() || self.changing_seats
+    }
+
+    /// The computer's armies or the neutral ones move.
+    fn others_move(&self) -> bool {
+        (self.computer.is_some() || self.neutrals.is_some()) && !self.is_over()
+    }
+
+    /// People who play against each other see nothing of the neutral turn: it is nobody's, and
+    /// a battle in it may be that of somebody else than who has just ended their turn.
+    fn hides_neutrals(&self) -> bool {
+        self.neutrals.is_some() && self.eyes.fog && eyes::people_are_rivals(&self.state)
     }
 
     /// Something is still being shown (a walk, a battle).
@@ -337,7 +361,8 @@ impl Play {
     fn look(&mut self) {
         let walking = self.figures.iter().find(|(_, figure)| figure.is_moving());
         let walking = walking.map(|(&id, figure)| (id, state_pos(self.level, figure.tile)));
-        self.eyes.update(&self.state, &self.tables.creatures, walking, self.changing_seats);
+        let covered = self.changing_seats || self.hides_neutrals();
+        self.eyes.update(&self.state, &self.tables.creatures, walking, covered);
     }
 
     /// Whether the map waits for the next person.
@@ -371,7 +396,7 @@ impl Play {
     /// Select the current player's next army (the first one if none is selected).
     pub fn select_next(&mut self) {
         // nobody looks over the computer's shoulder
-        if self.computer.is_some() {
+        if self.computer.is_some() || self.neutrals.is_some() {
             self.selected = None;
             return;
         }
@@ -559,7 +584,7 @@ impl Play {
             self.route = None;
         }
         // people watch the armies of the computer, but needn't wait long for them
-        let hurry = if self.computer.is_some() { COMPUTER_WALKS_FASTER } else { 1. };
+        let hurry = if self.others_move() { COMPUTER_WALKS_FASTER } else { 1. };
         for f in self.figures.values_mut() {
             f.update(res, dt * hurry);
         }
@@ -594,13 +619,15 @@ impl Play {
             }
         } else if self.computer.is_some() && !self.is_showing() && !self.is_over() {
             self.computer_moves();
+        } else if self.neutrals.is_some() && !self.is_showing() && !self.is_over() {
+            self.neutrals_move();
         }
         if self.figures_stale && !self.is_showing() {
             self.refresh_figures(actors, looks);
         }
         // a player who lost everything in their own turn has nothing more to do
         let out = self.state.players.get(self.state.current_player).is_some_and(|p| !p.alive);
-        if out && !self.is_showing() && !self.is_over() {
+        if out && self.neutrals.is_none() && !self.is_showing() && !self.is_over() {
             self.pass_turn();
         }
         if !self.changing_seats {
@@ -658,6 +685,22 @@ impl Play {
         }
     }
 
+    /// The next neutral army does what it wants, one a frame. When all have, the day is over.
+    fn neutrals_move(&mut self) {
+        let Some(turn) = &mut self.neutrals else { return };
+        let Some(walk) = turn.next(&mut self.state, &self.tables, &mut self.rng) else {
+            self.neutrals = None;
+            self.finish_turn();
+            return;
+        };
+        let was_put_back = walk.events.is_empty();
+        self.show_walk(walk.army, walk.events);
+        let at = self.state.army(walk.army).map(|a| view_pos(a.at));
+        if let Some((figure, at)) = self.figures.get_mut(&walk.army).zip(at).filter(|_| was_put_back) {
+            figure.stand_at(at);
+        }
+    }
+
     /// Enter an object that nobody guards (any more).
     fn visit(&mut self, visitor: ArmyId, object: ObjectId) {
         if !self.is_human_army(visitor) {
@@ -670,6 +713,14 @@ impl Play {
                         continue;
                     }
                     let name = object_name(taken);
+                    if self.neutrals.is_some() {
+                        let news = format!("neutral armies drive {} out of {name}", color_name(from));
+                        match was_a_persons {
+                            true => self.neutral_news.push((from, news)),
+                            false => self.message = news,
+                        }
+                        continue;
+                    }
                     self.news.push(format!("{} takes {name} from {}", color_name(self.color()), color_name(from)));
                 }
             }
@@ -1138,13 +1189,15 @@ impl Play {
         if self.hears_of(attacker, defender) {
             self.message = if fallen_upon { format!("{enemy} attack!") } else { format!("fighting {enemy}...") };
         }
-        self.battle = Some(Fight { battle, attacker, enemy, computer_against_person, ours, guarded, screen: None, waits_for_consent: false });
+        let neutral_against = self.state.army(defender).and_then(|a| a.owner).filter(|_| self.neutrals.is_some() && fallen_upon);
+        self.battle = Some(Fight { battle, attacker, enemy, computer_against_person, neutral_against, ours, guarded, screen: None, waits_for_consent: false });
         self.open_battle_screen(res);
     }
 
     /// Whether the person at the screen knows of a battle: they are in it, or see it.
     fn hears_of(&self, attacker: ArmyId, defender: ArmyId) -> bool {
-        self.is_human_army(attacker) || self.is_human_army(defender) || self.sees_army(attacker) || self.sees_army(defender)
+        let own = |id| self.is_human_army(id) && !self.hides_neutrals();
+        own(attacker) || own(defender) || self.sees_army(attacker) || self.sees_army(defender)
     }
 
     /// Show the battle if a person plays in it.
@@ -1317,6 +1370,9 @@ impl Play {
             Some(_) => format!("lost against {enemy} {numbers}"),
             None => format!("nobody is left after fighting {enemy} {numbers}"),
         };
+        if let Some(color) = fight.neutral_against {
+            self.neutral_news.push((color, format!("neutral armies attacked: {result}")));
+        }
         if heard {
             self.message = result;
         } else {
@@ -1350,10 +1406,21 @@ impl Play {
         self.pass_turn();
     }
 
-    /// The turn goes to the next player.
+    /// The turn goes to the next player, after the last one of the day to the neutral armies.
     fn pass_turn(&mut self) {
         self.route = None;
         self.computer = None;
+        self.message.clear();
+        if turns::is_last_of_day(&self.state) && !self.is_over() {
+            self.neutrals = Some(NeutralTurn::begin(&self.state));
+            self.selected = None;
+            self.message = "the neutral armies move...".into();
+        } else {
+            self.finish_turn();
+        }
+    }
+
+    fn finish_turn(&mut self) {
         self.message.clear();
         for event in turns::end_turn(&mut self.state, &self.tables, &mut self.rng) {
             match event {
@@ -1391,7 +1458,10 @@ impl Play {
             format!("day {}, {} moves...", self.state.day, color_name(self.color()))
         } else {
             let turn = format!("day {}, {} to move", self.state.day, color_name(self.color()));
-            std::iter::once(turn).chain(self.news.iter().cloned()).collect::<Vec<_>>().join("; ")
+            // what happened to somebody else is for them alone
+            let mine = self.neutral_news.extract_if(.., |(color, _)| *color == self.state.players[self.state.current_player].color);
+            let mine: Vec<String> = mine.map(|(_, news)| news).collect();
+            std::iter::once(turn).chain(self.news.iter().cloned()).chain(mine).collect::<Vec<_>>().join("; ")
         };
     }
 
@@ -1409,7 +1479,7 @@ impl Play {
         });
         let scene = Scene {
             in_battle: self.in_battle(),
-            others_move: self.computer.is_some() && !self.is_over(),
+            others_move: self.others_move(),
             window: self.window.and_then(|window| WindowSound::of(window, &self.state)),
             terrain: ground.map(|tile| tile.terrain),
             walker,

@@ -235,6 +235,33 @@ impl Army {
     }
 }
 
+/// What an army that nobody commands does in the turn of the neutral armies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Errand {
+    /// It stays at its place, attacks who comes near, and goes back.
+    Guard,
+    /// It walks about, no farther than `radius` tiles from its place if there is a limit.
+    Wander { radius: Option<i32> },
+}
+
+/// How a neutral army patrols (`GameState::patrols`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Patrol {
+    pub errand: Errand,
+    /// Where it stood when the game began: the place it guards or wanders around.
+    pub home: Pos,
+    /// Which way a wandering army walked last, an index into the eight directions of
+    /// `h4_rules::movement::DIRECTIONS`. It likes to go on in the same way.
+    pub heading: Option<usize>,
+}
+
+impl Patrol {
+    /// Of armies that the map has told nothing: they wander wherever they like.
+    pub fn at(home: Pos) -> Patrol {
+        Patrol { errand: Errand::Wander { radius: None }, home, heading: None }
+    }
+}
+
 /// An army standing on the map.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MapArmy {

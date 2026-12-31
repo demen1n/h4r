@@ -18,7 +18,8 @@
 //! in a battle: left click — move there / attack from the side the mouse points at, with Shift —
 //! strike instead of shooting; W — wait, D — defend, A — let the computer
 //! play (and back), G — grid, L — longer log. `H4_AUTO_BATTLE=1`: the computer plays all battles unseen.
-//! `H4_FOG=0`: no fog of war.
+//! `H4_FOG=0`: no fog of war. `H4_GUARDS_STAY=1`: neutral guards of a new game never leave their
+//! places to attack.
 
 mod actor_view;
 mod armies;
@@ -63,7 +64,7 @@ use h4_rules::new_game::{self, Footprint, GameSetup};
 use h4_rules::placement::{place_random_objects, Setup};
 use h4_rules::random::GlobalRandom;
 use h4_rules::tables::Tables;
-use h4_state::army::{Army, Hero, Slot, Stack};
+use h4_state::army::{Army, Hero, Slot, Stack, Errand, Patrol};
 use h4_state::map::{Content, ObjectId};
 use h4_state::{GameState, Player};
 use h4_ui::{Align, Ink, Input, Screen, Ui};
@@ -386,7 +387,9 @@ fn test_game(res: &Resources) -> (GameState, World, Vec<Placed>) {
     state.add_army(Some(0), h4_state::Pos { level: 0, row: hero_at.row, col: hero_at.col }, test_army());
     for (model, col, row, count) in monsters {
         let creature = ArmyLooks::creature_of(model).expect("test monsters have keywords");
-        state.add_army(None, h4_state::Pos { level: 0, row, col }, Army::of(&[Stack { creature, count }]));
+        let at = h4_state::Pos { level: 0, row, col };
+        let id = state.add_army(None, at, Army::of(&[Stack { creature, count }]));
+        state.patrols.insert(id, Patrol { errand: Errand::Guard, ..Patrol::at(at) });
     }
     (state, world, objects)
 }
@@ -523,6 +526,7 @@ async fn main() {
     let map_path = saved.as_ref().map(|s| s.map.clone()).or(std::env::var("H4_MAP").ok());
     let mut real_map = map_path.map(|path| (read_map(&path).unwrap_or_else(give_up("map")), path));
     let level: u8 = std::env::var("H4_LEVEL").ok().and_then(|l| l.parse().ok()).unwrap_or(0);
+    let guards_stay = std::env::var("H4_GUARDS_STAY").is_ok_and(|v| v == "1");
     let (mut state, mut view) = match &real_map {
         Some((map, _)) => {
             let state = match saved {
@@ -535,7 +539,7 @@ async fn main() {
                     // what the random objects become, as the game decides at the start
                     let setup = Setup::from_header(&map.header, DIFFICULTY);
                     let placements = place_random_objects(map, &tables, &setup, &mut rng);
-                    let setup = GameSetup { difficulty: DIFFICULTY, humans: humans.as_deref() };
+                    let setup = GameSetup { difficulty: DIFFICULTY, humans: humans.as_deref(), guards_stay };
                     new_game::from_map(map, &placements, &setup, &tables, &mut rng, footprints(&res))
                         .unwrap_or_else(|e| give_up("map")(e.to_string()))
                 }
@@ -544,7 +548,8 @@ async fn main() {
             (state, view)
         }
         None => {
-            let (state, world, objects) = test_game(&res);
+            let (mut state, world, objects) = test_game(&res);
+            state.guards_stay = guards_stay;
             // the test map is flat, and works its transitions out
             let iso = Iso::new(world.width, world.height, 0);
             let terrain = TerrainView::build(&res, &world, &iso).unwrap_or_else(|e| give_up("terrain")(e.to_string()));

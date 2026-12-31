@@ -16,6 +16,7 @@
 //! - [`placement`]: what the random objects of a map become when a game starts.
 //! - [`new_game`]: the [`h4_state::GameState`] of a map on day 1.
 //! - [`movement`]: armies walking on the map: step costs, movement points, paths.
+//! - [`neutral_turn`]: what armies that belong to nobody do between two days.
 //! - [`armies`]: moving creatures and heroes between armies and garrisons.
 //! - [`objects`]: visiting mines, chests and mills, and what they bring.
 //! - [`towns`]: building, hiring and growth in towns.
@@ -52,6 +53,7 @@ pub mod map_battle;
 pub mod missiles;
 pub mod monster_zones;
 pub mod movement;
+pub mod neutral_turn;
 pub mod new_game;
 pub mod objects;
 pub mod obstacle_placement;

@@ -8,8 +8,11 @@
 //!   `t_creature`, rva `23de10`);
 //! - mines and towns bring income, dwellings fill up ([`crate::objects::new_day`]).
 //!
-//! Not modelled yet: the neutral turn between players (monsters don't move anyway) and the
-//! creature of the month.
+//! After the last player and before the new day the neutral armies move
+//! ([`crate::neutral_turn`]). They may start battles, and whoever runs the game has to fight
+//! those, so [`end_turn`] can't do it: call it when they are done.
+//!
+//! Not modelled yet: the creature of the month.
 
 use h4_state::army::{Slot, SLOTS};
 use h4_state::map::Content;
@@ -52,12 +55,14 @@ pub fn begin_game(state: &mut GameState, creatures: &[CreatureStats]) -> Vec<Sta
 /// The current player ends their turn. The next player still in the game moves next; if
 /// there is none after them, a new day begins and the first player still in the game
 /// moves. Nothing happens once the game is over.
+///
+/// If the day is over ([`is_last_of_day`]), let the neutral armies move before.
 pub fn end_turn(state: &mut GameState, tables: &Tables, rng: &mut GlobalRandom) -> Vec<TurnEvent> {
     let mut events = Vec::new();
     if state.standing.is_over() {
         return events;
     }
-    let next = (state.current_player + 1..state.players.len()).find(|&i| state.players[i].alive);
+    let next = next_today(state);
     let player = match next {
         Some(p) => p,
         None => {
@@ -69,6 +74,16 @@ pub fn end_turn(state: &mut GameState, tables: &Tables, rng: &mut GlobalRandom) 
     state.current_player = player;
     events.push(TurnEvent::TurnOf { player });
     events
+}
+
+/// The player still in the game who moves after the current one on the same day.
+fn next_today(state: &GameState) -> Option<usize> {
+    (state.current_player + 1..state.players.len()).find(|&i| state.players[i].alive)
+}
+
+/// Whether the day ends with the current player's turn.
+pub fn is_last_of_day(state: &GameState) -> bool {
+    next_today(state).is_none()
 }
 
 /// Everything that happens when a day begins.

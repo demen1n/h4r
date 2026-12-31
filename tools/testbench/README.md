@@ -668,3 +668,12 @@ and the scouting of an army are supplied values, the fog is off.
 `river_tiles.py`: which tiles are water for armies (`5340`, `decomp/movement.md`), 1194 cases: all
 terrains, and land drawn over water and rivers through one to three masks. The codes of the masks
 are supplied values, in the order of the game's file.
+
+```sh
+.venv/bin/python tools/testbench/neutral_turn.py --exe bin/heroes4.exe \
+  --out crates/h4-rules/tests/neutral_turn_vectors.tsv
+```
+
+`neutral_turn.py`: the directions of wandering neutral armies (three stretches of `810e0`,
+`decomp/neutral_turn.md`): every tile in sight, and 600 choices of the next direction. The search
+over the map around them isn't executed.

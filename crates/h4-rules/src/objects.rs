@@ -43,7 +43,7 @@ pub enum VisitEvent {
     Found { artifact: usize, hero_slot: usize },
     /// The heroes learned.
     Learned { heroes: Vec<HeroGain> },
-    /// The object belongs to the army's player now.
+    /// The object belongs to the army's player now; to nobody if the army is neutral.
     Captured { object: ObjectId, from: Option<Color> },
     /// A chest: [`open_chest`] with the player's choice.
     ChestChoice { object: ObjectId, gold: i32, experience: i32 },
@@ -109,7 +109,11 @@ pub fn visit(state: &mut GameState, army: ArmyId, object: ObjectId, tables: &Tab
 }
 
 fn enter(state: &mut GameState, army: ArmyId, object: ObjectId, tables: &Tables, rng: &mut GlobalRandom) -> Vec<VisitEvent> {
-    let Some(color) = state.army(army).and_then(|a| a.owner) else { return Vec::new() };
+    let visitor = state.army(army);
+    if visitor.is_some_and(|a| a.owner.is_none()) {
+        return disown(state, army, object);
+    }
+    let Some(color) = visitor.and_then(|a| a.owner) else { return Vec::new() };
     let Some(o) = state.object(object) else { return Vec::new() };
     let owner = o.owner;
     let content = o.content.clone();
@@ -232,6 +236,21 @@ fn enter(state: &mut GameState, army: ArmyId, object: ObjectId, tables: &Tables,
             events
         }
     }
+}
+
+/// A neutral army comes into somebody's building: it becomes nobody's, if a living hero leads
+/// the army. Read for mines (`39d3d0`); that the others go the same way is a guess.
+fn disown(state: &mut GameState, army: ArmyId, object: ObjectId) -> Vec<VisitEvent> {
+    let led = state.army(army).is_some_and(|a| equipment::finder(&a.army).is_some());
+    let from = state.object(object).and_then(|o| o.owner);
+    if !led || from.is_none() {
+        return Vec::new();
+    }
+    towns::set_garrison(state, object, Army::default());
+    if let Some(o) = state.object_mut(object) {
+        o.owner = None;
+    }
+    vec![VisitEvent::Captured { object, from }]
 }
 
 /// Take the gold of a chest, or let the heroes learn from giving it away.
