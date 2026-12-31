@@ -21,4 +21,5 @@ pub mod playback;
 pub mod scenery;
 mod shading;
 pub mod sounds;
+mod surroundings;
 pub mod view;

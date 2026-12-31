@@ -10,9 +10,11 @@
 //!
 //! The rolls come from a generator of its own with the battle's seed, so they don't disturb
 //! the rolls of the battle. Checked against the exe in Unicorn
-//! (`tools/testbench/battle_ground.py`). The hills are in [`super::ground_heights`]. Not here:
+//! (`tools/testbench/battle_ground.py`). The hills are in [`super::ground_heights`], what is seen
+//! beside the field in a wide window in [`super::ground_beyond`]. Not here:
 //! the ready-made backdrops of sieges and bridges.
 
+use super::ground_beyond::Beyond;
 use super::ground_heights::{Heights, BASE};
 use h4_state::map::{terrain, AdventureMap};
 use h4_state::Pos;
@@ -69,6 +71,8 @@ pub struct BattleGround {
     rows: Vec<Vec<GroundTile>>,
     /// How far the ground is raised, for the picture.
     pub heights: Heights,
+    /// The land to the left and right of the field, for the picture in a wide window.
+    pub beyond: Beyond,
 }
 
 /// Where on the map the battle is.
@@ -91,7 +95,7 @@ impl BattleGround {
                 vec![tile; (end - start) as usize]
             })
             .collect();
-        BattleGround { rows, heights: Heights::flat(BASE) }
+        BattleGround { rows, heights: Heights::flat(BASE), beyond: Beyond::plain(tile) }
     }
 
     pub fn tile(&self, row: i32, col: i32) -> Option<GroundTile> {
@@ -125,21 +129,26 @@ impl BattleGround {
         let mut ground = BattleGround::plain(GRASS);
         let here = map.tile(place.at).map(|tile| tile.terrain);
         if place.on_bridge && matches!(here, Some(terrain::WATER | RIVER)) {
-            ground.fill((0, 0), (ROWS, ROWS), GroundTile { terrain: RIVER, second_kind: false });
+            let river = GroundTile { terrain: RIVER, second_kind: false };
+            ground.fill((0, 0), (ROWS, ROWS), river);
             ground.heights = Heights::flat(0);
+            ground.beyond = Beyond::plain(river);
             return ground;
         }
-        ground.lay(map, place.at, &mut rng);
+        let center = most_varied_point(map, place.at, &mut rng);
+        ground.lay(map, place.at, center, &mut rng);
         ground.vary_kinds(&mut rng);
+        let mut river = Vec::new();
         if place.on_bridge {
             ground.heights = Heights::flat(0);
         } else {
             let has_river = !place.siege && river_near(map, place.at);
             if has_river {
-                ground.draw_river(&mut rng);
+                river = ground.draw_river(&mut rng);
             }
             ground.heights = Heights::hills(&ground, has_river, &mut rng);
         }
+        ground.beyond = Beyond::from_map(map, place.at, center, &river, seed);
         ground
     }
 
@@ -162,18 +171,11 @@ impl BattleGround {
     /// The grounds of the map around `at`, in blocks of 2×2 field tiles. The blocks of a row
     /// start at the row's first tile, so the rows' ragged ends can stay without a block:
     /// they keep the grass they had.
-    fn lay(&mut self, map: &AdventureMap, at: Pos, rng: &mut CombatRandom) {
-        let center = most_varied_point(map, at, rng);
-        // The first row and column of the field, seen from the place, in 1/128 of a field tile.
-        let origin = (center.0 * 128 + 128 - ROWS * 64, center.1 * 128 + 128 - ROWS * 64);
+    fn lay(&mut self, map: &AdventureMap, at: Pos, center: (i32, i32), rng: &mut CombatRandom) {
         for row in (0..ROWS).step_by(2) {
             let (start, end) = row_bounds(row);
             for col in (start..end).step_by(2) {
-                // 80 field tiles to a map tile: from here on in 1/128 of a map tile.
-                let (tile_row, part_row) = split((row * 128 + origin.0) / 80 + at.row * 128);
-                let (tile_col, part_col) = split((col * 128 + origin.1) / 80 + at.col * 128);
-                let tile = Pos { row: tile_row, col: tile_col, level: at.level };
-                let weights = ground_weights(map, tile, (part_row, part_col));
+                let weights = weights_at(map, at, center, (row, col));
                 self.lay_block((row, col), &weights, rng);
             }
         }
@@ -181,19 +183,10 @@ impl BattleGround {
 
     /// Roll the ground of each tile of a block by the weights (`22c320`).
     fn lay_block(&mut self, from: (i32, i32), weights: &Weights, rng: &mut CombatRandom) {
-        let total: i32 = weights[1..].iter().sum();
         for row in from.0..from.0 + 2 {
             for col in from.1..from.1 + 2 {
                 let Some(tile) = self.tile_mut(row, col) else { continue };
-                let mut left = rng.roll(row as u32, col as u32, purpose::GROUND) as i32 % total;
-                let mut class = TERRAIN_CLASSES - 1;
-                while class > 1 {
-                    left -= weights[class];
-                    if left < 0 {
-                        break;
-                    }
-                    class -= 1;
-                }
+                let class = roll_ground(weights, (row, col), rng);
                 *tile = GroundTile { terrain: class as u8, second_kind: USUAL_KIND[class] };
             }
         }
@@ -212,7 +205,8 @@ impl BattleGround {
     }
 
     /// A river from the lower left edge of the field to the upper right one.
-    fn draw_river(&mut self, rng: &mut CombatRandom) {
+    /// Returns its course with both ends; the bends may lie off the field.
+    fn draw_river(&mut self, rng: &mut CombatRandom) -> Vec<(i32, i32)> {
         let start_row = rng.roll(0, 0, purpose::RIVER_START) as i32 % ROWS;
         let mut end_roll = |low: i32, high: i32| low + rng.roll(0, 0, purpose::RIVER_END) as i32 % (high - low + 1);
         // One that starts near a corner doesn't end near the same corner.
@@ -226,16 +220,51 @@ impl BattleGround {
         };
         let start = (start_row, row_bounds(start_row).0);
         let end = (end_row, row_bounds(end_row).1);
-        for point in river_course(start, end, rng) {
+        let mut course = river_course(start, end, rng);
+        for &point in &course {
             self.fill(point, (2, 2), GroundTile { terrain: RIVER, second_kind: false });
         }
+        course.push(end);
+        course
     }
+}
+
+/// The grounds of the map at a tile of the field, which may also lie beyond its edges. `center`
+/// is the middle of the field ([`most_varied_point`]).
+pub(super) fn weights_at(map: &AdventureMap, at: Pos, center: (i32, i32), (row, col): (i32, i32)) -> Weights {
+    // The first row and column of the field, seen from the place, in 1/128 of a field tile.
+    let origin = (center.0 * 128 + 128 - ROWS * 64, center.1 * 128 + 128 - ROWS * 64);
+    // 80 field tiles to a map tile: from here on in 1/128 of a map tile.
+    let (tile_row, part_row) = split((row * 128 + origin.0) / 80 + at.row * 128);
+    let (tile_col, part_col) = split((col * 128 + origin.1) / 80 + at.col * 128);
+    ground_weights(map, Pos { row: tile_row, col: tile_col, level: at.level }, (part_row, part_col))
+}
+
+/// Roll the ground class of a tile by the weights (`22c320`).
+pub(super) fn roll_ground(weights: &Weights, (row, col): (i32, i32), rng: &mut CombatRandom) -> usize {
+    let total: i32 = weights[1..].iter().sum();
+    let mut left = rng.roll(row as u32, col as u32, purpose::GROUND) as i32 % total;
+    let mut class = TERRAIN_CLASSES - 1;
+    while class > 1 {
+        left -= weights[class];
+        if left < 0 {
+            break;
+        }
+        class -= 1;
+    }
+    class
+}
+
+/// A tile of this ground class; about every seventh has the other look.
+pub(super) fn kind_of(class: usize, (row, col): (i32, i32), rng: &mut CombatRandom) -> GroundTile {
+    let odd = rng.roll(row as u32, col as u32, purpose::ODD_KIND) % 100 < 15;
+    GroundTile { terrain: class as u8, second_kind: if odd { ODD_KIND[class] } else { USUAL_KIND[class] } }
 }
 
 /// A winding line of neighbouring tiles from `start` up to, not including, `end` (`22d050`):
 /// the line is halved again and again, its middle moved sideways by up to a quarter of its
 /// length.
-fn river_course(start: (i32, i32), end: (i32, i32), rng: &mut CombatRandom) -> Vec<(i32, i32)> {
+pub(super) fn river_course(start: (i32, i32), end: (i32, i32), rng: &mut CombatRandom) -> Vec<(i32, i32)> {
     let mut course = Vec::new();
     let mut here = start;
     // Points still to be reached, the next one last.
@@ -277,7 +306,7 @@ fn split(position: i32) -> (i32, i32) {
 }
 
 /// How much of each ground there is around a point, by ground class.
-type Weights = [i32; TERRAIN_CLASSES];
+pub(super) type Weights = [i32; TERRAIN_CLASSES];
 
 fn terrain_at(map: &AdventureMap, at: Pos) -> Option<u8> {
     map.tile(at).filter(|tile| tile.inside).map(|tile| tile.terrain)
