@@ -181,7 +181,7 @@ fn what_an_enemy_guards_is_out_of_reach() {
     assert_eq!(movement::find_path(&g, id, at(20, 22), &stats), None);
     let distances = Distances::from_army(&g, id, &stats).unwrap();
     assert_eq!(distances.to_object(&g, g.object(guarded).unwrap()), None);
-    let (guard, _) = distances.guard_before(&g, g.object(guarded).unwrap()).unwrap();
+    let (guard, _) = distances.guards_before(&g, g.object(guarded).unwrap())[0];
     assert_eq!(guard, enemy);
     // this one stands outside the zone, but whoever opens it stands inside
     assert_eq!(distances.to_object(&g, g.object(free).unwrap()), None);

@@ -187,6 +187,26 @@ pub enum Content {
     /// An eye that the huts of its color look through (`color` as in [`Lookout::Hut`]).
     /// Nobody can enter it.
     Eye { color: usize },
+    /// Carries an army on foot to another place. `name` is what the map calls this end of the
+    /// way, usually nothing.
+    Passage { passage: Passage, name: String },
+}
+
+/// The ways between far places. A `group` is a number 0..6: only passages of the same group
+/// belong together.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Passage {
+    /// Leads to every other gateway of its group.
+    Gateway { group: u8 },
+    /// Leads to every exit of its group, and nothing leads back.
+    Entrance { group: u8 },
+    /// The other end of an [`Passage::Entrance`]. It leads nowhere.
+    Exit { group: u8 },
+    /// Between the surface and the underground: there is one other end, or none if the map
+    /// has too few of them.
+    Tunnel { to: Option<ObjectId> },
+    /// Over the water without a ship, to every other ferry of the map.
+    Ferry,
 }
 
 /// Places that show the map.

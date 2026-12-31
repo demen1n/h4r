@@ -152,7 +152,7 @@ impl Order {
     /// `retreat` or `surrender`, then `yes` or `no`; in a window `build N`, `hire DWELLING [COUNT]`,
     /// `give SLOT`, `take SLOT`, `out`, `page`, `gold`, `learn`, `hero SLOT`,
     /// `skill N` (of the offered ones, from 0), `wear N` (of the backpack), `strip PLACE` `spells` (the book of a hero or a town), `bookmark N`, `turn PAGE`,
-    /// `tavern`, `class N`, `gender`, `recruit` (the hero shown in the tavern) or `close`. Anything else is skipped.
+    /// `tavern`, `class N`, `gender`, `recruit` (the hero shown in the tavern), `exit N` (of a passage, from 0) or `close`. Anything else is skipped.
     fn parse(s: &str) -> Option<Order> {
         let words: Vec<&str> = s.split_whitespace().collect();
         let number = |i: usize| words.get(i)?.parse::<usize>().ok();
@@ -164,7 +164,7 @@ impl Order {
             "out" => Some(WindowOrder::MarchOut),
             "page" => Some(WindowOrder::OtherPage),
             "gold" => Some(WindowOrder::TakeGold),
-            "hero" | "skill" => Some(WindowOrder::Choose(number(1)?)),
+            "hero" | "skill" | "exit" => Some(WindowOrder::Choose(number(1)?)),
             "learn" => Some(WindowOrder::Learn),
             "attack" => Some(WindowOrder::Attack),
             "wear" => Some(WindowOrder::PutOn(number(1)?)),
@@ -632,6 +632,21 @@ async fn main() {
         let mouse = Vec2::from(mouse_position());
         ui.begin(Screen::current(), Input::read());
 
+        // an army of the player has gone to another level
+        if let Some(level) = play.level_wanted {
+            let next = real_map.as_ref().map(|(map, _)| MapView::of_map(&res, map, &play.state, level));
+            match next {
+                Some(Ok(next)) => {
+                    view = next;
+                    drag_from = None;
+                }
+                Some(Err(e)) => play.message = format!("cannot show level: {e}"),
+                None => {}
+            }
+            // if it can't be shown the game goes on where it was
+            play.follow(view.level, &actors, &looks);
+        }
+
         // a battle takes the whole window and all orders until it is over
         if play.in_battle() {
             if play.battle_waits_for_order() {
@@ -782,7 +797,7 @@ async fn main() {
             Some(Order::ClickAt(col, row)) => play.click(Pos { col, row }),
             Some(Order::SendOn) => play.send_on(),
             Some(Order::EndTurn) => play.end_turn(),
-            Some(Order::NextArmy) => play.select_next(),
+            Some(Order::NextArmy) => play.select_next_anywhere(),
             Some(Order::NextTown) => play.open_town(),
             Some(Order::ShowHero) => play.open_hero(),
             Some(Order::Window(order)) => play.window_order(order),
@@ -812,7 +827,7 @@ async fn main() {
                 play.open_hero();
             }
             if key(KeyCode::Tab) {
-                play.select_next();
+                play.select_next_anywhere();
             }
             // both keys as in the game
             if key(KeyCode::Enter) && !was_covered {
@@ -967,7 +982,8 @@ async fn main() {
 
         frames += 1;
         if let Some(path) = &screenshot {
-            if frames >= 30 && orders.is_empty() && !play.busy() {
+            // an open window keeps the rest waiting, and is what is to be seen
+            if frames >= 30 && orders.is_empty() && (!play.busy() || play.window.is_some()) {
                 log::info!("{}", play.status());
                 get_screen_data().export_png(path);
                 break;

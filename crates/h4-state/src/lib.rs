@@ -25,7 +25,7 @@ use std::collections::BTreeMap;
 
 /// Version of the state layout. Saved games will store it, so an old save can be told
 /// apart from a new one; raise it whenever a field changes meaning or is added.
-pub const VERSION: u32 = 17;
+pub const VERSION: u32 = 18;
 
 /// Player color as in the game and its maps: 0..=5. Objects with no owner have `None`
 /// in our state (the maps store 6 for "nobody").

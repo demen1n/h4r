@@ -20,6 +20,7 @@ use crate::bonuses;
 use crate::creatures::{KEYWORDS, TOWN_TYPES};
 use crate::objects::STOCK_UNIT;
 use crate::magic::GuildDraw;
+use crate::passages;
 use crate::placement::{ArmyPlacement, Placement, Placements};
 use crate::random::GlobalRandom;
 use crate::skills;
@@ -227,6 +228,7 @@ pub fn from_map(
             }
         }
     }
+    passages::join_tunnels(&mut state);
     prepare_heroes(&mut state, tables, rng);
     state.standard_victory = standard_victory(map, &state);
     Ok(state)
@@ -390,6 +392,7 @@ fn content_of(
         }
         other => {
             let known = bonuses::content_of(other, &p.major).or_else(|| vision::content_of(other, &p.major));
+            let known = known.or_else(|| passages::content_of(other, &p.major, p.name.as_deref()));
             alone(known.unwrap_or(Content::Plain))
         }
     }

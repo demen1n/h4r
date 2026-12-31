@@ -11,7 +11,7 @@
 
 use h4_state::army::{Army, ArmyId, Boost, Hero, Skill, Slot};
 use h4_state::map::{Content, Gem, ObjectId};
-use h4_state::{Color, GameState, Resources};
+use h4_state::{Color, GameState, Pos, Resources};
 
 use crate::magic;
 use crate::artifact_effects::{worn_effects, Does};
@@ -20,6 +20,7 @@ use crate::bonuses;
 use crate::battle::outcome::{give_experience, HeroGain};
 use crate::equipment;
 use crate::hero_stats::skill;
+use crate::passages;
 use crate::placement::{weekly_gift, windmill_gift};
 use crate::random::GlobalRandom;
 use crate::special_buildings::{self, Gift};
@@ -74,6 +75,23 @@ pub enum VisitEvent {
     Enchanted { spells: Vec<u8> },
     /// More of the map is known now.
     Revealed,
+    /// A passage asks where to go: [`passages::travel`] to one of [`passages::exits`]. It asks
+    /// even if there is only one.
+    ExitChoice { object: ObjectId },
+    /// A passage has brought the army here. It stands there now, and an enemy near by may
+    /// attack it.
+    Carried { to: Pos },
+    /// This army stands at the only places where one could come out: the visitor attacks it.
+    /// It hasn't moved.
+    ExitHeld { defender: ArmyId },
+    /// The same with an own army: they can exchange troops through the passage.
+    ExitShared { with: ArmyId },
+    /// An own or an ally's army has to go away from the exit first.
+    ExitBlocked { by: ArmyId },
+    /// There is no place to stand at the other end.
+    NoRoomAtExit,
+    /// The other end of the passage doesn't exist (any more), or this is only an exit.
+    LeadsNowhere,
     /// Everybody already has what this place gives.
     NothingMore,
     /// Only a hero can take this.
@@ -171,6 +189,7 @@ fn enter(state: &mut GameState, army: ArmyId, object: ObjectId, tables: &Tables,
         }
         Content::Bonus(source) => vec![bonuses::visit(state, army, source, rng)],
         Content::HeroFountain { spells } => vec![bonuses::drink(state, army, &spells)],
+        Content::Passage { passage, .. } => vec![passages::enter(state, army, object, passage)],
         // its guards are beaten
         Content::Bank(mut bank) => {
             let (materials, found) = banks::plunder(&mut bank, hero.is_some());
