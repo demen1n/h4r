@@ -62,7 +62,12 @@ enum Source {
 }
 
 impl Decoder {
+    /// There is always something to play: whoever repeats a sound without end would never get
+    /// a sample out of an empty one.
     pub fn new(sound: Sound) -> Result<Decoder> {
+        if sound.data.is_empty() {
+            return Err(Error::Format("no sound in it".into()));
+        }
         match sound.format {
             SoundFormat::Pcm => Ok(Decoder {
                 channels: sound.channels.into(),
@@ -189,6 +194,14 @@ mod tests {
         assert_eq!(decoder.next_block(), None);
         decoder.restart().unwrap();
         assert_eq!(decoder.next_block(), Some(vec![0; 4]));
+    }
+
+    /// Music of no length would keep the audio thread starting over for good.
+    #[test]
+    fn nothing_to_play() {
+        for format in [SoundFormat::Pcm, SoundFormat::Mp3] {
+            assert!(Decoder::new(sound(format, 16, 2, Vec::new())).is_err());
+        }
     }
 
     /// Frames of silence: MPEG 1 layer III, 128 kbit/s, 44100 Hz, stereo, all data zero.
