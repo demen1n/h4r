@@ -105,6 +105,8 @@ pub struct Route {
 struct Fight {
     battle: MapBattle,
     attacker: ArmyId,
+    /// Who wanted the battle: the attacker, or a defender to whom it has come too near.
+    assailant: ArmyId,
     enemy: String,
     /// The computer's color, if it attacks a person: they should hear of it.
     computer_against_person: Option<h4_state::Color>,
@@ -155,8 +157,8 @@ pub struct Play {
     agreed_attack: Option<(ArmyId, ArmyId)>,
     /// The same for an object to be visited: (visitor, object).
     pending_visit: Option<(ArmyId, ObjectId)>,
-    /// An army that has come to another place. Once all it came for is done, an enemy near by
-    /// may attack it there.
+    /// An army that has come to another place. Once all it came for is done, battles too, an
+    /// enemy near by may attack it there.
     arrived: Option<ArmyId>,
     /// The computer player whose turn it is; `None` in a person's turn.
     computer: Option<MapAi>,
@@ -531,7 +533,7 @@ impl Play {
                 return;
             }
         };
-        goals::walked(&mut self.state, id, &path, &events);
+        goals::walked(&mut self.state, id, &events);
         match events.last() {
             Some(MoveEvent::OutOfMovement { .. }) => self.message = "no movement left today".into(),
             Some(MoveEvent::Blocked { .. }) => self.message = "the way is blocked".into(),
@@ -548,10 +550,10 @@ impl Play {
     /// until it arrives.
     fn show_walk(&mut self, id: ArmyId, events: Vec<MoveEvent>) {
         let mut steps = Vec::new();
-        // whoever attacks isn't attacked at the same time
-        let came = events.iter().any(|e| matches!(e, MoveEvent::Stepped { .. } | MoveEvent::Entered { .. }));
-        let attacks = events.iter().any(|e| matches!(e, MoveEvent::Attack { .. }));
-        self.arrived = (came && !attacks).then_some(id);
+        // The game doesn't even begin a walk whose first step costs too much (`b43a0`). Any other
+        // may end in a zone, also when somebody stops the army before its first step.
+        let set_out = !matches!(events.first(), None | Some(MoveEvent::OutOfMovement { .. }));
+        self.arrived = set_out.then_some(id);
         for e in events {
             match e {
                 MoveEvent::Stepped { to, .. } => steps.push(view_pos(to)),
@@ -602,7 +604,7 @@ impl Play {
                 if self.asks_before(attacker, defender) {
                     self.window = Some(Window::Bank { army: attacker, guards: defender });
                 } else {
-                    self.start_battle(res, attacker, defender);
+                    self.start_battle(res, attacker, defender, false);
                 }
             }
         } else if let Some((visitor, object)) = self.pending_visit {
@@ -613,8 +615,10 @@ impl Play {
         } else if let Some(id) = self.arrived {
             if !self.figures.get(&id).is_some_and(Mover::is_moving) {
                 self.arrived = None;
-                if let Some(enemy) = movement::who_attacks(&self.state, id, &self.tables.creatures) {
-                    self.start_battle(res, enemy, id);
+                let enemy = movement::who_attacks(&self.state, id, &self.tables.creatures);
+                if let Some(enemy) = enemy.filter(|_| !self.is_over()) {
+                    // as in the game: whoever came near is the attacker of the battle
+                    self.start_battle(res, id, enemy, true);
                 }
             }
         } else if self.computer.is_some() && !self.is_showing() && !self.is_over() {
@@ -1165,15 +1169,18 @@ impl Play {
         }
     }
 
-    fn start_battle(&mut self, res: &Resources, attacker: ArmyId, defender: ArmyId) {
+    /// `ambush`: the attacker has only come too near to the defender, who wanted the battle.
+    fn start_battle(&mut self, res: &Resources, attacker: ArmyId, defender: ArmyId, ambush: bool) {
+        // who wanted it, and who has to take it
+        let (assailant, victim) = if ambush { (defender, attacker) } else { (attacker, defender) };
         // a person whose army is fallen upon in their own turn wants to know by whom
-        let fallen_upon = self.computer.is_none() && !self.is_human_army(attacker) && self.is_human_army(defender);
-        let (ours, other) = if fallen_upon { (defender, attacker) } else { (attacker, defender) };
+        let fallen_upon = self.computer.is_none() && !self.is_human_army(assailant) && self.is_human_army(victim);
+        let (ours, other) = if fallen_upon { (victim, assailant) } else { (assailant, victim) };
         let enemy = self.state.army(other).map(|a| describe(&a.army)).unwrap_or_default();
         self.agreed_attack = None;
         let guarded = self.state.army(defender).and_then(|a| a.garrison_of);
-        let owner = self.state.army(attacker).and_then(|a| a.owner);
-        let computer_against_person = owner.filter(|_| !fallen_upon && !self.is_human_army(attacker) && self.is_human_army(defender));
+        let owner = self.state.army(assailant).and_then(|a| a.owner);
+        let computer_against_person = owner.filter(|_| !fallen_upon && !self.is_human_army(assailant) && self.is_human_army(victim));
         let (state, tables, rng) = (&self.state, &self.tables, &mut self.rng);
         let battle = self
             .battle_data
@@ -1189,8 +1196,8 @@ impl Play {
         if self.hears_of(attacker, defender) {
             self.message = if fallen_upon { format!("{enemy} attack!") } else { format!("fighting {enemy}...") };
         }
-        let neutral_against = self.state.army(defender).and_then(|a| a.owner).filter(|_| self.neutrals.is_some() && fallen_upon);
-        self.battle = Some(Fight { battle, attacker, enemy, computer_against_person, neutral_against, ours, guarded, screen: None, waits_for_consent: false });
+        let neutral_against = self.state.army(victim).and_then(|a| a.owner).filter(|_| self.neutrals.is_some() && fallen_upon);
+        self.battle = Some(Fight { battle, attacker, assailant, enemy, computer_against_person, neutral_against, ours, guarded, screen: None, waits_for_consent: false });
         self.open_battle_screen(res);
     }
 
@@ -1380,7 +1387,7 @@ impl Play {
         }
         if let Some(color) = fight.computer_against_person {
             self.message = match after.winner {
-                Some(id) if id == fight.attacker => format!("{} has beaten {enemy} {numbers}", color_name(color)),
+                Some(id) if id == fight.assailant => format!("{} has beaten {enemy} {numbers}", color_name(color)),
                 Some(_) => format!("{} attacked {enemy} and lost {numbers}", color_name(color)),
                 None => format!("nobody is left after {} attacked {enemy} {numbers}", color_name(color)),
             };

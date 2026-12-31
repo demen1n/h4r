@@ -199,13 +199,32 @@ fn a_visit_at_the_edge_of_a_zone_is_made() {
     // the chest is in the zone, the tile below it isn't
     let object = chest(&mut g, at(21, 18));
     let path = movement::find_path(&g, id, at(21, 18), &creatures()).unwrap();
-    assert_eq!(walk(&mut g, id, &path).last(), Some(&MoveEvent::Entered { object }));
+    let before = movement::movement_left(g.army(id).unwrap(), &creatures());
+    let events = walk(&mut g, id, &path);
+    assert_eq!(events.last(), Some(&MoveEvent::Entered { object }));
     assert_eq!(end(&g, id), (at(22, 18), None));
+    // the army stays outside, but pays for the step through the door
+    let steps: i32 = events.iter().map(|e| if let MoveEvent::Stepped { cost, .. } = e { *cost } else { 0 }).sum();
+    assert_eq!(movement::movement_left(g.army(id).unwrap(), &creatures()), before - steps - 100);
     // with the enemy a row nearer the tile below is in its zone, too
     g.army_mut(enemy).unwrap().at = at(20, 20);
     let events = walk(&mut g, id, &[at(21, 18)]);
     assert_eq!(events, [MoveEvent::Entered { object }]);
     assert_eq!(end(&g, id), (at(22, 18), Some(enemy)));
+}
+
+/// Whoever has beaten one enemy still stands in the zone of the next.
+#[test]
+fn a_winner_is_attacked_by_the_next_enemy() {
+    let mut g = game();
+    let id = put(&mut g, Some(0), at(20, 16), stack("orc"));
+    let first = put(&mut g, None, at(20, 18), stack("orc"));
+    let second = put(&mut g, None, at(18, 17), stack("orc"));
+    let events = walk(&mut g, id, &[at(20, 17), at(20, 18)]);
+    assert_eq!(events.last(), Some(&MoveEvent::Attack { defender: first }));
+    // the battle is won
+    g.remove_army(first);
+    assert_eq!(end(&g, id), (at(20, 17), Some(second)));
 }
 
 #[test]

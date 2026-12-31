@@ -122,17 +122,23 @@ impl Game<'_> {
                 },
                 Order::Join { .. } | Order::MarchOut { .. } => {}
             }
-            // whoever waits there attacks, but not in the middle of another battle
-            if let Some(army) = sent.filter(|_| !matches!(events.last(), Some(MoveEvent::Attack { .. }))) {
-                if let Some(enemy) = movement::who_attacks(&self.state, army, &tables.creatures) {
-                    self.fight(enemy, army);
-                    self.ambushes += 1;
-                }
+            if sent.is_some_and(|army| self.is_attacked(army)) {
+                self.ambushes += 1;
             }
             // nobody is a person here: the heroes choose alone
             assert_eq!(skills::next_choice(&mut self.state, tables, &mut self.rng), None);
             standing::update(&mut self.state);
         }
+    }
+
+    /// Whoever waits where an army has come to falls upon it, also after its own battle there.
+    fn is_attacked(&mut self, army: ArmyId) -> bool {
+        standing::update(&mut self.state);
+        let enemy = movement::who_attacks(&self.state, army, &self.files.tables.creatures).filter(|_| !self.is_over());
+        if let Some(enemy) = enemy {
+            self.fight(army, enemy);
+        }
+        enemy.is_some()
     }
 
     fn visit(&mut self, army: ArmyId, object: ObjectId) {
@@ -154,12 +160,10 @@ impl Game<'_> {
                     }
                 }
                 Some(&MoveEvent::Entered { object }) => self.visit(walk.army, object),
-                Some(_) => {
-                    if let Some(enemy) = movement::who_attacks(&self.state, walk.army, &tables.creatures) {
-                        self.fight(enemy, walk.army);
-                    }
-                }
-                None => {}
+                _ => {}
+            }
+            if !walk.events.is_empty() {
+                self.is_attacked(walk.army);
             }
             assert_eq!(skills::next_choice(&mut self.state, tables, &mut self.rng), None);
             standing::update(&mut self.state);

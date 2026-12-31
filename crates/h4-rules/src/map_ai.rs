@@ -8,8 +8,8 @@
 //! The one who runs the game asks [`MapAi::next`] for an order, carries it out with
 //! [`MapAi::carry_out`], fights the battles a walk leads to, and visits objects with
 //! [`visit`], which also answers the questions objects ask. When an army has come somewhere
-//! ([`Order::sends`]), an enemy may attack it there ([`movement::who_attacks`]). No order means that the turn is
-//! over.
+//! ([`Order::sends`]) and done all that, an enemy may attack it there
+//! ([`movement::who_attacks`]). No order means that the turn is over.
 //!
 //! How this one thinks:
 //! - towns first: build what brings gold and creatures, have two heroes, hire all that the

@@ -42,16 +42,13 @@ pub fn set(state: &mut GameState, id: ArmyId, goal: Option<Pos>) {
     }
 }
 
-/// After a walk along `path`: the goal is forgotten if the army stands on it or has done there
-/// what it came for. For a door the game does the same (`d7a39`); that an attack is done too is
-/// ours: in the game the winner takes the enemy's place, and here it stays where it fought.
-pub fn walked(state: &mut GameState, id: ArmyId, path: &[Pos], events: &[MoveEvent]) {
+/// After a walk: the goal is forgotten if the army stands on it, or has attacked somebody or
+/// entered something. The game forgets it before the battle or the visit begins (`d7a39`), even if
+/// that was somebody who hid on the way there.
+pub fn walked(state: &mut GameState, id: ArmyId, events: &[MoveEvent]) {
     let Some(army) = state.army(id) else { return };
-    let steps = events.iter().filter(|e| matches!(e, MoveEvent::Stepped { .. })).count();
     let acted = matches!(events.last(), Some(MoveEvent::Attack { .. } | MoveEvent::Entered { .. }));
-    // somebody who hid on the way may be attacked instead: then the goal is still ahead
-    let acted_there = acted && path.get(steps) == army.goal.as_ref();
-    if army.goal == Some(army.at) || acted_there {
+    if acted || army.goal == Some(army.at) {
         set(state, id, None);
     }
 }
@@ -115,24 +112,24 @@ mod tests {
         set(&mut state, id, Some(at(8)));
         let mut events = go(&mut state, id, &way[..2]);
         events.push(MoveEvent::OutOfMovement { at: at(8) });
-        walked(&mut state, id, &way, &events);
+        walked(&mut state, id, &events);
         assert_eq!(goal(&state, id), Some(at(8)));
         let events = go(&mut state, id, &way[2..]);
-        walked(&mut state, id, &way[2..], &events);
+        walked(&mut state, id, &events);
         assert_eq!(goal(&state, id), None);
     }
 
     #[test]
-    fn a_door_or_an_enemy_at_the_goal_ends_it_but_not_one_on_the_way() {
+    fn a_door_or_an_enemy_ends_it_wherever_it_is() {
         let enemy = MoveEvent::Attack { defender: ArmyId(7) };
         let door = MoveEvent::Entered { object: h4_state::map::ObjectId(3) };
-        for (steps, last, left) in [(2, enemy.clone(), None), (2, door, None), (1, enemy, Some(at(8)))] {
+        for (steps, last) in [(2, enemy.clone()), (2, door), (1, enemy)] {
             let (mut state, id, way) = game();
             set(&mut state, id, Some(at(8)));
             let mut events = go(&mut state, id, &way[..steps]);
             events.push(last.clone());
-            walked(&mut state, id, &way, &events);
-            assert_eq!(goal(&state, id), left, "{last:?} after {steps} steps");
+            walked(&mut state, id, &events);
+            assert_eq!(goal(&state, id), None, "{last:?} after {steps} steps");
         }
     }
 }

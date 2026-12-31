@@ -68,7 +68,8 @@ pub struct MapBattle {
 }
 
 impl MapBattle {
-    /// Army `attacker` attacks army `defender`. Changes nothing in the game yet; only the
+    /// Army `attacker` attacks army `defender`. If the owner of a zone fell upon somebody
+    /// ([`crate::movement::who_attacks`]), it is the defender all the same. Changes nothing in the game yet; only the
     /// battle's seed is drawn from the game's global generator, as in the game.
     pub fn begin(
         state: &GameState,
@@ -81,8 +82,8 @@ impl MapBattle {
         let army = |id| state.army(id).ok_or("no such army on the map");
         let (a, d) = (army(attacker)?, army(defender)?);
         let seed = rng.next();
-        // That the battle is on the defender's tile is our reading, not found in the exe. On
-        // a bridge the game fights on a deck over a river from a backdrop we don't use yet
+        // The battle is on the defender's tile (`122500`, `1473e0`); for a garrison that is our
+        // reading. On a bridge the game fights on a deck over a river from a backdrop we don't use yet
         // (#222), so for now it's the ground of the banks.
         let place = BattlePlace { at: d.at, on_bridge: false, siege: false };
         let ground = BattleGround::from_map(&state.map, place, seed);
