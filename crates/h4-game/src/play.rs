@@ -86,6 +86,18 @@ pub enum Hover {
     Blocked,
 }
 
+/// The way of the selected army to a tile, for the arrows on the map.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Route {
+    army: ArmyId,
+    to: h4_state::Pos,
+    pub from: Pos,
+    /// The tiles to step on, without `from`. Empty if there is no way.
+    pub steps: Vec<Pos>,
+    /// How many of the steps can be made today.
+    pub today: usize,
+}
+
 /// A battle under way, and who the enemy was before it, for the messages.
 struct Fight {
     battle: MapBattle,
@@ -126,6 +138,10 @@ pub struct Play {
     figures: BTreeMap<ArmyId, Mover>,
     /// The army the player moves.
     selected: Option<ArmyId>,
+    /// The way shown last. Finding one takes a while on a large map, so it is kept until the
+    /// mouse is on another tile or something has happened in the game: whatever changes the
+    /// state must empty this.
+    route: Option<Route>,
     /// A battle that waits for the attacker's figure to arrive: (attacker, defender).
     pending_attack: Option<(ArmyId, ArmyId)>,
     /// The attack on a creature bank that the player has agreed to.
@@ -183,6 +199,7 @@ impl Play {
             level,
             figures: BTreeMap::new(),
             selected: None,
+            route: None,
             pending_attack: None,
             agreed_attack: None,
             pending_visit: None,
@@ -214,6 +231,7 @@ impl Play {
         self.state = state;
         self.rng = rng;
         self.level = level;
+        self.route = None;
         (self.pending_attack, self.pending_visit, self.battle) = (None, None, None);
         self.agreed_attack = None;
         self.changing_seats = false;
@@ -354,6 +372,38 @@ impl Play {
         self.wants_focus = true;
     }
 
+    /// The way of an army to a tile, as far as the person at the screen knows the land.
+    fn way_to(&self, id: ArmyId, to: h4_state::Pos) -> Option<Vec<h4_state::Pos>> {
+        let creatures = &self.tables.creatures;
+        match self.eyes.sight() {
+            Some(sight) => movement::find_known_path(&self.state, id, to, creatures, sight),
+            None => movement::find_path(&self.state, id, to, creatures),
+        }
+    }
+
+    /// The way a click on `target` would send the selected army, to be shown before the click.
+    /// `None` when there is nothing to show or it isn't the time for a person's orders.
+    ///
+    /// It says no more than the person knows: somebody unseen on the way doesn't shorten it,
+    /// although the walk will stop there.
+    pub fn route(&mut self, target: Pos) -> Option<&Route> {
+        if self.busy() || self.window.is_some() || self.is_over() {
+            return None;
+        }
+        if !matches!(self.hover(target), Hover::Walk | Hover::Attack | Hover::Enter) {
+            return None;
+        }
+        let (army, to) = (self.selected?, state_pos(self.level, target));
+        if !self.route.as_ref().is_some_and(|r| (r.army, r.to) == (army, to)) {
+            let from = self.state.army(army)?.at;
+            let way = self.way_to(army, to).unwrap_or_default();
+            let today = movement::steps_today(&self.state, army, &way, &self.tables.creatures);
+            let steps = way.into_iter().map(view_pos).collect();
+            self.route = Some(Route { army, to, from: view_pos(from), steps, today });
+        }
+        self.route.as_ref()
+    }
+
     /// The selected army walks towards `target` as far as its movement goes today, or up
     /// to an enemy standing there and attacks it.
     pub fn walk_to(&mut self, target: Pos) {
@@ -375,12 +425,7 @@ impl Play {
             self.message = "nobody has been there yet".into();
             return;
         }
-        let creatures = &self.tables.creatures;
-        let path = match self.eyes.sight() {
-            Some(sight) => movement::find_known_path(&self.state, id, to, creatures, sight),
-            None => movement::find_path(&self.state, id, to, creatures),
-        };
-        let Some(mut path) = path else {
+        let Some(mut path) = self.way_to(id, to) else {
             self.message = "no way there".into();
             return;
         };
@@ -391,6 +436,7 @@ impl Play {
         if let Some(before) = path.iter().position(stranger) {
             path.truncate(before);
         }
+        self.route = None;
         let events = match movement::move_army(&mut self.state, id, &path, &self.tables.creatures) {
             Ok(events) => events,
             // the path was just found for this army, so this would be a bug in the rules
@@ -435,6 +481,10 @@ impl Play {
 
     /// Animate the figures, start a battle once its attacker has arrived, and play it.
     pub fn update(&mut self, res: &Resources, actors: &Actors, looks: &ArmyLooks, dt: f32) {
+        // battles, visits and the computer's moves change the game below
+        if self.busy() {
+            self.route = None;
+        }
         // people watch the armies of the computer, but needn't wait long for them
         let hurry = if self.computer.is_some() { COMPUTER_WALKS_FASTER } else { 1. };
         for f in self.figures.values_mut() {
@@ -686,6 +736,7 @@ impl Play {
             log::warn!("order {order:?} skipped: no window is open");
             return;
         };
+        self.route = None;
         let result = match (window, order) {
             // the level is gained: something has to be learnt
             (Window::Skill { .. }, WindowOrder::Close) => Ok(()),
@@ -1212,6 +1263,7 @@ impl Play {
 
     /// The turn goes to the next player.
     fn pass_turn(&mut self) {
+        self.route = None;
         self.computer = None;
         self.message.clear();
         for event in turns::end_turn(&mut self.state, &self.tables, &mut self.rng) {

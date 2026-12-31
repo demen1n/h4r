@@ -557,6 +557,28 @@ pub fn move_army(state: &mut GameState, id: ArmyId, path: &[Pos], creatures: &[C
     Ok(events)
 }
 
+/// How many steps of `path` fit into the movement army `id` has left: what [`move_army`] would
+/// do today if nothing stood in the way. An attack or a door at the end counts as a step, as
+/// there. Only the ground is looked at, so the answer tells nothing about who is on the way.
+pub fn steps_today(state: &GameState, id: ArmyId, path: &[Pos], creatures: &[CreatureStats]) -> usize {
+    let Some(army) = state.army(id) else { return 0 };
+    let costs = army_costs(&army.army, creatures);
+    let tile = |at: Pos| state.map.tile(at).copied().unwrap_or(Tile::EMPTY);
+    // a copy walks: each member counts its movement in its own units and rounds it, so adding
+    // up the costs and comparing once could differ by a point
+    let mut walker = army.clone();
+    for (i, &next) in path.iter().enumerate() {
+        let diagonal = next.row != walker.at.row && next.col != walker.at.col;
+        let cost = step_cost(&costs, &tile(walker.at), &tile(next), diagonal);
+        if cost > movement_left(&walker, creatures) {
+            return i;
+        }
+        spend_movement(&mut walker, creatures, cost);
+        walker.at = next;
+    }
+    path.len()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -688,6 +710,45 @@ mod tests {
         assert_eq!(movement_left(g.army(id).unwrap(), &stats), 50);
     }
 
+    /// What is promised for today is what the walk does, whatever is left and whoever walks.
+    #[test]
+    fn steps_today_are_the_steps_made() {
+        let stats = vec![creature(0, 3), creature(27, 1)];
+        let mut slow = Army::of(&[Stack { creature: 0, count: 1 }]);
+        slow.slots[3] = Some(hero());
+        // with grand master Pathfinding movement is counted in units of a point and a half
+        let mut guide = Hero::new(0, true);
+        guide.skills.insert(skill::PATHFINDING, 4);
+        let mut guided = Army::of(&[Stack { creature: 1, count: 1 }]);
+        guided.slots[0] = Some(Slot::Hero(guide));
+        for army in [slow, guided] {
+            let (mut g, id) = game_with(army);
+            // ground of all kinds, a road across it
+            for row in 0..10 {
+                for col in 0..10 {
+                    let tile = g.map.tile_mut(Pos { level: 0, row, col }).unwrap();
+                    tile.terrain = [1, SWAMP, SNOW, 2, 6][((row * 3 + col) % 5) as usize];
+                    tile.road = u8::from(row == 5);
+                }
+            }
+            let start = g.army(id).unwrap().at;
+            // around the start again and again, with straight and diagonal steps
+            let around = [(5, 6), (6, 7), (7, 6), (7, 5), (6, 4), (5, 4), (4, 5), (5, 5)];
+            let path: Vec<Pos> = around.iter().cycle().take(80).map(|&(row, col)| Pos { level: 0, row, col }).collect();
+            for spent in (0..3000).step_by(37) {
+                let mut game = g.clone();
+                refresh_movement(game.army_mut(id).unwrap(), &stats);
+                spend_movement(game.army_mut(id).unwrap(), &stats, spent);
+                let promised = steps_today(&game, id, &path, &stats);
+                assert!(promised < path.len());
+                assert_eq!(game.army(id).unwrap().at, start);
+                let events = move_army(&mut game, id, &path, &stats).unwrap();
+                let made = events.iter().filter(|e| matches!(e, MoveEvent::Stepped { .. })).count();
+                assert_eq!(promised, made, "{spent} spent");
+            }
+        }
+    }
+
     #[test]
     fn a_broken_path_moves_nobody() {
         let stats = vec![creature(0, 3)];
@@ -710,6 +771,7 @@ mod tests {
         let monster = g.add_army(None, next, Army::of(&[Stack { creature: 0, count: 9 }]));
 
         // nothing left: no attack (the issue #79 case)
+        assert_eq!(steps_today(&g, id, &[next], &stats), 0);
         let events = move_army(&mut g, id, &[next], &stats).unwrap();
         assert_eq!(events, [MoveEvent::OutOfMovement { at: next }]);
 
@@ -722,6 +784,7 @@ mod tests {
         // exactly the cost of the step: the attack happens, and the army stays put
         refresh_movement(g.army_mut(id).unwrap(), &stats);
         spend_movement(g.army_mut(id).unwrap(), &stats, 1100);
+        assert_eq!(steps_today(&g, id, &[next], &stats), 1);
         let events = move_army(&mut g, id, &[next], &stats).unwrap();
         assert_eq!(events, [MoveEvent::Attack { defender: monster }]);
         assert_eq!(g.army(id).unwrap().at, Pos { level: 0, row: 5, col: 5 });

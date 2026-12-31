@@ -8,6 +8,8 @@
 //!
 //! usage: h4-game [data dir]
 //! mouse: left click — walk there / attack; right drag — scroll; wheel — zoom
+//! the way to the tile under the mouse is shown with arrows: green as far as the army gets today,
+//! red from there on
 //! keys: arrows/WASD — scroll, -/= — zoom, Space — centre on the army, Tab — next army, U — surface/underground,
 //! Enter — end turn, T — next town, F5 — save, F9 — load
 //! in a town: click a building to build it, a creature's +1 or +all to hire, a member to move it
@@ -32,6 +34,7 @@ mod leave_window;
 mod magic_window;
 mod mover;
 mod object_view;
+mod path_arrows;
 mod play;
 mod portraits;
 mod relief;
@@ -75,6 +78,7 @@ use fog_view::FogView;
 use fonts::{Fonts, BAND, MARGIN};
 use mover::Mover;
 use object_view::{ObjectKind, Placed, Strip};
+use path_arrows::PathArrows;
 use play::{view_pos, BattleSettings, Hover, Play};
 use relief::Relief;
 use terrain_view::{Iso, TerrainView};
@@ -124,6 +128,8 @@ enum Order {
     /// Two numbers: a click on the tile (column, row) of the map, or during a battle on
     /// the cell (x, y) of the field.
     At(i32, i32),
+    /// The mouse is held over a tile of the map, without a click.
+    PointAt(i32, i32),
     EndTurn,
     NextArmy,
     NextLevel,
@@ -138,7 +144,7 @@ enum Order {
 }
 
 impl Order {
-    /// `col,row`, `end`, `tab`, `town`, `inspect` (a hero), `save`, `load` or `level`; in a battle `x,y`,
+    /// `col,row`, `point COL ROW` (until the next order), `end`, `tab`, `town`, `inspect` (a hero), `save`, `load` or `level`; in a battle `x,y`,
     /// `x,y,melee`, `w`, `d`, `melee`, `auto`, `book` or `cast SPELL` (its keyword; a click then aims it),
     /// `retreat` or `surrender`, then `yes` or `no`; in a window `build N`, `hire DWELLING [COUNT]`,
     /// `give SLOT`, `take SLOT`, `out`, `page`, `gold`, `learn`, `hero SLOT`,
@@ -173,6 +179,10 @@ impl Order {
         };
         if let Some(order) = window {
             return Some(Order::Window(order));
+        }
+        if words[0] == "point" {
+            let number = |i: usize| words.get(i)?.parse().ok();
+            return Some(Order::PointAt(number(1)?, number(2)?));
         }
         match s.trim() {
             "town" => Some(Order::NextTown),
@@ -560,6 +570,7 @@ async fn main() {
     let fonts = Fonts::load(&res).unwrap_or_else(give_up("fonts"));
     let mut window_art = WindowArt::load(&res).unwrap_or_else(give_up("windows"));
     let flags = Flags::load(&res);
+    let path_arrows = PathArrows::load(&res);
     let mut fog = FogView::load(&res).unwrap_or_else(give_up("fog of war"));
     let mut ui = Ui::new(Screen::current());
     let actors = Actors::new(&res);
@@ -603,6 +614,8 @@ async fn main() {
     let mut orders: Vec<Order> = std::env::var("H4_ORDERS").map_or(Vec::new(), |s| s.split(';').filter_map(Order::parse).collect());
     orders.reverse(); // taken from the back
     let mut last_message = String::new();
+    // where a script holds the mouse
+    let mut pointed: Option<Pos> = None;
 
     loop {
         let dt = get_frame_time();
@@ -755,9 +768,12 @@ async fn main() {
                 Err(e) => play.message = format!("not loaded: {e}"),
             }
         }
-        let hover = view.relief.pick(&view.iso, camera.to_map(mouse));
+        if order.is_some() {
+            pointed = None;
+        }
         match order {
             Some(Order::At(col, row)) => play.walk_to(Pos { col, row }),
+            Some(Order::PointAt(col, row)) => pointed = Some(Pos { col, row }),
             Some(Order::EndTurn) => play.end_turn(),
             Some(Order::NextArmy) => play.select_next(),
             Some(Order::NextTown) => play.open_town(),
@@ -766,6 +782,7 @@ async fn main() {
             Some(Order::Battle(_)) => log::warn!("order {order:?} skipped: there is no battle"),
             Some(Order::NextLevel | Order::Save | Order::Load) | None => {}
         }
+        let hover = pointed.unwrap_or_else(|| view.relief.pick(&view.iso, camera.to_map(mouse)));
         if key(KeyCode::T) {
             play.open_town();
         }
@@ -822,9 +839,13 @@ async fn main() {
         // except for the treetops at the upper edge of the map.
         let foggy = play.eyes.sight().is_some();
         let peeks_out = |o: &Placed| !foggy || o.picture(iso).is_none_or(|area| fog.shows(iso, relief, area));
+        // the way to the tile under the mouse, unless the mouse is on the text
+        let route = if pointed.is_some() || ui.pointer_is_free() { play.route(hover) } else { None };
+        let arrows = route.map_or(Vec::new(), |route| path_arrows.along(route, relief));
         // each with its time: things move only where somebody looks (`37dde0`)
         let visible: Vec<(&Placed, f32)> = objects
             .iter()
+            .chain(&arrows)
             .filter(|o| o.on_screen(&camera, iso) && peeks_out(o))
             .map(|o| (o, if is_seen(&play, o, *level) { time } else { 0. }))
             .collect();
