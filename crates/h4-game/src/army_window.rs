@@ -64,7 +64,8 @@ impl ArmyWindow {
         &self.hero.texts
     }
 
-    /// The window of an army, alone or with another one.
+    /// The window of an army, alone or with another one, or of the garrison of a town with the army
+    /// at its door (`138aa0`): the same without the list of armies.
     pub fn show(&mut self, rows: &Rows, view: &mut RowsView, scene: &Scene, portraits: &mut Portraits, ui: &mut Ui) -> Option<WindowOrder> {
         let corner = ((ui.screen.size - SIZE) / 2.).max(Vec2::ZERO).floor();
         let mut order = view.ask(rows, ui);
@@ -99,7 +100,9 @@ impl ArmyWindow {
         let ok = place("ok_button");
         order = order.or(view.show_buttons(rows, &buttons, scene, ui));
         order = order.or(view.show(rows, scene, portraits, ui, circles));
-        order = order.or(self.show_list(rows, scene, portraits, ui, corner));
+        if !matches!(rows.exchange.row(0), Some(Row::Garrison(_))) {
+            order = order.or(self.show_list(rows, scene, portraits, ui, corner));
+        }
         let (look, clicked) = ui.button("dismiss", self.dismiss.area(dismiss), member.is_some());
         self.dismiss.draw(&ui.screen, dismiss, look);
         if clicked {
@@ -320,7 +323,8 @@ impl ArmyWindow {
 /// A single row stands lower than the upper one of two: in the middle of its picture.
 const SINGLE_BELOW: f32 = 16.;
 
-fn ability_picture(ability: u8) -> &'static str {
+/// The name of its picture in `icons.skills.creature.52`; some have none.
+pub fn ability_picture(ability: u8) -> &'static str {
     abilities::KEYWORDS.get(usize::from(ability)).copied().unwrap_or("")
 }
 
