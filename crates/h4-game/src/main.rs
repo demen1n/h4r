@@ -29,6 +29,7 @@ mod armies;
 mod battle_panel;
 mod battle_results;
 mod battle_screen;
+mod encounter_window;
 mod eyes;
 mod flags;
 mod fog_view;
@@ -65,6 +66,7 @@ use h4_formats::adv_object::ObjectModel;
 use h4_formats::map::MapFile;
 use h4_formats::table::Table;
 use h4_formats::terrain::{TILE_HEIGHT, TILE_WIDTH};
+use h4_rules::encounter::Approach;
 use h4_rules::leaving::Leaving;
 use h4_rules::new_game::{self, Footprint, GameSetup};
 use h4_rules::placement::{place_random_objects, Setup};
@@ -174,7 +176,8 @@ impl Order {
     /// `retreat` or `surrender`, then `yes` or `no`; in a window `build N`, `hire DWELLING [COUNT]`,
     /// `give SLOT`, `take SLOT`, `out`, `page`, `gold`, `learn`, `hero SLOT`,
     /// `skill N` (of the offered ones, from 0), `wear N` (of the backpack), `strip PLACE` `spells` (the book of a hero or a town), `bookmark N`, `turn PAGE`,
-    /// `tavern`, `class N`, `gender`, `recruit` (the hero shown in the tavern), `exit N` (of a passage, from 0) or `close`. Anything else is skipped.
+    /// `tavern`, `class N`, `gender`, `recruit` (the hero shown in the tavern), `exit N` (of a passage, from 0),
+    /// `charm` or `diplomacy` (take the creatures a hero has persuaded so), `run`, `fight` or `quick` (an enemy wants to run) or `close`. Anything else is skipped.
     fn parse(s: &str) -> Option<Order> {
         let words: Vec<&str> = s.split_whitespace().collect();
         let number = |i: usize| words.get(i)?.parse::<usize>().ok();
@@ -189,6 +192,11 @@ impl Order {
             "hero" | "skill" | "exit" => Some(WindowOrder::Choose(number(1)?)),
             "learn" => Some(WindowOrder::Learn),
             "attack" => Some(WindowOrder::Attack),
+            "charm" => Some(WindowOrder::Persuade(Approach::Charm)),
+            "diplomacy" => Some(WindowOrder::Persuade(Approach::Diplomacy)),
+            "run" => Some(WindowOrder::LetRun),
+            "fight" => Some(WindowOrder::Fight { quick: false }),
+            "quick" => Some(WindowOrder::Fight { quick: true }),
             "wear" => Some(WindowOrder::PutOn(number(1)?)),
             "strip" => Some(WindowOrder::TakeOff(number(1)?)),
             "spells" => Some(WindowOrder::Spells),
@@ -858,6 +866,11 @@ async fn main() {
                 (KeyCode::G, WindowOrder::TakeGold),
                 (KeyCode::E, WindowOrder::Learn),
                 (KeyCode::A, WindowOrder::Attack),
+                (KeyCode::C, WindowOrder::Persuade(Approach::Charm)),
+                (KeyCode::D, WindowOrder::Persuade(Approach::Diplomacy)),
+                (KeyCode::R, WindowOrder::LetRun),
+                (KeyCode::F, WindowOrder::Fight { quick: false }),
+                (KeyCode::Q, WindowOrder::Fight { quick: true }),
                 (KeyCode::S, WindowOrder::Spells),
                 (KeyCode::V, WindowOrder::Tavern),
             ];

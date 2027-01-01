@@ -1,6 +1,6 @@
 //! The windows over the adventure map: a town's buildings, troops of a town, a dwelling or
-//! two armies, a treasure chest, a hero's new skill ([`crate::skill_window`]), a hero ([`crate::hero_window`]), and the end of
-//! the game.
+//! two armies, a treasure chest, a hero's new skill ([`crate::skill_window`]), a hero ([`crate::hero_window`]), the
+//! enemies who would change sides or run ([`crate::encounter_window`]), and the end of the game.
 //!
 //! They only show and ask: every click becomes a [`WindowOrder`], which [`crate::play::Play`]
 //! carries out, the same as one from a script. The building window is the game's own picture
@@ -10,6 +10,7 @@ use std::collections::HashMap;
 
 use h4_formats::archive::Resources;
 use h4_rules::creatures::{KEYWORDS, TOWN_TYPES};
+use h4_rules::encounter::Approach;
 use h4_rules::heroes::CLASSES;
 use h4_rules::magic::LEVELS;
 use h4_rules::objects::dwelling_stock;
@@ -25,6 +26,7 @@ use h4_state::{Color, GameState, Resources as Funds, Standing};
 use h4_ui::{Align, Button, Ink, Layers, Screen, Ui};
 use macroquad::prelude::{is_key_down, vec2, Color as Paint, KeyCode, Rect, Vec2, GRAY, GREEN, LIGHTGRAY, WHITE, YELLOW};
 
+use crate::encounter_window::EncounterWindow;
 use crate::fonts::Fonts;
 use crate::hero_window::HeroWindow;
 use crate::magic_window::MagicWindow;
@@ -59,6 +61,10 @@ pub enum Window {
     Passage { army: ArmyId, object: ObjectId },
     /// The guards of a creature bank (the army `guards`): attack them?
     Bank { army: ArmyId, guards: ArmyId },
+    /// Creatures of the army `other` would change sides: let them? ([`h4_rules::encounter`])
+    Offers { army: ArmyId, other: ArmyId },
+    /// The army `other` runs away: let it?
+    EnemyRuns { army: ArmyId, other: ArmyId },
     /// Which hero in the town drinks from its mana vortex.
     Vortex { town: ObjectId },
     Chest { army: ArmyId, object: ObjectId, gold: i32, experience: i32 },
@@ -112,6 +118,11 @@ pub enum WindowOrder {
     Choose(usize),
     Learn,
     Attack,
+    /// The creatures that a hero has persuaded so may come.
+    Persuade(Approach),
+    /// The enemy may run, or has to fight. `quick`: the computer plays the battle.
+    LetRun,
+    Fight { quick: bool },
     Close,
 }
 
@@ -141,6 +152,7 @@ pub struct WindowArt {
     hero: HeroWindow,
     magic: MagicWindow,
     tavern: TavernWindow,
+    encounter: EncounterWindow,
 }
 
 /// What windows are drawn with and from.
@@ -186,6 +198,7 @@ impl WindowArt {
             hero: HeroWindow::load(res)?,
             magic: MagicWindow::load(res)?,
             tavern: TavernWindow::load(res)?,
+            encounter: EncounterWindow::load(res)?,
         })
     }
 
@@ -225,6 +238,8 @@ impl WindowArt {
             }
             Window::Passage { object, .. } => show_exits(object, scene, ui, corner),
             Window::Bank { guards, .. } => self.show_guards(guards, scene, ui, corner),
+            Window::Offers { army, other } => self.encounter.show_offers(army, other, scene, &mut self.portraits, ui),
+            Window::EnemyRuns { .. } => self.encounter.show_runs(scene, ui),
             Window::Vortex { town } => {
                 let title = "Twice the spell points: which hero?";
                 let armies = scene.state.object(town).and_then(|o| o.owner);

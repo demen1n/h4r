@@ -21,13 +21,14 @@
 
 use std::collections::{HashMap, HashSet};
 
-use h4_state::army::{Army, ArmyId, Boost, MapArmy, Slot, SLOTS};
+use h4_state::army::{Army, ArmyId, Boost, MapArmy, Slot, Stack, SLOTS};
 use h4_state::map::{Content, MapObject, ObjectId};
 use h4_state::town::{Town, DWELLINGS};
 use h4_state::{Color, GameState, Pos};
 
 use crate::armies::{self, Place};
 use crate::bonuses::{self, Gives};
+use crate::encounter::{self, Approach, Joined, Offer, Offers};
 use crate::monster_zones::Zones;
 use crate::movement::{self, hostile, hostile_garrison, movement_left, Distances, MoveEvent};
 use crate::objects::{self, VisitEvent};
@@ -102,6 +103,33 @@ const MORALE_POINT: f64 = 0.007;
 /// gold. Our guesses: enough to turn aside, not enough to cross the map for it.
 const HERO_SPELL: f64 = 0.1;
 const MOVEMENT_VALUE: f64 = 0.1;
+
+/// Which creatures of the enemy the computer takes, if any: those worth the most for their price.
+/// (Ours. The game weighs how much stronger the army would become and the gold, but also lets
+/// charm win when both are worth the same, and never spends its last coin: `121760`.)
+pub fn choose_offer(offers: &Offers, gold: i32, tables: &Tables) -> Option<Approach> {
+    let gain = |offer: &Offer| {
+        let worth = |s: &Stack| f64::from(s.count) * f64::from(tables.creatures.get(s.creature).map_or(0, |c| c.experience));
+        offer.stacks.iter().map(worth).sum::<f64>() * GOLD_PER_EXPERIENCE - f64::from(offer.price)
+    };
+    let charm = offers.charm.as_ref().map_or(0., gain);
+    let diplomacy = offers.diplomacy.as_ref().filter(|offer| offer.price < gold).map_or(0., gain);
+    match (charm > 0., diplomacy > charm) {
+        (_, true) => Some(Approach::Diplomacy),
+        (true, false) => Some(Approach::Charm),
+        (false, false) => None,
+    }
+}
+
+/// An army of the computer has come to an enemy: before the battle its heroes win over whom they
+/// can. To be called where people are asked; see [`crate::encounter`].
+pub fn persuade(state: &mut GameState, came: ArmyId, met: ArmyId, tables: &Tables) -> Option<(Approach, Joined)> {
+    let offers = encounter::offers(state, came, met, tables)?;
+    let gold = state.army(came)?.owner.and_then(|color| state.player(color))?.resources[0];
+    let approach = choose_offer(&offers, gold, tables)?;
+    let joined = encounter::accept(state, came, met, approach, tables).ok()?;
+    Some((approach, joined))
+}
 
 /// The thoughts of a computer player during one turn. Make a new one for every turn.
 #[derive(Debug, Default)]
@@ -648,7 +676,7 @@ pub fn visit(
 mod tests {
     use super::*;
     use crate::creatures::CreatureStats;
-    use h4_state::army::{BonusSource, Hero, Stack};
+    use h4_state::army::{BonusSource, Hero};
     use h4_state::map::{AdventureMap, Door};
     use h4_state::Player;
 
