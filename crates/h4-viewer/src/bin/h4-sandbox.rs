@@ -37,9 +37,7 @@
 //! long weapon and hydra strike for moves, zones and threats; ranged for shooting; the
 //! retaliation and damage abilities; undead and mechanical for morale.
 //! What is not: no backdrop (#202), no sieges or bridges; abilities whose rules aren't
-//! ported do nothing; no
-//! native terrain or hero skill in the terrain costs, heroes have no artifacts and give
-//! their army nothing (tactics, offense, defense, leadership); the
+//! ported do nothing; heroes have no artifacts; the
 //! draw order of units and scenery is our own (by the near corner), not the game's.
 
 use h4_audio::{Audio, Settings};

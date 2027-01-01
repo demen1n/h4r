@@ -34,17 +34,17 @@ The screenshots show original game data rendered by h4r. The data is read from a
 | Archives, sprites, animations, terrain | ✅ Read and decoded |
 | Original maps (`.h4c`) | ✅ All 106 in the reference installation are read; scripts are not executed |
 | Adventure map rendering | 🟡 Terrain, roads, elevation, objects, armies, path arrows, and fog of war; not yet compared pixel-for-pixel with the original |
-| Movement and turns | 🟡 Movement costs, paths, new days, neutral growth, neutral armies that attack in their own turn, run away or are won over by charm and diplomacy, and overnight healing of heroes; no ships or skills |
+| Movement and turns | 🟡 Movement costs, paths, new days, neutral growth, neutral armies that attack in their own turn, run away or are won over by charm and diplomacy, and overnight healing of heroes; armies exchange troops, divide and merge; no ships |
 | Combat | 🟡 Battles of the adventure map are played by hand against a simple AI; there is also a separate sandbox. Ordinary spells, those on an area, summoning, raising the dead, resurrection, teleport and quicksand, sacrifice, sanctuary, martyr and guardian angel work; no smoke yet, no sieges |
 | Heroes | 🟡 Fight in battles, gain experience and levels, learn skills and change class, wear artifacts, learn spells and cast many of them in battle and on the map (healing, pathfinding, visions, mire, town gate) |
 | Towns | 🟡 Building, population, hiring, garrisons, capture, income; mage guilds teach heroes; taverns have new ones; most special buildings work; no caravans or sieges |
-| Adventure objects | 🟡 Mines, mills, dwellings, resources, chests, gems, wagons, artifacts, gateways, teleporters, tunnels and ferries; many others cannot be visited |
+| Adventure objects | 🟡 Mines, mills, dwellings, resources, chests, gems, wagons, artifacts, creature banks, altars, shrines, libraries, fountains and other places that give a bonus, watchtowers, gateways, teleporters, tunnels and ferries; some others cannot be visited yet |
 | Saves | 🟡 One quick save in our own format |
 | Victory and defeat | 🟡 The standard conditions; not those of map scripts |
 | Sound and music | 🟡 Battles, steps on the map, melodies of windows, music by terrain and town; no ambient sounds of map objects, button clicks or voice-overs |
 | Original AI, campaigns | 🔴 Not yet |
 
-Current focus: the combat interface, creature abilities in battle, and verifying recovered rules against the original executable.
+Current focus: playing a whole standalone map as in the original: the rules of the adventure map, its windows, and verifying recovered rules against the original executable.
 
 **Help is welcome.** Code review, reverse engineering, testing, documentation, and knowledge of Heroes IV all help move the project forward. See [Contributing](#contributing).
 
@@ -72,13 +72,14 @@ The project still needs experienced eyes. Independent review of the code and res
 - Decodes sprites, animations, adventure objects, terrain, and transition masks.
 - Reads all 106 standalone `.h4c` maps in the development installation, including their objects, events, scripts, terrain, and heights. Reading scripts does not mean executing them.
 - Displays real adventure maps with animated armies, roads, terrain transitions, and elevation.
-- Implements an initial game state, army movement, turn changes, new days, neutral stack growth, and random object placement.
+- Implements army movement, turn changes, new days, neutral stack growth, and random object placement; fog of war, zones around hostile armies, and the turn of the neutral ones.
+- Heroes learn skills and spells, wear artifacts, and cast spells in battle and on the map; in the army window troops and artifacts change hands.
 - Plays a standalone map from the first day to victory, against the computer or with two people at one computer: towns, mines, dwellings and finds, daily income, saving and loading. An automatic test plays such a game through.
 - Fights battles on a real battlefield, by hand on the adventure map and in the [battle sandbox](#battle-sandbox): obstacles, deployment, initiative and morale, movement and zones of control, melee with retaliation, shooting, and heroes in the ranks.
 - Ends battles by the original rules: losses, dead and wounded heroes, experience and levels, necromancy, and the resurrection skill.
 - Has a simple computer opponent, on the map and in battles. It is our own stand-in, not the original's AI.
 - Reads combat animation definitions and provides a viewer using their direction mappings and frame rates.
-- Includes more than 370 tests covering formats, malformed input, rules, and integration with locally installed game data. Many rules are checked against answers recorded by running the original executable's own code.
+- Includes more than 750 tests covering formats, malformed input, rules, and integration with locally installed game data. Many rules are checked against answers recorded by running the original executable's own code.
 
 **An attack on the adventure map opens a battle.** You give orders to your units, heroes included, and the computer moves the monsters; it can also finish the battle for you (`A`). Beside the field is the original's panel (the spell book, wait, defend, shoot or strike, auto-combat, retreat, surrender; the options are off for now), and its results window closes the battle. Units walk, strike, shoot, flinch and fall with the original animations (a click or `Space` skips them) and missiles fly. You can leave a battle if you have a town to go to: a retreat (`R`) saves only the heroes, a surrender (`S`) everybody, for gold; the computer does it too. The ground is made from the map around the battle as in the original. Heroes and creatures cast spells: choose one in the book (`C`), then its target or the place where it should burst; dark ones can't be cast now. A teleport needs two clicks, the unit and its new place; quicksand is drawn with the mouse after a click. There are no sieges yet. Some rare creature abilities do nothing; area blows and shots, poison, life drain, stoning, freezing and other effects of a hit work.
 
@@ -160,7 +161,7 @@ The prototype can add a test army if the current player has none. One person pla
 
 In a town, click a building with a green bar to build it, `+1` or `+N` to hire. `O` lets the garrison march out as an army, `Esc` closes the window.
 
-Wherever two rows of rings are (two armies side by side, an army and a garrison, or one army and the free tile beside it), drag a member to another place: it takes an empty one, joins its own kind or changes places. Without dragging: a click chooses a member, a second one takes it up, the next one puts it down. With `Shift`, or after `X` or the button with two arrows, the stack is divided by a number. `↑` / `↓` send everybody to the other row, `Space` swaps the rows, `Delete` dismisses, `Esc` goes back. Going over to another army costs a step. Visit your own mine to leave a garrison in it.
+Wherever two rows of rings are (two armies side by side, an army and a garrison, or one army and the free tile beside it), drag a member to another place: it takes an empty one, joins its own kind or changes places. Without dragging: a click chooses a member, a second one takes it up, the next one puts it down. With `Shift`, or after `X` or the button with two arrows, the stack is divided by a number. `↑` / `↓` send everybody to the other row, `Space` swaps the rows, `Delete` dismisses, `Esc` goes back. Going over to another army costs a step. Visit your own mine to leave a garrison in it. If creatures change sides and your army is full, the same rows open: whoever is left above goes into a new army, or is lost if there is no place for one.
 
 In a battle:
 
@@ -170,6 +171,7 @@ In a battle:
 | Panel buttons | Defend, wait, shoot or strike, auto-combat; the hint appears over the field |
 | `W` / `D` | Wait / defend |
 | `C` | The spell book; close it or take the chosen spell back (also `Esc`) |
+| `R` / `S` | Retreat / surrender, if there is a town to go to |
 | `A` | Let the computer play for you, or take command back |
 | `G` | Toggle the grid |
 | `L` | Long or short battle log |
@@ -200,6 +202,7 @@ Optional environment variables:
 | `H4_GUARDS_STAY=1` | Neutral armies that guard a place never leave it to attack, as with "monsters stay in place" in the original |
 | `H4_FOG=0` | No fog of war: the whole map is shown |
 | `H4_AUTO_BATTLE=1` | The computer plays all battles and only the result is shown |
+| `H4_WALK_SPEED=150` | How fast your armies walk on screen, in percent; the default is `150`, as in the original |
 
 Applications and resource-check examples use `log` + `env_logger`. Diagnostics go to stderr with a level and module target; normal CLI reports remain on stdout. Set `RUST_LOG=debug` for all diagnostics or select modules (Rust targets use underscores, e.g. `h4_rules=warn`). `RUST_LOG=off` silences logs; CLI usage and returned errors are still displayed.
 
@@ -217,7 +220,7 @@ Left/right selects a backdrop, up/down selects scenery, and clicking places its 
 H4_AI=defender H4_ARMIES="orc:30,troll:4 vs skeleton:40,ghost:8" cargo run --release -p h4-viewer --bin h4-sandbox -- "/path/to/Heroes IV/data"
 ```
 
-Two armies (creature keyword:count, up to 7 stacks each) fight on an ordinary battlefield. `H4_AI=defender` lets the computer play that side (also `attacker` or `both`); without it both sides are played by hand. The computer player is a simple one of ours, not the original's AI. The obstacles (placed with the battle's own dice, with the ways to closed-off areas cleared), deployment, initiative and turns, movement points, the path search, terrain costs (shrubs are rough ground), zones of control, the attack position and approach, damage, retaliation, shots with the range and obstacle penalty, shooting back and facing come from the rules ported from the original (`h4_rules::battle`). Click a cell to move the active stack, an enemy to attack it: from the side of it the mouse points at, which is shown beforehand; stacks with shots shoot, `Shift`+click makes them strike; `W` waits, `D` defends, `G` toggles the grid, `Space` skips the animation, `Esc` exits. A hero is its class and level, with extra skills if wanted: `hero.archer:5`, `hero.mage.female:3+combat=2` (0 basic to 4 grandmaster), and spells: `+chaos=1+magic arrow` (only the computer casts here). `H4_SEED` sets the battle seed (and so the obstacles), `H4_GROUND=snow` the ground (grass, rough, swamp, volcanic, snow, sand, dirt, subterranean; `grass+snow` or `sand+river+dirt` for a place where they meet), `H4_OBSTACLES=0` leaves the field empty; `H4_ORDERS="50,40;w;d"` runs orders (cells, with `,melee` for `Shift`, `w`, `d`) and `H4_SCREENSHOT=out.png` saves a frame after them. Stacks have their creatures' abilities as the original lists them (fliers fly, devils teleport, shooters are the `ranged` ones). Not there yet: the ground's relief, sieges and bridges, the rules of many abilities (the rarer ones), morale beyond alignments and losses, hero artifacts and what heroes give their army, special spells, the original AI; units and scenery are drawn in our own depth order.
+Two armies (creature keyword:count, up to 7 stacks each) fight on an ordinary battlefield. `H4_AI=defender` lets the computer play that side (also `attacker` or `both`); without it both sides are played by hand. The computer player is a simple one of ours, not the original's AI. The obstacles (placed with the battle's own dice, with the ways to closed-off areas cleared), deployment, initiative and turns, movement points, the path search, terrain costs (shrubs are rough ground), zones of control, the attack position and approach, damage, retaliation, shots with the range and obstacle penalty, shooting back and facing come from the rules ported from the original (`h4_rules::battle`). Click a cell to move the active stack, an enemy to attack it: from the side of it the mouse points at, which is shown beforehand; stacks with shots shoot, `Shift`+click makes them strike; `W` waits, `D` defends, `G` toggles the grid, `Space` skips the animation, `Esc` exits. A hero is its class and level, with extra skills if wanted: `hero.archer:5`, `hero.mage.female:3+combat=2` (0 basic to 4 grandmaster), and spells: `+chaos=1+magic arrow` (there is no spell book here: a person casts with `H4_ORDERS`, e.g. `cast summon wolf` or `cast resurrection at 50,40`). `H4_SEED` sets the battle seed (and so the obstacles), `H4_GROUND=snow` the ground (grass, rough, swamp, volcanic, snow, sand, dirt, subterranean; `grass+snow` or `sand+river+dirt` for a place where they meet), `H4_OBSTACLES=0` leaves the field empty; `H4_ORDERS="50,40;w;d"` runs orders (cells, with `,melee` for `Shift`, `w`, `d`) and `H4_SCREENSHOT=out.png` saves a frame after them. Stacks have their creatures' abilities as the original lists them (fliers fly, devils teleport, shooters are the `ranged` ones). Not there yet: sieges and bridges, the rules of some rare abilities, artifacts of heroes, the original AI; units and scenery are drawn in our own depth order.
 
 ### Animation viewer
 
