@@ -27,7 +27,7 @@ use h4_rules::spells;
 use h4_ui::Screen;
 use macroquad::prelude::*;
 
-use crate::castle::CastleView;
+use crate::castle::{CastleView, Wall};
 use crate::files::BattleData;
 use crate::ground;
 use crate::labels::{Content, Label, Labels};
@@ -265,9 +265,14 @@ struct SpriteClips<'a> {
     sprites: &'a mut Sprites,
     res: &'a Resources,
     relief: &'a Relief,
+    gate_seconds: f32,
 }
 
 impl Clips for SpriteClips<'_> {
+    fn gate_seconds(&self) -> f32 {
+        self.gate_seconds
+    }
+
     fn clip(&mut self, unit: &BattleUnit, action: &'static str, facing: u8) -> Option<Clip> {
         self.effect_clip(&unit.model_name().ok()?, action, facing)
     }
@@ -419,7 +424,8 @@ const SEE_THROUGH: f32 = 8. / 15.;
 
 /// A unit's picture for the question who hides whom.
 struct Silhouette {
-    id: UnitId,
+    /// `None`: a part of a castle.
+    id: Option<UnitId>,
     area: macroquad::math::Rect,
     /// Larger is nearer (`1f68f0`): the middle of the footprint, large units a little nearer.
     depth: f32,
@@ -444,8 +450,8 @@ impl Silhouette {
 enum Upright<'a> {
     Unit(&'a UnitPicture<'a>),
     Part(&'a SceneryPart, Vec2),
-    /// A part of a castle, its place and the frame.
-    Wall(&'a SceneryPart, Vec2, usize),
+    /// A part of a castle and how opaque it is.
+    Wall(&'a Wall<'a>, f32),
     Effect(&'a Effect),
 }
 
@@ -473,6 +479,9 @@ impl BattleView {
             Some(CombatEvent::Created { seed }) => *seed,
             _ => 0,
         };
+        // All parts are of one town: "castle.life.fort.…".
+        let whose = scenery.castle.first().and_then(|(name, _)| name.split('.').nth(1));
+        let sounds = BattleSounds::of_castle(whose.unwrap_or_default());
         let castle = CastleView::load(res, battle, &scenery.castle)?;
         let ground = ground::paint(res, battle.field(), beyond, &heights, seed)?;
         let mut around = scatter(&scenery.placed, &pictures, battle.field(), beyond, seed);
@@ -490,7 +499,7 @@ impl BattleView {
             labels: Labels::load(res, colors)?,
             messages: Messages::load(res, colors)?,
             rings: Rings::default(),
-            sounds: BattleSounds::default(),
+            sounds,
         })
     }
 
@@ -557,7 +566,9 @@ impl BattleView {
     pub fn update(&mut self, res: &Resources, battle: &BattleState, dt: f32) {
         // Loading a new animation can take a while: that time isn't the unit's.
         let dt = dt.min(0.1);
-        self.playback.update(battle, &mut SpriteClips { sprites: &mut self.sprites, res, relief: &self.relief }, dt);
+        let gate_seconds = self.castle.as_ref().map_or(0., CastleView::gate_seconds);
+        let mut clips = SpriteClips { sprites: &mut self.sprites, res, relief: &self.relief, gate_seconds };
+        self.playback.update(battle, &mut clips, dt);
         self.messages.update(dt);
     }
 
@@ -592,6 +603,10 @@ impl BattleView {
             castle.update(self.playback.gate(), clock);
             for (at, part) in castle.pavement() {
                 draw_part(part, at, layout.origin, layout.scale, clock);
+            }
+            // A lowered bridge is under everybody and their rings.
+            for bridge in castle.walls().filter(|wall| wall.lies) {
+                draw_part_frame(bridge.part, bridge.frame, bridge.at, layout.origin, layout.scale, 1.);
             }
         }
         draw_shade(layout.origin, layout.scale);
@@ -647,13 +662,21 @@ impl BattleView {
 
         // Whoever hides the active unit or a target is seen through while the player chooses.
         // Trees and rocks are not: in the game only units and parts of a castle are.
+        let walls: Vec<Wall> = self.castle.iter().flat_map(CastleView::walls).filter(|wall| !wall.lies).collect();
+        let mut wall_alpha = vec![1.; walls.len()];
         let mut see_through: Vec<UnitId> = Vec::new();
         if !self.playback.is_playing() {
             let silhouettes: Vec<Silhouette> =
                 standing.iter().filter_map(|p| silhouette(res, &mut self.sprites, p, &self.relief)).collect();
-            let chosen = |s: &&Silhouette| marks.active == Some(s.id) || marks.targets.contains(&s.id);
+            let chosen = |s: &&Silhouette| s.id.is_some_and(|id| marks.active == Some(id) || marks.targets.contains(&id));
             for hidden in silhouettes.iter().filter(chosen) {
-                see_through.extend(silhouettes.iter().filter(|s| s.hides(hidden)).map(|s| s.id));
+                see_through.extend(silhouettes.iter().filter(|s| s.hides(hidden)).filter_map(|s| s.id));
+                for (wall, alpha) in walls.iter().zip(&mut wall_alpha) {
+                    let silhouette = Silhouette { id: None, area: wall.part.place(wall.at), depth: wall.middle };
+                    if silhouette.hides(hidden) {
+                        *alpha = SEE_THROUGH;
+                    }
+                }
             }
         }
 
@@ -677,8 +700,8 @@ impl BattleView {
                 upright.push((at.y + part.depth, Upright::Part(part, at - vec2(0., lift))));
             }
         }
-        for (at, part, frame) in self.castle.iter().flat_map(CastleView::walls) {
-            upright.push((at.y + part.depth, Upright::Wall(part, at, frame)));
+        for (wall, alpha) in walls.iter().zip(&wall_alpha) {
+            upright.push((wall.at.y + wall.part.depth, Upright::Wall(wall, *alpha)));
         }
         let effects = self.playback.effects();
         for effect in &effects {
@@ -689,7 +712,9 @@ impl BattleView {
         for (_, picture) in &upright {
             match picture {
                 Upright::Part(part, at) => draw_part(part, *at, layout.origin, layout.scale, clock),
-                Upright::Wall(part, at, frame) => draw_part_frame(part, *frame, *at, layout.origin, layout.scale),
+                Upright::Wall(wall, alpha) => {
+                    draw_part_frame(wall.part, wall.frame, wall.at, layout.origin, layout.scale, *alpha);
+                }
                 Upright::Unit(picture) => {
                     if picture.floor > 0. && !self.playback.is_playing() {
                         self.rings.draw(res, picture, marks, &self.relief, layout, clock);
@@ -779,9 +804,10 @@ fn silhouette(res: &Resources, sprites: &mut Sprites, picture: &UnitPicture, rel
     let anim = sprites.animation(res, &model, "wait", picture.shown.facing)?;
     let at = picture.feet(relief) + anim.offset + vec2(anim.body.left as f32, anim.body.top as f32);
     Some(Silhouette {
-        id: picture.unit.id,
+        id: Some(picture.unit.id),
         area: macroquad::math::Rect::new(at.x, at.y, anim.body.width() as f32, anim.body.height() as f32),
-        depth: Silhouette::depth(picture.shown.corner, picture.size),
+        // Up in a tower it is nearer than everything.
+        depth: if picture.floor > 0. { f32::INFINITY } else { Silhouette::depth(picture.shown.corner, picture.size) },
     })
 }
 
@@ -864,7 +890,7 @@ mod tests {
     #[test]
     fn only_a_nearer_unit_that_covers_another_hides_it() {
         let unit = |corner: (f32, f32), size, x, y, w, h| Silhouette {
-            id: UnitId(0),
+            id: Some(UnitId(0)),
             area: macroquad::math::Rect::new(x, y, w, h),
             depth: Silhouette::depth(corner, size),
         };

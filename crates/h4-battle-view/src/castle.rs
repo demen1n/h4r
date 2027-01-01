@@ -14,9 +14,23 @@ use crate::scenery::{load_scenery, Scenery, SceneryPart};
 const GATE: u16 = 0x22;
 const PAVEMENT: u16 = 0x25;
 
+/// Something upright of a castle, as it is now.
+pub struct Wall<'a> {
+    pub part: &'a SceneryPart,
+    /// The upper corner of its model on the battlefield picture.
+    pub at: Vec2,
+    pub frame: usize,
+    /// How near it is: x + y of the middle of its footprint, in cells.
+    pub middle: f32,
+    /// An open gate is a bridge on the ground.
+    pub lies: bool,
+}
+
 /// One part and where the upper corner of its model is on the battlefield picture.
 struct Placed {
     at: Vec2,
+    /// x + y of that corner, in cells.
+    corner: f32,
     model: Scenery,
 }
 
@@ -27,6 +41,8 @@ pub struct CastleView {
 
 struct GateView {
     at: Vec2,
+    /// x + y of that corner, in cells.
+    corner: f32,
     /// Every look is a model of its own. Its animation is the opening; that of the broken gate
     /// is its fall.
     looks: HashMap<GateLook, Scenery>,
@@ -56,15 +72,17 @@ impl CastleView {
         let mut castle = CastleView { parts: Vec::new(), gate: None };
         for (name, position) in parts {
             let (at, model) = (point(*position), load(name)?);
+            let corner = (position.0 + position.1) as f32 / 16.;
             let gate = battle.siege().and_then(|siege| siege.gate.as_ref());
             let (Some(gate), Some((stem, _)), GATE) = (gate, name.rsplit_once('.'), model.kind) else {
-                castle.parts.push(Placed { at, model });
+                castle.parts.push(Placed { at, corner, model });
                 continue;
             };
             let all = [GateLook::Intact, GateLook::LightDamage, GateLook::HeavyDamage, GateLook::Destroyed];
             let looks = all.map(|look| load(&format!("{stem}.{}", look.suffix())).map(|model| (look, model)));
             castle.gate = Some(GateView {
                 at,
+                corner,
                 looks: looks.into_iter().collect::<Result<_, _>>()?,
                 look: gate.look(),
                 open: gate.open,
@@ -96,6 +114,12 @@ impl CastleView {
         gate.moves = if goes_up { gate.frame < last as f32 } else { gate.frame > 0. };
     }
 
+    /// How long the gate takes to open.
+    pub fn gate_seconds(&self) -> f32 {
+        let parts = self.gate.iter().filter_map(|gate| gate.looks.get(&gate.look)).flat_map(|model| &model.parts);
+        parts.map(|part| part.frames.len() as f32 / part.fps).fold(0., f32::max)
+    }
+
     /// Whether the gate is opening, closing or falling.
     pub fn moves(&self) -> bool {
         self.gate.as_ref().is_some_and(|gate| gate.moves)
@@ -107,13 +131,22 @@ impl CastleView {
         lies.flat_map(|placed| placed.model.parts.iter().map(|part| (placed.at, part)))
     }
 
-    /// What stands on it, with the frame to draw.
-    pub fn walls(&self) -> impl Iterator<Item = (Vec2, &SceneryPart, usize)> {
+    /// What stands on it.
+    pub fn walls(&self) -> impl Iterator<Item = Wall<'_>> {
         let stands = self.parts.iter().filter(|placed| placed.model.kind != PAVEMENT);
-        let walls = stands.flat_map(|placed| placed.model.parts.iter().map(|part| (placed.at, part, 0)));
+        let walls = stands.flat_map(|placed| {
+            let wall = |part| Wall { part, at: placed.at, frame: 0, middle: placed.corner + part.middle, lies: false };
+            placed.model.parts.iter().map(wall)
+        });
         let gate = self.gate.iter().flat_map(|gate| {
             let model = gate.looks.get(&gate.look);
-            model.into_iter().flat_map(|model| &model.parts).map(|part| (gate.at, part, gate.frame as usize))
+            model.into_iter().flat_map(|model| &model.parts).map(|part| Wall {
+                part,
+                at: gate.at,
+                frame: gate.frame as usize,
+                middle: gate.corner + part.middle,
+                lies: gate.open && !gate.moves,
+            })
         });
         walls.chain(gate)
     }
