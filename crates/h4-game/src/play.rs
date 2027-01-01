@@ -14,6 +14,7 @@
 //! [`MapAi`] gives the orders, and they go the same way, only without windows and questions.
 //! So do the neutral armies, when the last player of the day has ended their turn.
 
+mod hiring;
 mod rearrange;
 
 use std::collections::BTreeMap;
@@ -58,9 +59,11 @@ use macroquad::prelude::show_mouse;
 
 use crate::actor_view::Actors;
 use crate::armies::ArmyLooks;
+use crate::army_rows::Rows;
 use crate::battle_screen::{BattleOrder, BattleScreen};
 use crate::eyes::{self, Eyes};
 use crate::fonts::Fonts;
+use crate::hire_window::{Offer, Told};
 use crate::leave_window::Places;
 use crate::mover::Mover;
 use crate::magic_window::BOOKMARKS;
@@ -1057,7 +1060,7 @@ impl Play {
     }
 
     /// Show a town, and the player's army at its door, if any.
-    fn show_town(&mut self, object: ObjectId) {
+    pub(super) fn show_town(&mut self, object: ObjectId) {
         let color = Some(self.color());
         let doors = self.state.object(object).map(|o| &o.doors[..]).unwrap_or_default();
         let at_door = |a: &&h4_state::army::MapArmy| {
@@ -1070,12 +1073,12 @@ impl Play {
     }
 
     /// The troops of a town, with the rows of armies of the town's own window.
-    fn open_troops(&mut self, town: ObjectId) {
+    pub(super) fn open_troops(&mut self, town: ObjectId) {
         if !matches!(self.window, Some(Window::Town { .. })) {
             self.show_town(town);
         }
         if let Some(Window::Town { town, rows, .. }) = self.window {
-            self.window = Some(Window::Troops { object: town, rows });
+            self.window = Some(Window::Troops { town, rows: Rows { picked: None, dividing: false, ..rows } });
         }
     }
 
@@ -1084,10 +1087,13 @@ impl Play {
     pub fn step_back(&mut self) {
         let Some(window) = self.window else { return };
         match window.within_town(&self.state) {
+            // something is told over it
+            Some(_) if matches!(window, Window::HireAll { told: Some(_), .. }) => self.window_order(WindowOrder::Close),
             // in the troops something may be picked up or asked first
             Some(_) if matches!(window, Window::Troops { rows, .. } if rows.is_busy()) => self.window_order(WindowOrder::Close),
             Some(town) => match window {
-                Window::Troops { rows, .. } => self.window = Some(Window::Town { town, rows, described: None }),
+                Window::Troops { rows, .. } => self.window = Some(Window::Town { town, rows, told: None }),
+                Window::Hire(Offer { from_all: true, .. }) => self.window = Some(Window::HireAll { town, told: None }),
                 _ => self.show_town(town),
             },
             None => self.window_order(WindowOrder::Close),
@@ -1119,10 +1125,7 @@ impl Play {
                 Ok(())
             }
             WindowOrder::Describe(b) => {
-                self.show_town(town);
-                if let Some(Window::Town { described, .. }) = &mut self.window {
-                    *described = Some(b);
-                }
+                self.tell_in_town(town, Told::Building(b));
                 Ok(())
             }
             WindowOrder::Build(b) => {
@@ -1136,6 +1139,19 @@ impl Play {
             }
             // (a town's recruits go into its garrison)
             WindowOrder::Hire { dwelling, count } => self.hire(town, None, dwelling, count),
+            WindowOrder::HireAll => {
+                self.open_fort(town);
+                Ok(())
+            }
+            WindowOrder::OpenDwelling(dwelling) => self.open_dwelling(town, dwelling, None),
+            WindowOrder::HireMost => {
+                self.hire_most(town);
+                Ok(())
+            }
+            WindowOrder::ShowMember(place) => {
+                self.open_troops(town);
+                self.rows_order(WindowOrder::Choose(Rows::number(place))).unwrap_or(Ok(()))
+            }
             WindowOrder::Spells => {
                 let guild = match self.state.object(town).map(|o| &o.content) {
                     Some(Content::Town(town)) => magic::guild_level(town),
@@ -1189,6 +1205,8 @@ impl Play {
         self.aiming = None;
         // armies that are rearranged
         let town = self.town_open();
+        let of_hero = order == WindowOrder::Spells && self.hero_shown().is_some();
+        let town = town.filter(|_| !of_hero); // the book of the hero, not of the guild
         let result = self.rows_order(order).or_else(|| town.and_then(|town| self.town_order(town, order)));
         let result = result.unwrap_or_else(|| self.other_order(window, order));
         if let Err(e) = result {
@@ -1217,8 +1235,12 @@ impl Play {
                 self.others_go(&rows);
                 Ok(())
             }
-            (Window::Town { town, rows, described: Some(_) }, WindowOrder::Close) => {
-                self.window = Some(Window::Town { town, rows, described: None });
+            (Window::Town { town, rows, told: Some(_) }, WindowOrder::Close) => {
+                self.window = Some(Window::Town { town, rows, told: None });
+                Ok(())
+            }
+            (Window::HireAll { town, told: Some(_) }, WindowOrder::Close) => {
+                self.window = Some(Window::HireAll { town, told: None });
                 Ok(())
             }
             (_, WindowOrder::Close) => {
@@ -1230,18 +1252,17 @@ impl Play {
                 self.open_troops(town);
                 Ok(())
             }
-            (Window::Troops { object: town, .. }, WindowOrder::OtherPage) => {
-                if self.state.object(town).is_some_and(|o| matches!(o.content, Content::Town(_))) {
-                    self.window = Some(Window::Buildings { town });
-                }
+            (Window::Troops { town, .. } | Window::HireAll { town, .. }, WindowOrder::OtherPage) => {
+                self.window = Some(Window::Buildings { town });
                 Ok(())
             }
-            (Window::Troops { object, rows }, WindowOrder::Hire { dwelling, count }) => {
-                let army = rows.exchange.army(&self.state, 0).map(|a| a.id);
-                self.hire(object, army, dwelling, count)
+            (Window::Hire(offer), _) => self.hire_order(offer, order),
+            (Window::Notice { army: Some(army), .. }, WindowOrder::Troops) => {
+                self.show_army_at_door(army);
+                Ok(())
             }
             (Window::Garrison { object, .. }, WindowOrder::MarchOut) => self.march_out(object),
-            (Window::Army(_), WindowOrder::Spells) => {
+            (Window::Army(_) | Window::Troops { .. }, WindowOrder::Spells) => {
                 let (army, slot) = self.hero_shown().ok_or("no hero is shown")?;
                 self.behind = self.window;
                 self.window = Some(Window::Book { army, slot, bookmark: 0, page: 0 });
@@ -1375,27 +1396,6 @@ impl Play {
             }
             _ => Err(format!("{order:?} is not for this window")),
         }
-    }
-
-    fn hire(&mut self, object: ObjectId, army: Option<ArmyId>, dwelling: usize, count: Option<i32>) -> Result<(), String> {
-        let content = self.state.object(object).map(|o| o.content.clone());
-        let (creature, available) = match &content {
-            Some(Content::Town(town)) => (towns::resident(town.town_type, dwelling), towns::available(town, dwelling)),
-            Some(other) => objects::dwelling_stock(other).map_or((None, 0), |(creature, n)| (Some(creature), n)),
-            None => (None, 0),
-        };
-        let creature = creature.ok_or("nobody lives there")?;
-        let cost = towns::hire_price(&self.state, object, creature, &self.tables);
-        let funds = self.state.player(self.color()).map_or([0; 7], |p| p.resources);
-        let count = count.unwrap_or(towns::affordable(&funds, &cost, available));
-        let hired = match (content, army) {
-            (Some(Content::Town(_)), _) => towns::hire(&mut self.state, object, dwelling, count, &self.tables),
-            (_, Some(army)) => objects::hire_from_dwelling(&mut self.state, army, object, count, &self.tables),
-            (_, None) => return Err("no army at the door".into()),
-        };
-        hired.map_err(|e| e.to_string())?;
-        self.message = format!("hired {count} {}", KEYWORDS.get(creature).unwrap_or(&"?"));
-        Ok(())
     }
 
     fn hero_name(&self, army: ArmyId, slot: usize) -> &str {

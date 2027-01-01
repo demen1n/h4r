@@ -12,11 +12,12 @@ use h4_rules::magic::LEVELS;
 use h4_rules::towns::{self, building};
 use h4_state::map::{Content, ObjectId};
 use h4_state::town::{Town, DWELLINGS};
-use h4_ui::{font_for_height, Align, Button, ButtonLook, Ink, Layers, Screen, TextFont, Ui};
-use macroquad::prelude::{get_time, is_key_pressed, is_mouse_button_pressed, vec2, Color, KeyCode, MouseButton, Rect, Vec2, BLACK, WHITE};
+use h4_ui::{font_for_height, Button, ButtonLook, Ink, Layers, Screen, TextFont, Ui};
+use macroquad::prelude::{get_time, is_key_pressed, is_mouse_button_pressed, vec2, KeyCode, MouseButton, Rect, Vec2, BLACK, WHITE};
 
 use crate::army_rows::{RowButtons, Rows, RowsView};
 use crate::fonts::BAND;
+use crate::hire_window::{draw_told, told_closed, Told};
 use crate::map_panel::{scrolled_to, with_thousands};
 use crate::minimap::Minimap;
 use crate::portraits::{PortraitSize, Portraits};
@@ -41,15 +42,14 @@ const MATERIALS: [&str; 7] = ["Gold", "Wood", "Ore", "Crystal", "Sulfur", "Mercu
 /// Places for creatures for hire.
 const ICONS: usize = 6;
 
-const NOTE: Color = Color::new(0.09, 0.07, 0.05, 0.95);
-
 /// What a click on a building of the town leads to (`4aeed0`).
 pub fn on_click(town: usize, number: usize) -> WindowOrder {
     const DWELLING_END: usize = building::DWELLING + DWELLINGS;
     const GUILD_END: usize = building::MAGE_GUILD_1 + LEVELS;
     match number {
         building::VILLAGE_HALL..=building::CITY_HALL => WindowOrder::Buildings,
-        building::FORT..=building::CASTLE | building::DWELLING..DWELLING_END => WindowOrder::Troops,
+        building::FORT..=building::CASTLE => WindowOrder::HireAll,
+        building::DWELLING..DWELLING_END => WindowOrder::OpenDwelling(number - building::DWELLING),
         building::MAGE_GUILD_1..GUILD_END => WindowOrder::Spells,
         b if building::LIBRARIES.contains(&b) => WindowOrder::Spells,
         building::TAVERN => WindowOrder::Tavern,
@@ -119,7 +119,7 @@ impl TownWindow {
         &mut self,
         id: ObjectId,
         rows: &Rows,
-        described: Option<usize>,
+        told: Option<Told>,
         view: &mut RowsView,
         scene: &Scene,
         portraits: &mut Portraits,
@@ -133,10 +133,9 @@ impl TownWindow {
         self.view.look_at(scene.res, id, town, ground_of(object, &scene.state.map), now);
         ui.screen.fill(ui.screen.top_band(ui.screen.size.y), BLACK);
         let mut order = view.ask(rows, ui);
-        if described.is_some() {
-            // a click anywhere closes the description, and gets to nothing below it
-            let all = ui.screen.top_band(ui.screen.size.y);
-            order = order.or(ui.clickable("town_description", all).clicked.then_some(WindowOrder::Close));
+        if told.is_some() {
+            // a click anywhere closes the message, and gets to nothing below it
+            order = order.or(told_closed(ui).then_some(WindowOrder::Close));
         }
 
         let index = chosen_window(ui.screen.size);
@@ -189,14 +188,14 @@ impl TownWindow {
         }
 
         // creatures for hire
-        let mut hint = pointed.map(|b| building_text(scene, town, b).0.to_string());
+        let mut hint = pointed.map(|b| building_name(scene, town, b).to_string());
         for (i, (dwelling, creature, _)) in for_hire(town).take(ICONS).enumerate() {
             // (the smallest window has no room for them)
             let Some(area) = place(&format!("dwelling_{}", i + 1)) else { break };
             portraits.draw_creature(scene.res, &ui.screen, creature, PortraitSize::Small, area.center());
             let response = ui.clickable(("town_dwelling", dwelling), area);
             if response.clicked {
-                order = order.or(Some(WindowOrder::Troops));
+                order = order.or(Some(WindowOrder::OpenDwelling(dwelling)));
             }
             if response.hovered {
                 let growth = towns::recruits_a_week(scene.state, id, dwelling, scene.tables).to_string();
@@ -230,19 +229,20 @@ impl TownWindow {
         };
         order = order.or(view.show_buttons(rows, &buttons, scene, ui));
         let rings = button_at("Army_Display") + vec2(0., if two { 0. } else { SINGLE_BELOW });
-        order = order.or(view.show(rows, scene, portraits, ui, rings));
+        let clicked = view.show(rows, scene, portraits, ui, rings);
+        // a double click shows all about a member (`4b1010`)
+        order = order.or(view.double_clicked().map(WindowOrder::ShowMember)).or(clicked);
 
         order = order.or(self.show_towns(id, index, corner, scene, minimap, ui));
-        if let Some(text) = hint.filter(|_| described.is_none() && rows.question.is_none()) {
+        if let Some(text) = hint.filter(|_| told.is_none() && rows.question.is_none()) {
             draw_hint(&text, scene, ui);
-        }
-        if let Some(b) = described {
-            let (name, help) = building_text(scene, town, b);
-            draw_description(name, help, picture.seen, scene, ui);
         }
         ui.cover(panel);
         ui.cover(bar);
         view.draw_over(rows, scene, portraits, &self.texts, ui);
+        if let Some(told) = told {
+            draw_told(told, Some(id), scene, portraits, &self.texts, &ui.screen);
+        }
 
         let enter = ui.keys_are_free() && is_key_pressed(KeyCode::Enter);
         order.or(menu.then_some(WindowOrder::Buildings)).or((ok || enter).then_some(WindowOrder::Close))
@@ -297,9 +297,8 @@ impl TownWindow {
     }
 }
 
-/// The name of a building and what it is for.
-fn building_text<'a>(scene: &Scene<'a>, town: &Town, number: usize) -> (&'a str, &'a str) {
-    scene.tables.buildings.info(town.town_type, number).map_or(("?", ""), |i| (i.name.as_str(), i.help.as_str()))
+fn building_name<'a>(scene: &Scene<'a>, town: &Town, number: usize) -> &'a str {
+    scene.tables.buildings.info(town.town_type, number).map_or("?", |i| i.name.as_str())
 }
 
 /// Beside the mouse: what it is on.
@@ -310,19 +309,6 @@ fn draw_hint(text: &str, scene: &Scene, ui: &Ui) {
     let area = Rect::new(at.x, at.y, size.x, size.y);
     ui.screen.fill(area, BAND);
     scene.fonts.text.draw_centered(&ui.screen, text, area, Ink::light(WHITE));
-}
-
-/// In the middle of the picture: a building without a window of its own.
-fn draw_description(name: &str, help: &str, picture: Rect, scene: &Scene, ui: &Ui) {
-    const WIDTH: f32 = 440.;
-    let lines = scene.fonts.text.lines(help, WIDTH - 40.);
-    let height = 76. + lines as f32 * scene.fonts.text.line_height();
-    let corner = (picture.center() - vec2(WIDTH, height) / 2.).floor();
-    ui.screen.fill(Rect::new(corner.x, corner.y, WIDTH, height), NOTE);
-    let title = Rect::new(corner.x + 20., corner.y + 14., WIDTH - 40., 28.);
-    scene.fonts.title.draw_centered(&ui.screen, name, title, Ink::light(WHITE));
-    let text = Rect::new(title.x, title.y + 40., title.w, height - 60.);
-    scene.fonts.text.draw_in(&ui.screen, help, text, Align::Center, Ink::light(WHITE));
 }
 
 /// The largest window that fits; a tiny screen gets the smallest, whatever is cut off.
@@ -362,7 +348,9 @@ mod tests {
     fn buildings_lead_to_their_windows() {
         let leads = |town, buildings: &[usize], to| assert!(buildings.iter().all(|&b| on_click(town, b) == to), "{to:?}");
         leads(0, &[0, 1, 2], WindowOrder::Buildings);
-        leads(0, &[3, 4, 5, 12, 19], WindowOrder::Troops);
+        leads(0, &[3, 4, 5], WindowOrder::HireAll);
+        leads(0, &[12], WindowOrder::OpenDwelling(0));
+        leads(0, &[19], WindowOrder::OpenDwelling(7));
         leads(0, &[20, 24, 25, 26], WindowOrder::Spells);
         leads(0, &[9], WindowOrder::Tavern);
         leads(3, &[36], WindowOrder::Vortex);

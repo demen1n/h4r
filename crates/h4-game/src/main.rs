@@ -42,11 +42,13 @@ mod flags;
 mod fog_view;
 mod fonts;
 mod hero_window;
+mod hire_window;
 mod leave_window;
 mod magic_window;
 mod map_panel;
 mod minimap;
 mod mover;
+mod number_bar;
 mod object_view;
 mod path_arrows;
 mod play;
@@ -177,6 +179,9 @@ enum Order {
     ShowHero,
     Save,
     Load,
+    /// The button of the mouse goes down and up at this point of the interface, and the mouse
+    /// stays there: to check what is really under it.
+    Mouse(i32, i32),
     /// Only during a battle.
     Battle(BattleOrder),
     /// Only while a window is open.
@@ -188,7 +193,8 @@ impl Order {
     /// in the frame `army N`, `townlist N` (from 0) and `look COL ROW`; in a battle `x,y`,
     /// `x,y,melee`, `w`, `d`, `melee`, `auto`, `book` or `cast SPELL` (its keyword; a click then aims it; on the map too: `click COL ROW` or `hero SLOT` aims it),
     /// `retreat` or `surrender`, then `yes` or `no`; in a window `build N`, `hire DWELLING [COUNT]`,
-    /// `give SLOT`, `take SLOT`, `out`, `page`, in a town also `buildings`, `troops` and
+    /// `fort` (all dwellings), `most` (hire all there), `dwelling N` and then `amount N` and `agree`,
+    /// `mouse X Y` (a real click there, in units of the interface), `give SLOT`, `take SLOT`, `out`, `page`, in a town also `buildings`, `troops` and
     /// `describe BUILDING`, `gold`, `learn`, `hero SLOT` (whoever is there),
     /// what rearranges armies (see [`army_rows::parse_order`]),
     /// `skill N` (of the offered ones, from 0), `wear N` (of the backpack), `strip PLACE` `spells` (the book of a hero or a town), `bookmark N`, `turn PAGE`,
@@ -200,6 +206,9 @@ impl Order {
         let window = match words.first().copied()? {
             "build" => Some(WindowOrder::Build(number(1)?)),
             "hire" => Some(WindowOrder::Hire { dwelling: number(1)?, count: number(2).and_then(|n| n.try_into().ok()) }),
+            "fort" => Some(WindowOrder::HireAll),
+            "dwelling" => Some(WindowOrder::OpenDwelling(number(1)?)),
+            "most" => Some(WindowOrder::HireMost),
             "give" => Some(WindowOrder::Give { slot: number(1)? }),
             "take" => Some(WindowOrder::Take { slot: number(1)? }),
             "out" => Some(WindowOrder::MarchOut),
@@ -231,6 +240,10 @@ impl Order {
         };
         if let Some(order) = window.or_else(|| army_rows::parse_order(&words)) {
             return Some(Order::Window(order));
+        }
+        if words[0] == "mouse" {
+            let number = |i: usize| words.get(i)?.parse().ok();
+            return Some(Order::Mouse(number(1)?, number(2)?));
         }
         if words[0] == "click" {
             let number = |i: usize| words.get(i)?.parse().ok();
@@ -749,12 +762,30 @@ async fn main() {
     // a town the camera goes to, once its level is on screen
     let mut town_to_show: Option<h4_state::Pos> = None;
     let mut show_keys = false;
+    // where a script has left the mouse
+    let mut scripted_mouse: Option<Vec2> = None;
 
     loop {
         let dt = get_frame_time();
         time += dt;
         let mouse = Vec2::from(mouse_position());
-        ui.begin(Screen::current(), Input::read());
+        let screen = Screen::current();
+        let mut input = Input::read();
+        // a click of a script, as if by hand; other orders wait until it has done its work
+        let by_script = !play.in_battle() && (!play.busy() || play.window.is_some());
+        let mouse_order = match orders.last() {
+            Some(&Order::Mouse(x, y)) if by_script => Some(vec2(x as f32, y as f32)),
+            _ => None,
+        };
+        if let Some(at) = mouse_order {
+            orders.pop();
+            scripted_mouse = Some(at);
+            (input.pressed, input.released) = (true, true);
+        }
+        if let Some(at) = scripted_mouse {
+            input.mouse = at * screen.scale;
+        }
+        ui.begin(screen, input);
         camera.view = map_view(&panel, &ui.screen);
 
         // an army of the player has gone to another level
@@ -871,7 +902,7 @@ async fn main() {
         let was_covered = play.changes_seats();
         // orders
         // an open window may keep the rest waiting, but not the orders for itself
-        let order = if play.busy() && play.window.is_none() { None } else { orders.pop() };
+        let order = if mouse_order.is_some() || play.busy() && play.window.is_none() { None } else { orders.pop() };
         if let Some(order) = &order {
             log::debug!("order {order:?}");
         }
@@ -961,7 +992,8 @@ async fn main() {
             Some(Order::Window(order)) => play.window_order(order),
             Some(Order::Battle(BattleOrder::ChooseSpell(spell))) => play.order_spell(spell),
             Some(Order::Battle(_)) => log::warn!("order {order:?} skipped: there is no battle"),
-            Some(Order::NextLevel | Order::Save | Order::Load) | None => {}
+            // (the mouse was there at the beginning of the frame)
+            Some(Order::NextLevel | Order::Save | Order::Load | Order::Mouse(..)) | None => {}
         }
         match panel_order {
             Some(PanelOrder::LookAt(place)) => camera.center_on(land.point() + place * land.size()),

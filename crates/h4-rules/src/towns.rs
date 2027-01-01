@@ -656,6 +656,40 @@ pub fn hire(state: &mut GameState, id: ObjectId, index: usize, count: i32, table
     Ok(())
 }
 
+/// Whether hired creatures would find a place in an army or a garrison (`4b12e0`). `None`:
+/// nobody is there yet.
+pub fn has_room(army: Option<&MapArmy>, creature: usize, tables: &Tables) -> bool {
+    let (mut members, mut movement) = army.map(|a| (a.army.clone(), a.movement_left)).unwrap_or_default();
+    add_hired(&mut members, &mut movement, creature, 1, tables)
+}
+
+/// Hire all that the garrison has room for and the money is enough for, from the best dwelling
+/// to the simplest (`1c6910`). Tells how many came from each dwelling, or why nobody did.
+pub fn hire_most(state: &mut GameState, id: ObjectId, tables: &Tables) -> Result<[i32; DWELLINGS], TownError> {
+    let mut hired = [0; DWELLINGS];
+    let mut reason = TownError::NotEnoughCreatures;
+    for index in (0..DWELLINGS).rev() {
+        let (town, color) = own_town(state, id)?;
+        let there = available(town, index);
+        let Some(creature) = resident(town.town_type, index).filter(|_| there > 0) else { continue };
+        if !has_room(state.garrison(id), creature, tables) {
+            if reason == TownError::NotEnoughCreatures {
+                reason = TownError::NoRoom;
+            }
+            continue;
+        }
+        let funds = state.player(color).map_or([0; 7], |p| p.resources);
+        let count = affordable(&funds, &hire_price(state, id, creature, tables), there);
+        if count > 0 {
+            hire(state, id, index, count, tables)?;
+            hired[index] = count;
+        } else {
+            reason = TownError::TooExpensive;
+        }
+    }
+    if hired == [0; DWELLINGS] { Err(reason) } else { Ok(hired) }
+}
+
 /// Hired creatures are rested: they can walk the same day (the exe gives them the start of a
 /// day, `494827`).
 pub(crate) fn add_hired(army: &mut Army, movement: &mut [f32; SLOTS], creature: usize, count: i32, tables: &Tables) -> bool {

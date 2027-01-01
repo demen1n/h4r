@@ -10,10 +10,11 @@ use h4_rules::exchange::{Division, Exchange, Place, Thing};
 use h4_state::army::{Slot, SLOTS};
 use h4_state::GameState;
 use h4_ui::{Align, Button, ButtonLook, Ink, Layers, Ui, WidgetId};
-use macroquad::prelude::{is_key_down, is_key_pressed, vec2, Color, KeyCode, Rect, Vec2, WHITE};
+use macroquad::prelude::{get_time, is_key_down, is_key_pressed, vec2, Color, KeyCode, Rect, Vec2, WHITE};
 
 use crate::creature_picture::CreaturePicture;
 use crate::hero_window::{BACKPACK, WORN};
+use crate::number_bar::{NumberBar, Range};
 use crate::portraits::Portraits;
 use crate::rings::{Rings, Shape};
 use crate::texts::Texts;
@@ -124,11 +125,34 @@ pub struct RowsView {
     split: Button,
     split_single: Button,
     divide: Layers,
-    scroll: Layers,
+    scroll: NumberBar,
     ok: Button,
     cancel: Button,
     picture: CreaturePicture,
     looks: Looks,
+    clicks: Clicks,
+}
+
+/// Tells a double click on a member from two single ones.
+#[derive(Default)]
+struct Clicks {
+    /// The last click, and when it was.
+    last: Option<(Place, f64)>,
+    /// Who was clicked twice in this frame.
+    double: Option<Place>,
+}
+
+/// Two clicks within this time, in seconds, are one double click.
+const DOUBLE_CLICK: f64 = 0.4;
+
+impl Clicks {
+    fn click(&mut self, place: Place, now: f64) {
+        if self.last.is_some_and(|(before, time)| before == place && now - time <= DOUBLE_CLICK) {
+            (self.last, self.double) = (None, Some(place));
+        } else {
+            self.last = Some((place, now));
+        }
+    }
 }
 
 impl RowsView {
@@ -141,11 +165,12 @@ impl RowsView {
             split: Button::load(res, "split")?,
             split_single: Button::load(res, "split_single")?,
             divide: Layers::load(res, "dialog.split_creatures")?,
-            scroll: Layers::load(res, "control.horizontal_scroll")?,
+            scroll: NumberBar::load(res)?,
             ok: Button::load(res, "ok")?,
             cancel: Button::load(res, "cancel")?,
             picture: CreaturePicture::default(),
             looks: Looks::default(),
+            clicks: Clicks::default(),
         })
     }
 
@@ -155,11 +180,15 @@ impl RowsView {
         let carried = self.carried(rows, ui);
         let places = || (0..shapes.len()).flat_map(|row| (0..SLOTS).map(move |slot| (row, slot)));
         let mut order = None;
+        self.clicks.double = None;
         for place in places() {
             let Some(ring) = self.rings.ring(shapes[place.0], place.1) else { continue };
             let member = rows.exchange.member(scene.state, place);
             let response = ui.drag_place((RING, Rows::number(place)), ring.portrait.offset(at));
             order = order.or_else(|| order_of(rows, place, member, response));
+            if response.response.clicked && member.is_some() && rows.picked.is_none_or(|from| from == place) {
+                self.clicks.click(place, get_time());
+            }
             if let Some(member) = member.filter(|_| carried != Some(place)) {
                 self.rings.draw_portrait(&ui.screen, scene.res, portraits, &ring, at, member);
             }
@@ -172,6 +201,11 @@ impl RowsView {
             }
         }
         order
+    }
+
+    /// The member that was clicked twice, as [`Self::show`] has just seen.
+    pub fn double_clicked(&self) -> Option<Place> {
+        self.clicks.double
     }
 
     /// Everybody down, everybody up, and the button that divides stacks, which stays pressed
@@ -225,7 +259,9 @@ impl RowsView {
         let (look, refused) = ui.button("question_cancel", self.cancel.area(corner + cancel), true);
         self.looks.cancel = look;
         if let Question::Divide { division, wanted, .. } = question {
-            order = self.slide(corner, &division, wanted, ui);
+            if let Some((place, range)) = self.bar(corner, &division, wanted) {
+                order = self.scroll.ask(place, range, ui).or_else(|| range.ask_keys()).map(WindowOrder::Amount);
+            }
         }
         if agreed || ui.keys_are_free() && is_key_pressed(KeyCode::Enter) {
             order = Some(WindowOrder::Agree);
@@ -237,33 +273,10 @@ impl RowsView {
         order
     }
 
-    /// The scroll bar with the number of creatures, and the arrow keys for it.
-    fn slide(&self, corner: Vec2, division: &Division, wanted: i32, ui: &mut Ui) -> Option<WindowOrder> {
-        let Bar { less, more, track, thumb } = self.bar(corner)?;
-        let mut new = wanted;
-        let step = if is_key_down(KeyCode::LeftShift) || is_key_down(KeyCode::RightShift) { 10 } else { 1 };
-        if ui.clickable("divide_less", less).clicked || is_key_pressed(KeyCode::Left) {
-            new -= step;
-        }
-        if ui.clickable("divide_more", more).clicked || is_key_pressed(KeyCode::Right) {
-            new += step;
-        }
-        // (a click beside the thumb moves it by a fifth in the game)
-        if ui.clickable("divide_track", track).held {
-            let along = ((ui.pointer().x - track.x - thumb / 2.) / (track.w - thumb).max(1.)).clamp(0., 1.);
-            new = division.least + (along * (division.most - division.least) as f32).round() as i32;
-        }
-        let new = new.clamp(division.least, division.most);
-        (new != wanted).then_some(WindowOrder::Amount(new))
-    }
-
-    fn bar(&self, corner: Vec2) -> Option<Bar> {
+    /// Where the scroll bar with the number of creatures is, and what it can choose.
+    fn bar(&self, corner: Vec2, division: &Division, wanted: i32) -> Option<(Rect, Range)> {
         let place = self.divide.place("scrollbar")?.offset(corner);
-        let (up, down) = (self.scroll.place("up_released")?, self.scroll.place("down_released")?);
-        let less = Rect::new(place.x, place.y, up.w, up.h);
-        let more = Rect::new(place.right() - down.w, place.y, down.w, down.h);
-        let track = Rect::new(less.right(), place.y, more.x - less.right(), up.h);
-        Some(Bar { less, more, track, thumb: self.scroll.place("thumb")?.w })
+        Some((place, Range { least: division.least, most: division.most, now: wanted }))
     }
 
     /// Where the two buttons of a question are, from its corner.
@@ -326,30 +339,10 @@ impl RowsView {
         write("source_number", &(division.total - wanted).to_string(), &scene.fonts.text);
         write("dest_number", &wanted.to_string(), &scene.fonts.text);
 
-        let Some(Bar { less, more, track, thumb }) = self.bar(corner) else { return };
-        let picture = |name: &str, area: Rect| self.scroll.draw_part(screen, name, Rect::new(0., 0., area.w, area.h), area.point());
-        let mut x = track.x;
-        while let Some(middle) = self.scroll.place("background").filter(|_| x < track.right()) {
-            let width = middle.w.min(track.right() - x);
-            picture("background", Rect::new(x, track.y, width, middle.h));
-            x += width;
-        }
-        picture("up_released", less);
-        picture("down_released", more);
-        if let Some(place) = self.scroll.place("thumb") {
-            let range = (division.most - division.least).max(1) as f32;
-            let along = (wanted - division.least) as f32 / range * (track.w - thumb).max(0.);
-            picture("thumb", Rect::new((track.x + along).floor(), track.y + place.y, place.w, place.h));
+        if let Some((place, range)) = self.bar(corner, division, wanted) {
+            self.scroll.draw(screen, place, range);
         }
     }
-}
-
-/// The parts of the scroll bar: the arrows, what is between them, and how wide the thumb is.
-struct Bar {
-    less: Rect,
-    more: Rect,
-    track: Rect,
-    thumb: f32,
 }
 
 fn question_corner(ui: &Ui, question: &Question) -> Vec2 {
@@ -401,6 +394,23 @@ mod tests {
         assert_eq!(parse("all up"), Some(WindowOrder::MoveAll { from: 1 }));
         assert_eq!(parse("hand 2 7"), Some(WindowOrder::HandOver { thing: Thing::Carried(2), to: (1, 0) }));
         assert_eq!([parse("move 0 14"), parse("move 0"), parse("end")], [None; 3]);
+    }
+
+    #[test]
+    fn two_quick_clicks_on_the_same_member_are_one() {
+        let mut clicks = Clicks::default();
+        let mut double = |place, now| {
+            clicks.double = None;
+            clicks.click(place, now);
+            clicks.double
+        };
+        assert_eq!(double((0, 1), 1.0), None);
+        assert_eq!(double((0, 1), 1.3), Some((0, 1)));
+        // a third one begins anew
+        assert_eq!(double((0, 1), 1.5), None);
+        // on another one, or too late
+        assert_eq!(double((1, 1), 1.6), None);
+        assert_eq!(double((1, 1), 2.1), None);
     }
 
     #[test]

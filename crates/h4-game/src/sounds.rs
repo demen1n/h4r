@@ -9,12 +9,13 @@
 
 use h4_audio::{Audio, LoopId};
 use h4_rules::creatures::KEYWORDS;
-use h4_rules::objects::{dwelling_stock, VisitEvent};
+use h4_rules::objects::VisitEvent;
 use h4_state::army::{Army, ArmyId};
 use h4_state::map::{Content, Passage};
 use h4_state::GameState;
 use macroquad::rand::gen_range;
 
+use crate::hire_window::Offer;
 use crate::windows::Window;
 
 /// The music of the kinds of ground that have one, in the exe's order (`3a4a70`).
@@ -89,11 +90,12 @@ impl WindowSound {
             Content::Town(town) => Some(WindowSound::Town(town.town_type)),
             _ => None,
         };
-        let is_dwelling = |object| state.object(object).is_some_and(|o| dwelling_stock(&o.content).is_some());
+        // a dwelling of the map has a melody, those of a town go on with its music
+        let hiring = |object| town(object).or(Some(WindowSound::Melody("recruit")));
         match window {
             Window::Town { town: id, .. } | Window::Buildings { town: id } | Window::Guild { town: id, .. } | Window::Tavern { town: id, .. } => town(id),
-            Window::Troops { object, .. } if is_dwelling(object) => Some(WindowSound::Melody("recruit")),
-            Window::Troops { object, .. } => town(object),
+            Window::Troops { town: id, .. } | Window::HireAll { town: id, .. } => town(id),
+            Window::Hire(Offer { object, .. }) | Window::Notice { object, .. } => hiring(object),
             Window::Vortex { .. } => Some(WindowSound::Melody("mana")),
             Window::Chest { .. } => Some(WindowSound::Melody("treasure_chest")),
             // the ferry asks for the melody of the shrine by mistake (`3fbe0`)
