@@ -20,6 +20,9 @@ impl Clips for Fixture {
     fn clip(&mut self, _: &BattleUnit, _: &'static str, _: u8) -> Option<Clip> {
         Some(Clip { frames: 6, fps: 10, key_frame: 3 })
     }
+    fn gate_seconds(&self) -> f32 {
+        0.4
+    }
     fn walk_lengths(&mut self, _: &BattleUnit) -> Option<WalkLengths> {
         Some(LENGTHS)
     }
@@ -647,6 +650,21 @@ fn a_walk_is_heard_all_the_way() {
     playback.play(&walk);
     playback.skip(&state);
     assert_eq!(playback.take_cues(), []);
+}
+
+#[test]
+fn nobody_walks_before_the_gate_is_open() {
+    let (state, a, _) = battle(5, 5);
+    let (from, to) = ((48, 48), (48, 47));
+    let walk = MoveReport { unit: a, from, to, path: vec![to], cost: 0, opened_gate: true };
+    let mut playback = Playback::new(&state);
+    playback.play(&ActionReport::Moved(walk));
+    for _ in 0..4 {
+        playback.update(&state, &mut Fixture, 0.1);
+        assert_eq!(playback.shown(a).unwrap().corner, (48., 48.));
+    }
+    assert_eq!(playback.take_cues(), [Cue::GateMoves]);
+    assert_eq!(heard(&mut playback, &state), [Cue::WalkBegins(a), Cue::WalkEnds]);
 }
 
 #[test]
