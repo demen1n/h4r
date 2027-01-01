@@ -15,8 +15,9 @@
 //! keys: arrows/WASD — scroll, -/= — zoom, Space — centre on the army, Tab — next army, U — surface/underground,
 //! Enter — the army goes on to where it was told to go, E — end turn, T — next town, F5 — save, F9 — load,
 //! F1 — the keys on screen
-//! in a town: click a building to build it, a creature's +1 or +all to hire; B — the other page,
-//! O — the garrison marches out, Esc — close
+//! in a town: click a building to use it (right click — what it is for), a creature to hire some;
+//! B — the troops, then the buildings, S — the guild, V — the tavern, O — the garrison marches
+//! out, T — next town, Esc — from a window of the town back to it, then close
 //! where armies are rearranged (H, a click on one's own army beside the selected one, towns): drag
 //! a member to another place, or click the chosen one and then the place; with Shift, or after X,
 //! the stack is divided; Up and Down — everybody goes to the other row, Space — the rows change
@@ -59,6 +60,9 @@ mod sounds;
 mod tavern_window;
 mod terrain_view;
 mod texts;
+mod town_list;
+mod town_view;
+mod town_window;
 mod windows;
 mod world;
 
@@ -184,7 +188,8 @@ impl Order {
     /// in the frame `army N`, `townlist N` (from 0) and `look COL ROW`; in a battle `x,y`,
     /// `x,y,melee`, `w`, `d`, `melee`, `auto`, `book` or `cast SPELL` (its keyword; a click then aims it; on the map too: `click COL ROW` or `hero SLOT` aims it),
     /// `retreat` or `surrender`, then `yes` or `no`; in a window `build N`, `hire DWELLING [COUNT]`,
-    /// `give SLOT`, `take SLOT`, `out`, `page`, `gold`, `learn`, `hero SLOT` (whoever is there),
+    /// `give SLOT`, `take SLOT`, `out`, `page`, in a town also `buildings`, `troops` and
+    /// `describe BUILDING`, `gold`, `learn`, `hero SLOT` (whoever is there),
     /// what rearranges armies (see [`army_rows::parse_order`]),
     /// `skill N` (of the offered ones, from 0), `wear N` (of the backpack), `strip PLACE` `spells` (the book of a hero or a town), `bookmark N`, `turn PAGE`,
     /// `tavern`, `class N`, `gender`, `recruit` (the hero shown in the tavern), `exit N` (of a passage, from 0),
@@ -199,6 +204,9 @@ impl Order {
             "take" => Some(WindowOrder::Take { slot: number(1)? }),
             "out" => Some(WindowOrder::MarchOut),
             "page" => Some(WindowOrder::OtherPage),
+            "buildings" => Some(WindowOrder::Buildings),
+            "troops" => Some(WindowOrder::Troops),
+            "describe" => Some(WindowOrder::Describe(number(1)?)),
             "gold" => Some(WindowOrder::TakeGold),
             "hero" | "skill" | "exit" => Some(WindowOrder::Choose(number(1)?)),
             "learn" => Some(WindowOrder::Learn),
@@ -871,7 +879,6 @@ async fn main() {
         let key = |code: KeyCode| is_key_pressed(code);
         if window_open {
             let by_key = [
-                (KeyCode::Escape, WindowOrder::Close),
                 (KeyCode::B, WindowOrder::OtherPage),
                 (KeyCode::O, WindowOrder::MarchOut),
                 (KeyCode::G, WindowOrder::TakeGold),
@@ -885,6 +892,9 @@ async fn main() {
                 (KeyCode::S, WindowOrder::Spells),
                 (KeyCode::V, WindowOrder::Tavern),
             ];
+            if key(KeyCode::Escape) {
+                play.step_back();
+            }
             for (_, order) in by_key.into_iter().filter(|&(code, _)| key(code)) {
                 play.window_order(order);
             }
@@ -1131,9 +1141,11 @@ async fn main() {
             fonts.title.draw_in(screen, &text, middle, Align::Center, Ink::light(WHITE));
         }
         if let Some(window) = play.window {
-            let clicked = window_art.show(window, &scene, &mut ui);
-            if let Some(order) = clicked {
-                play.window_order(order);
+            let clicked = window_art.show(window, &scene, &mut minimap, &mut ui);
+            match clicked {
+                Some(WindowOrder::Close) => play.step_back(),
+                Some(order) => play.window_order(order),
+                None => {}
             }
         }
 

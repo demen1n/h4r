@@ -91,7 +91,7 @@ impl WindowSound {
         };
         let is_dwelling = |object| state.object(object).is_some_and(|o| dwelling_stock(&o.content).is_some());
         match window {
-            Window::Buildings { town: id } | Window::Guild { town: id, .. } | Window::Tavern { town: id, .. } => town(id),
+            Window::Town { town: id, .. } | Window::Buildings { town: id } | Window::Guild { town: id, .. } | Window::Tavern { town: id, .. } => town(id),
             Window::Troops { object, .. } if is_dwelling(object) => Some(WindowSound::Melody("recruit")),
             Window::Troops { object, .. } => town(object),
             Window::Vortex { .. } => Some(WindowSound::Melody("mana")),

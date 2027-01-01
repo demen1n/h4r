@@ -1,4 +1,4 @@
-//! The windows over the adventure map: a town's buildings, troops of a town or a dwelling, one
+//! The windows over the adventure map: a town ([`crate::town_window`]), its buildings, troops of a town or a dwelling, one
 //! or two armies and the garrison of a mine ([`crate::army_window`]), a treasure chest, a hero's
 //! new skill ([`crate::skill_window`]), the
 //! enemies who would change sides or run ([`crate::encounter_window`]), and the end of the game.
@@ -23,7 +23,7 @@ use h4_rules::tables::Tables;
 use h4_rules::towns::{self, building, TownError};
 use h4_state::army::{Army, ArmyId, Hero, Skill, Slot};
 use h4_state::map::{Content, Gem, MapObject, ObjectId};
-use h4_state::town::{Town, DWELLINGS};
+use h4_state::town::Town;
 use h4_state::{Color, GameState, Resources as Funds, Standing};
 use h4_ui::{Align, Button, Ink, Layers, Screen, Ui};
 use macroquad::prelude::{vec2, Color as Paint, Rect, Vec2, GRAY, GREEN, LIGHTGRAY, WHITE, YELLOW};
@@ -34,9 +34,11 @@ use crate::encounter_window::EncounterWindow;
 use crate::eyes::Eyes;
 use crate::fonts::Fonts;
 use crate::magic_window::MagicWindow;
+use crate::minimap::Minimap;
 use crate::portraits::{PortraitSize, Portraits};
 use crate::skill_window::SkillWindow;
 use crate::tavern_window::{Guest, TavernWindow};
+use crate::town_window::{for_hire, TownWindow};
 
 /// Names of the player colors in the game's order; the flags are called so too.
 pub const COLORS: [&str; 6] = ["Red", "Blue", "Green", "Orange", "Purple", "Teal"];
@@ -51,6 +53,8 @@ const MATERIALS: [&str; 7] = ["Gold", "Wood", "Ore", "Crystal", "Sulfur", "Mercu
 /// What is open.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Window {
+    /// A town, its garrison and the army at the door; `described`: what this building is for.
+    Town { town: ObjectId, rows: Rows, described: Option<usize> },
     Buildings { town: ObjectId },
     /// Creatures for hire in a town or a dwelling, and the armies there.
     Troops { object: ObjectId, rows: Rows },
@@ -92,6 +96,19 @@ pub enum Window {
     End { winner: Option<u8> },
 }
 
+impl Window {
+    /// The town that this window belongs to, unless it is the one of the town itself.
+    pub fn within_town(&self, state: &GameState) -> Option<ObjectId> {
+        match *self {
+            Window::Buildings { town } | Window::Guild { town, .. } | Window::Tavern { town, .. } | Window::Vortex { town } => Some(town),
+            Window::Troops { object, .. } => {
+                matches!(state.object(object)?.content, Content::Town(_)).then_some(object)
+            }
+            _ => None,
+        }
+    }
+}
+
 /// What the player wants from the open window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WindowOrder {
@@ -128,6 +145,12 @@ pub enum WindowOrder {
     MarchOut,
     /// Between a town's buildings and its troops, or from a book back to what it was opened from.
     OtherPage,
+    /// From a town to its buildings or its troops, or to another town.
+    Buildings,
+    Troops,
+    ShowTown(ObjectId),
+    /// Tell what this building is for.
+    Describe(usize),
     TakeGold,
     /// Put on the thing at this place of the backpack, or take off the one worn at this place
     /// ([`h4_rules::artifacts::SLOTS`]).
@@ -186,6 +209,7 @@ pub struct WindowArt {
     magic: MagicWindow,
     tavern: TavernWindow,
     encounter: EncounterWindow,
+    town: TownWindow,
 }
 
 /// What windows are drawn with and from.
@@ -235,14 +259,22 @@ impl WindowArt {
             magic: MagicWindow::load(res)?,
             tavern: TavernWindow::load(res)?,
             encounter: EncounterWindow::load(res)?,
+            town: TownWindow::load(res)?,
         })
     }
 
     /// Name what can be clicked in the window, draw it, and tell what was clicked. Hiding
     /// everything below it is part of it.
-    pub fn show(&mut self, window: Window, scene: &Scene, ui: &mut Ui) -> Option<WindowOrder> {
+    pub fn show(&mut self, window: Window, scene: &Scene, minimap: &mut Minimap, ui: &mut Ui) -> Option<WindowOrder> {
+        // the windows of a town lie over it
+        if let Some(town) = window.within_town(scene.state) {
+            self.town.draw_behind(town, &mut self.rows, scene, &mut self.portraits, minimap, ui.screen);
+        }
         let corner = ((ui.screen.size - SIZE) / 2.).max(Vec2::ZERO).floor();
         let order = match window {
+            Window::Town { town, rows, described } => {
+                self.town.show(town, &rows, described, &mut self.rows, scene, &mut self.portraits, minimap, ui)
+            }
             Window::Buildings { town } => self.show_buildings(town, scene, ui, corner),
             Window::Troops { object, rows } => self.show_troops(object, &rows, scene, ui, corner),
             Window::Army(rows) => self.army.show(&rows, &mut self.rows, scene, &mut self.portraits, ui),
@@ -458,10 +490,7 @@ impl WindowArt {
 
         // creatures for hire: (dwelling, creature, how many)
         let for_hire: Vec<(usize, usize, i32)> = match town {
-            Some(town) => (0..DWELLINGS)
-                .filter(|&d| town.built.contains(building::DWELLING + d))
-                .filter_map(|d| Some((d, towns::resident(town.town_type, d)?, towns::available(town, d))))
-                .collect(),
+            Some(town) => for_hire(town).collect(),
             None => dwelling_stock(&object.content).map(|(creature, n)| (0, creature, n)).into_iter().collect(),
         };
         for (i, &(dwelling, creature, available)) in for_hire.iter().enumerate() {

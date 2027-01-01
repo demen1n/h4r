@@ -15,7 +15,7 @@ impl Window {
     /// The armies that can be rearranged in it.
     fn rows(&mut self) -> Option<&mut Rows> {
         match self {
-            Window::Army(rows) | Window::FullArmy(rows) | Window::Garrison { rows, .. } | Window::Troops { rows, .. } => Some(rows),
+            Window::Army(rows) | Window::FullArmy(rows) | Window::Garrison { rows, .. } | Window::Troops { rows, .. } | Window::Town { rows, .. } => Some(rows),
             _ => None,
         }
     }
@@ -69,6 +69,10 @@ impl Play {
             // nobody guards a dwelling: the recruits join the army, or make room first
             (Some(Content::Dwelling { .. }), Some(army)) => {
                 Exchange::of_army(&self.state, army).map(|e| Window::Troops { object, rows: Rows::new(e, (0, 0)) })
+            }
+            (Some(Content::Town(_)), _) => {
+                let exchange = Exchange::of_object(&self.state, object, army);
+                exchange.map(|e| Window::Town { town: object, rows: Rows::new(e, (0, 0)), described: None })
             }
             _ => Exchange::of_object(&self.state, object, army).map(|e| Window::Troops { object, rows: Rows::new(e, (0, 0)) }),
         };
@@ -338,7 +342,9 @@ mod tests {
     use h4_rules::random::GlobalRandom;
     use h4_rules::tables::Tables;
     use h4_state::army::{Army, Hero};
-    use h4_state::map::AdventureMap;
+    use h4_rules::towns::building;
+    use h4_state::map::{AdventureMap, Door, MapObject};
+    use h4_state::town::{BuildingSet, Town};
     use h4_state::{GameState, Player, Pos};
 
     use super::*;
@@ -403,6 +409,59 @@ mod tests {
             play.window_order(WindowOrder::Close);
             assert!(play.window.is_none() && play.busy());
             assert_eq!(play.arrivals, [first, second]);
+        });
+    }
+
+    #[test]
+    fn the_windows_of_a_town_lead_back_to_it() {
+        with_play(|mut play, [first, _]| {
+            let town = Town {
+                name: String::new(),
+                town_type: 0,
+                built: BuildingSet::of(&[building::TAVERN]),
+                forbidden: BuildingSet::default(),
+                built_today: false,
+                days_to_hero: 0,
+                days_to_vortex: 0,
+                population: Default::default(),
+                guild: Vec::new(),
+            };
+            let tile = |col| Pos { level: 0, row: 4, col };
+            let town = play.state.add_object(MapObject {
+                id: ObjectId(0), // given when it is added
+                model: String::new(),
+                type_name: "town".into(),
+                at: tile(3),
+                size: (1, 1),
+                owner: Some(0),
+                map_index: None,
+                blocks: Vec::new(),
+                doors: vec![Door { outside: tile(4), inside: tile(3) }],
+                sworn: false,
+                content: Content::Town(town),
+            });
+            play.open_object(town, Some(first));
+            assert!(matches!(play.window, Some(Window::Town { .. })));
+            // what a building is for is told over the town
+            play.window_order(WindowOrder::Describe(building::TAVERN));
+            assert!(matches!(play.window, Some(Window::Town { described: Some(building::TAVERN), .. })));
+            play.step_back();
+            assert!(matches!(play.window, Some(Window::Town { described: None, .. })));
+            // each window goes back to the town, and the town to the map
+            for order in [WindowOrder::Buildings, WindowOrder::Troops, WindowOrder::Tavern] {
+                play.window_order(order);
+                let window = play.window.expect("it is open");
+                assert_eq!(window.within_town(&play.state), Some(town), "{order:?}");
+                play.step_back();
+                assert!(matches!(play.window, Some(Window::Town { .. })), "{order:?}");
+            }
+            play.step_back();
+            assert!(play.window.is_none());
+            // the order of scripts leaves at once
+            play.open_object(town, None);
+            play.window_order(WindowOrder::Troops);
+            play.window_order(WindowOrder::Close);
+            assert!(play.window.is_none());
         });
     }
 
