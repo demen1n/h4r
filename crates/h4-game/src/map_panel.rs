@@ -31,12 +31,10 @@ use crate::minimap::Minimap;
 use crate::portraits::Portraits;
 use crate::rings::{draw_member, Rings, Shape};
 use crate::skill_icons::SkillIcons;
+use crate::stretch::{draw_pieces, pieces, Cut, Piece, Span};
 use crate::texts::Texts;
 use crate::town_list::{ends_of_scrollbar, towns_of, Scrollbar, TownRows};
 use crate::windows::Scene;
-
-/// From where to where, along one direction.
-type Span = (f32, f32);
 
 /// One of the game's frames.
 struct Frame {
@@ -661,40 +659,6 @@ struct Fitted {
     gap: Vec2,
 }
 
-/// A piece of a picture, along one direction: where it begins in the window the picture was
-/// made for, how long it is, and where it goes.
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct Piece {
-    from: f32,
-    length: f32,
-    to: f32,
-}
-
-/// Make a window longer: everything behind `cut` moves by `gap`, and the gap is filled with
-/// repeated strips of the picture, each for its part of the gap. These are the pieces of a
-/// picture that lies at `span`.
-fn pieces(span: Span, cut: f32, gap: f32, fill: &[(Span, f32)]) -> Vec<Piece> {
-    let (from, to) = span;
-    if to <= cut {
-        return vec![Piece { from, length: to - from, to: from }];
-    }
-    if from >= cut {
-        return vec![Piece { from, length: to - from, to: from + gap }];
-    }
-    let mut pieces = vec![Piece { from, length: cut - from, to: from }];
-    let mut at = cut;
-    for &((start, end), length) in fill {
-        let stop = at + length;
-        while at < stop {
-            let length = (end - start).min(stop - at);
-            pieces.push(Piece { from: start, length, to: at });
-            at += length;
-        }
-    }
-    pieces.push(Piece { from: cut, length: to - cut, to: cut + gap });
-    pieces
-}
-
 impl Fitted {
     fn new(layers: &[Rc<Layers>], screen: Vec2) -> Fitted {
         let fits = FRAMES.iter().position(|f| f.size.x <= screen.x && f.size.y <= screen.y);
@@ -753,9 +717,9 @@ impl Fitted {
     fn draw_border(&self, screen: &Screen, name: &str) {
         let Some(place) = self.layers.place(name) else { return };
         let (plain_x, plain_y) = (self.frame.plain_x, self.frame.plain_y);
-        let columns = pieces((place.x, place.right()), plain_x.1, self.gap.x, &[(plain_x, self.gap.x)]);
-        let rows = pieces((place.y, place.bottom()), plain_y.1, self.gap.y, &[(plain_y, self.gap.y)]);
-        self.draw_pieces(screen, name, place, &columns, &rows);
+        let columns = pieces((place.x, place.right()), &[Cut::new(plain_x.1, &[(plain_x, self.gap.x)])]);
+        let rows = pieces((place.y, place.bottom()), &[Cut::new(plain_y.1, &[(plain_y, self.gap.y)])]);
+        draw_pieces(&self.layers, screen, name, place, &columns, &rows);
     }
 
     fn draw_panel(&self, screen: &Screen) {
@@ -763,21 +727,14 @@ impl Fitted {
         let columns = [Piece { from: place.x, length: place.w, to: place.x + self.gap.x }];
         let more = self.more_rows() * RING_STEP;
         let fill = [(self.frame.row, more), (self.frame.parchment, self.gap.y - more)];
-        let rows = pieces((place.y, place.bottom()), self.frame.row.1, self.gap.y, &fill);
-        self.draw_pieces(screen, "right", place, &columns, &rows);
+        let rows = pieces((place.y, place.bottom()), &[Cut::new(self.frame.row.1, &fill)]);
+        draw_pieces(&self.layers, screen, "right", place, &columns, &rows);
         // the parchment has the wing of a dragon at its left edge: cover it with a plain edge
         let edge = [Piece { from: place.x, length: EDGE, to: place.x + self.gap.x }];
         let (from, parchment) = (self.frame.row.0, self.frame.parchment);
         let plain = |piece: &Piece| (piece.from == parchment.0).then_some(Piece { from, ..*piece });
         let rows: Vec<Piece> = rows.iter().filter_map(plain).collect();
-        self.draw_pieces(screen, "right", place, &edge, &rows);
-    }
-
-    fn draw_pieces(&self, screen: &Screen, name: &str, place: Rect, columns: &[Piece], rows: &[Piece]) {
-        for (row, column) in rows.iter().flat_map(|row| columns.iter().map(move |column| (row, column))) {
-            let part = Rect::new(column.from - place.x, row.from - place.y, column.length, row.length);
-            self.layers.draw_part(screen, name, part, vec2(column.to, row.to));
-        }
+        draw_pieces(&self.layers, screen, "right", place, &edge, &rows);
     }
 
     /// The place of a list with the rows that were added.
@@ -908,26 +865,6 @@ mod tests {
     use h4_state::army::Stack;
     use h4_state::map::AdventureMap;
     use h4_state::Pos;
-
-    #[test]
-    fn a_picture_stays_moves_or_grows_in_the_middle() {
-        let fill = [((40., 60.), 50.)];
-        let whole = |from: f32, length: f32, to: f32| vec![Piece { from, length, to }];
-        assert_eq!(pieces((0., 30.), 60., 50., &fill), whole(0., 30., 0.));
-        assert_eq!(pieces((70., 90.), 60., 50., &fill), whole(70., 20., 120.));
-        let grown = pieces((10., 100.), 60., 50., &fill);
-        // without a hole or an overlap, and as long as the picture and the gap together
-        assert!(grown.windows(2).all(|p| p[0].to + p[0].length == p[1].to));
-        assert_eq!(grown.iter().map(|p| p.length).sum::<f32>(), 90. + 50.);
-        assert_eq!(grown[1..4].iter().map(|p| (p.from, p.length)).collect::<Vec<_>>(), [(40., 20.), (40., 20.), (40., 10.)]);
-    }
-
-    #[test]
-    fn a_window_of_the_right_size_is_left_alone() {
-        let fill = [((40., 60.), 0.)];
-        let same = pieces((10., 100.), 60., 0., &fill);
-        assert!(same.iter().all(|p| p.from == p.to));
-    }
 
     #[test]
     fn three_rows_fit_as_in_the_game_and_more_into_a_higher_panel() {

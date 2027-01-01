@@ -16,12 +16,16 @@ use h4_rules::towns;
 use h4_state::map::{AdventureMap, MapObject, ObjectId};
 use h4_state::town::Town;
 use h4_ui::Screen;
-use macroquad::prelude::{draw_texture_ex, vec2, Color, DrawTextureParams, FilterMode, Rect, Texture2D, Vec2};
+use macroquad::prelude::{draw_texture_ex, vec2, Color, DrawTextureParams, FilterMode, Rect, Texture2D, Vec2, WHITE};
 
 use crate::town_list::{ALIGNMENTS, GROUNDS};
 
 /// The size of the pictures.
 pub const PICTURE: Vec2 = vec2(1280., 825.);
+
+/// Above this row of the picture there is only the sky: no building of any town is higher. The
+/// game's smallest window cuts off exactly so much.
+pub const SKY: f32 = 184.;
 
 /// The buildings of each kind of town from the farthest to the nearest (`4a3490`, VA `0x996488`).
 const ORDER: [&[usize]; 6] = [
@@ -91,6 +95,18 @@ pub struct Place {
     pub scale: f32,
     /// What is seen of it.
     pub seen: Rect,
+    /// What it has to fill. Where it is not wide enough, the land goes on as in a mirror.
+    pub filled: Rect,
+}
+
+impl Place {
+    /// The strips beside the picture, and where the mirror stands.
+    pub fn sides(&self) -> impl Iterator<Item = (Rect, f32)> {
+        let (seen, filled) = (self.seen, self.filled);
+        let left = Rect::new(filled.x, seen.y, seen.x - filled.x, seen.h);
+        let right = Rect::new(seen.right(), seen.y, filled.right() - seen.right(), seen.h);
+        [(left, seen.x), (right, seen.right())].into_iter().filter(|(side, _)| side.w > 0.)
+    }
 }
 
 /// One layer as a texture, and brightened for the mouse. Both are made when first drawn.
@@ -136,6 +152,21 @@ impl Picture {
         let to = screen.to_window(seen);
         let params = DrawTextureParams { dest_size: Some(to.size()), source: Some(part), ..Default::default() };
         draw_texture_ex(texture, to.x, to.y, Color::new(1., 1., 1., alpha), params);
+    }
+
+    /// Draw its reflection in an upright mirror at `mirror`, as far as it gets into `side`.
+    fn draw_mirrored(&self, screen: &Screen, place: &Place, side: Rect, mirror: f32) {
+        let Some(texture) = self.texture(false) else { return };
+        let r = self.layer.rect;
+        let corner = place.corner + vec2(r.left as f32, r.top as f32) * place.scale;
+        let size = vec2(r.width() as f32, r.height() as f32) * place.scale;
+        let whole = Rect::new(2. * mirror - corner.x - size.x, corner.y, size.x, size.y);
+        let Some(seen) = whole.intersect(side).filter(|s| s.w > 0. && s.h > 0.) else { return };
+        // the part is given in the picture, where left and right are the other way round
+        let part = Rect::new((whole.right() - seen.right()) / place.scale, (seen.y - whole.y) / place.scale, seen.w / place.scale, seen.h / place.scale);
+        let to = screen.to_window(seen);
+        let params = DrawTextureParams { dest_size: Some(to.size()), source: Some(part), flip_x: true, ..Default::default() };
+        draw_texture_ex(texture, to.x, to.y, WHITE, params);
     }
 
     /// Whether a point of the town's picture is on it.
@@ -314,6 +345,11 @@ impl TownView {
         if let Some(land) = self.ground.first() {
             land.draw(screen, place, Vec2::ZERO, false, 1.);
         }
+        for (side, mirror) in place.sides() {
+            for land in &self.ground {
+                land.draw_mirrored(screen, place, side, mirror);
+            }
+        }
         let drawn = self.drawn();
         // all shadows lie under all buildings, those of the nearest buildings lowest
         for &b in drawn.iter().rev() {
@@ -419,6 +455,7 @@ mod tests {
             for &b in ORDER[kind] {
                 let layer = layer_name(kind, b).unwrap();
                 assert!(buildings.layers.contains_key(layer), "{name} has no {layer}");
+                assert!(buildings.layers[layer].layer.rect.top >= SKY as i32, "{name}: {layer} is in the sky");
             }
             for terrain in 0..19 {
                 let ground = ground_picture(terrain);

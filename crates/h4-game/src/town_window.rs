@@ -5,6 +5,9 @@
 //! A click on a building leads to the window for it. Those the game has but we don't (market,
 //! shipyard, caravan, prison and some buildings of single towns) tell only what they are. Not
 //! here yet: the governor and the numbers of a member in the largest of the three windows.
+//!
+//! On a screen of another size the frame is made longer and the picture fills the rest
+//! ([`Fitted`]).
 
 use h4_formats::archive::Resources;
 use h4_rules::exchange::Exchange;
@@ -21,14 +24,39 @@ use crate::hire_window::{draw_told, told_closed, Told};
 use crate::map_panel::{scrolled_to, with_thousands};
 use crate::minimap::Minimap;
 use crate::portraits::{PortraitSize, Portraits};
+use crate::stretch::{draw_pieces, moved, pieces, Cut, Piece, Span};
 use crate::texts::Texts;
 use crate::town_list::{ends_of_scrollbar, towns_of, Scrollbar, TownRows};
-use crate::town_view::{ground_of, Place, TownView, PICTURE};
+use crate::town_view::{ground_of, Place, TownView, PICTURE, SKY};
 use crate::windows::{town_name, Scene, WindowOrder};
 
-/// The game's windows, for screens of these sizes, the largest first.
-const WINDOWS: [(&str, Vec2); 3] =
-    [("town.1280", vec2(1280., 1024.)), ("town.1024", vec2(1024., 768.)), ("town.0800", vec2(800., 600.))];
+/// One of the game's windows.
+struct Design {
+    name: &'static str,
+    /// The screen it is made for.
+    size: Vec2,
+    /// A part of the panel with the armies without anything on it, at its right end. A longer
+    /// window has more of it, as the game's largest one has. (Farther left the edge of the
+    /// panel has a hole, which the layer for a single row closes.)
+    plain: Span,
+}
+
+/// The largest first.
+const WINDOWS: [Design; 3] = [
+    Design { name: "town.1280", size: vec2(1280., 1024.), plain: (935., 1003.) },
+    Design { name: "town.1024", size: vec2(1024., 768.), plain: (920., 992.) },
+    Design { name: "town.0800", size: vec2(800., 600.), plain: (712., 770.) },
+];
+
+/// The smallest window has no creatures for hire. Where it is longer, they go between the
+/// towns and the armies, with the rings of the next window; this is the cut for them, how much
+/// room they need, and parchment to fill it with.
+const HIRE_CUT: f32 = 207.;
+const HIRE_ROOM: f32 = 158.;
+const PARCHMENT: Span = (9., 57.);
+
+/// So many columns at the sides of some pictures of the land have another color.
+const SPOILED: f32 = 3.;
 
 /// The list of towns: how many are seen, and how far it is from one to the next.
 const LISTED: usize = 3;
@@ -66,7 +94,8 @@ pub fn for_hire(town: &Town) -> impl Iterator<Item = (usize, usize, i32)> + '_ {
 }
 
 pub struct TownWindow {
-    windows: Vec<(Layers, Vec2)>,
+    /// By [`WINDOWS`].
+    windows: [Layers; 3],
     view: TownView,
     /// Places in a portrait for the number of creatures.
     plate: Layers,
@@ -84,11 +113,10 @@ pub struct TownWindow {
 
 impl TownWindow {
     pub fn load(res: &Resources) -> Result<TownWindow, String> {
-        let windows = WINDOWS.iter().map(|&(name, size)| Ok((Layers::load(res, name)?, size)));
         // the largest first
         let fonts = [20, 16, 14, 12, 10, 8].map(font_for_height);
         Ok(TownWindow {
-            windows: windows.collect::<Result<_, String>>()?,
+            windows: load_windows(res)?,
             view: TownView::default(),
             plate: Layers::load(res, "creature_rings")?,
             ok: Button::load(res, "ok")?,
@@ -102,8 +130,10 @@ impl TownWindow {
         })
     }
 
-    /// The town behind another of its windows: only to look at.
-    pub fn draw_behind(&mut self, id: ObjectId, view: &mut RowsView, scene: &Scene, portraits: &mut Portraits, minimap: &mut Minimap, screen: Screen) {
+    /// The town behind another of its windows: only to look at. Without what that window has
+    /// too: the button to close it, and perhaps the purse.
+    #[allow(clippy::too_many_arguments)] // what is shown, and with what
+    pub fn draw_behind(&mut self, id: ObjectId, purse: bool, view: &mut RowsView, scene: &Scene, portraits: &mut Portraits, minimap: &mut Minimap, screen: Screen) {
         let rows = self.rows.filter(|&(town, _)| town == id).map(|(_, rows)| rows);
         let rows = rows.or_else(|| Some(Rows::new(Exchange::of_object(scene.state, id, None).ok()?, (0, 0))));
         let Some(mut rows) = rows else { return };
@@ -111,7 +141,7 @@ impl TownWindow {
         // an interface of its own, in which the mouse can't be on anything
         let mut nobody = Ui::new(screen);
         nobody.cover(screen.top_band(screen.size.y));
-        self.show(id, &rows, None, view, scene, portraits, minimap, &mut nobody);
+        self.show_parts(id, &rows, None, Parts { buttons: false, purse }, view, scene, portraits, minimap, &mut nobody);
     }
 
     #[allow(clippy::too_many_arguments)] // what is shown, and with what
@@ -120,6 +150,22 @@ impl TownWindow {
         id: ObjectId,
         rows: &Rows,
         told: Option<Told>,
+        view: &mut RowsView,
+        scene: &Scene,
+        portraits: &mut Portraits,
+        minimap: &mut Minimap,
+        ui: &mut Ui,
+    ) -> Option<WindowOrder> {
+        self.show_parts(id, rows, told, Parts { buttons: true, purse: true }, view, scene, portraits, minimap, ui)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn show_parts(
+        &mut self,
+        id: ObjectId,
+        rows: &Rows,
+        told: Option<Told>,
+        parts: Parts,
         view: &mut RowsView,
         scene: &Scene,
         portraits: &mut Portraits,
@@ -138,18 +184,16 @@ impl TownWindow {
             order = order.or(told_closed(ui).then_some(WindowOrder::Close));
         }
 
-        let index = chosen_window(ui.screen.size);
-        let (window, size) = (&self.windows[index].0, self.windows[index].1);
-        let Layout { corner, picture } = layout(window, size, ui.screen.size)?;
-        let place = |name: &str| window.place(name).map(|p| p.offset(corner));
+        let window = Fitted::new(&self.windows, ui.screen.size)?;
+        let picture = window.picture;
+        let place = |name: &str| window.place(name);
 
         // the elements below the picture, before the picture gets the mouse
-        let button_at = |name: &str| place(name).map_or(corner, |p| p.point());
+        let button_at = |name: &str| place(name).map_or(Vec2::ZERO, |p| p.point());
         let (menu_look, menu) = ui.button("town_menu", place("Menu_Button_Released").unwrap_or_default(), true);
         let ok_at = button_at("OK_Button");
         let (ok_look, ok) = ui.button("town_ok", self.ok.area(ok_at), true);
-        let panel = place("Background").unwrap_or_default();
-        let bar = place("Border").unwrap_or_default();
+        let (panel, bar) = (window.band("Background"), window.band("Border"));
 
         // the picture, and the building the mouse is on
         let free = ui.pointer_is_free() && !panel.contains(ui.pointer()) && ui.dragged().is_none();
@@ -164,24 +208,23 @@ impl TownWindow {
             }
         }
 
-        window.draw(&ui.screen, "Background", corner);
-        window.draw(&ui.screen, "Border", corner);
+        window.draw_long(&ui.screen, "Background");
+        window.draw_long(&ui.screen, "Border");
         let menu_picture = match menu_look {
             ButtonLook::Highlighted => "Menu_Button_Highlighted",
             ButtonLook::Pressed => "Menu_Button_Pressed",
             _ => "Menu_Button_Released",
         };
-        window.draw(&ui.screen, menu_picture, corner);
-        self.ok.draw(&ui.screen, ok_at, ok_look);
+        if parts.buttons {
+            window.draw(&ui.screen, menu_picture);
+            self.ok.draw(&ui.screen, ok_at, ok_look);
+        }
         if let Some(place) = place("Town_Name") {
-            // one that the map gives no name is called by its kind, in the language of the game
-            let kind = format!("{}.town", town_name(town));
-            let name = if town.name.is_empty() { self.texts.get(&kind) } else { &town.name };
-            self.write(&ui.screen, name, place);
+            self.write(&ui.screen, &name_on_ribbon(town, &self.texts), place);
         }
         let funds = object.owner.and_then(|c| scene.state.player(c)).map(|p| p.resources).unwrap_or_default();
-        for (material, amount) in MATERIALS.iter().zip(funds) {
-            window.draw(&ui.screen, material, corner);
+        for (material, amount) in MATERIALS.iter().zip(funds).filter(|_| parts.purse) {
+            window.draw(&ui.screen, material);
             if let Some(place) = place(&format!("{material}_Number")) {
                 self.write(&ui.screen, &with_thousands(amount), place);
             }
@@ -190,8 +233,8 @@ impl TownWindow {
         // creatures for hire
         let mut hint = pointed.map(|b| building_name(scene, town, b).to_string());
         for (i, (dwelling, creature, _)) in for_hire(town).take(ICONS).enumerate() {
-            // (the smallest window has no room for them)
-            let Some(area) = place(&format!("dwelling_{}", i + 1)) else { break };
+            // (the smallest window has no room for them, if it isn't longer)
+            let Some(area) = window.dwelling(i) else { break };
             portraits.draw_creature(scene.res, &ui.screen, creature, PortraitSize::Small, area.center());
             let response = ui.clickable(("town_dwelling", dwelling), area);
             if response.clicked {
@@ -204,9 +247,11 @@ impl TownWindow {
             }
         }
         // the rings lie over the portraits
-        window.draw(&ui.screen, "Creature_Portrait_Rings", corner);
+        if let Some((layers, moved)) = window.hire {
+            layers.draw(&ui.screen, "Creature_Portrait_Rings", moved);
+        }
         for (i, (_, _, count)) in for_hire(town).take(ICONS).enumerate() {
-            let Some(area) = place(&format!("dwelling_{}", i + 1)) else { break };
+            let Some(area) = window.dwelling(i) else { break };
             let Some(portrait) = self.plate.place("portrait") else { break };
             let at = area.point() - portrait.point();
             self.plate.draw(&ui.screen, "inset", at);
@@ -218,7 +263,7 @@ impl TownWindow {
         // garrison and army
         let two = rows.exchange.has_two_rows();
         if !two {
-            window.draw(&ui.screen, "Single_Border", corner);
+            window.draw(&ui.screen, "Single_Border");
         }
         let buttons = RowButtons {
             garrison: false,
@@ -233,7 +278,7 @@ impl TownWindow {
         // a double click shows all about a member (`4b1010`)
         order = order.or(view.double_clicked().map(WindowOrder::ShowMember)).or(clicked);
 
-        order = order.or(self.show_towns(id, index, corner, scene, minimap, ui));
+        order = order.or(self.show_towns(id, scene, minimap, ui));
         if let Some(text) = hint.filter(|_| told.is_none() && rows.question.is_none()) {
             draw_hint(&text, scene, ui);
         }
@@ -249,18 +294,17 @@ impl TownWindow {
     }
 
     /// The player's towns; a click on another one shows that.
-    #[allow(clippy::too_many_arguments)] // what is listed, where, and with what
-    fn show_towns(&mut self, shown: ObjectId, index: usize, corner: Vec2, scene: &Scene, minimap: &mut Minimap, ui: &mut Ui) -> Option<WindowOrder> {
+    fn show_towns(&mut self, shown: ObjectId, scene: &Scene, minimap: &mut Minimap, ui: &mut Ui) -> Option<WindowOrder> {
         let owner = scene.state.object(shown)?.owner?;
         let towns = towns_of(scene.state, owner);
-        let window = &self.windows[index].0;
+        let window = Fitted::new(&self.windows, ui.screen.size)?;
         if self.scrolled_for != Some(shown) {
             self.scrolled_for = Some(shown);
             let at = towns.iter().position(|&id| id == shown).unwrap_or(0);
             self.first = scrolled_to(self.first, at, LISTED);
         }
         let last = towns.len().saturating_sub(LISTED);
-        if let Some(bar) = window.place("Scrollbar").map(|p| p.offset(corner)).filter(|_| last > 0) {
+        if let Some(bar) = window.place("Scrollbar").filter(|_| last > 0) {
             let (up, down) = ends_of_scrollbar(bar);
             if ui.clickable("towns_up", up).clicked {
                 self.first = self.first.saturating_sub(1);
@@ -272,7 +316,7 @@ impl TownWindow {
             self.scroll.draw(&ui.screen, bar, self.first as f32 / last as f32);
         }
         self.first = self.first.min(last);
-        let at = window.place("Town_list")?.point() + corner;
+        let at = window.place("Town_list")?.point();
         let size = self.towns.frame.place("frame")?.size();
         let mut order = None;
         for row in 0..LISTED {
@@ -311,38 +355,125 @@ fn draw_hint(text: &str, scene: &Scene, ui: &Ui) {
     scene.fonts.text.draw_centered(&ui.screen, text, area, Ink::light(WHITE));
 }
 
-/// The largest window that fits; a tiny screen gets the smallest, whatever is cut off.
-fn chosen_window(screen: Vec2) -> usize {
-    WINDOWS.iter().position(|(_, size)| size.cmple(screen).all()).unwrap_or(WINDOWS.len() - 1)
+/// The name of a town as on the ribbon of its window. One that the map gives no name is called
+/// by its kind, in the language of the game.
+pub fn name_on_ribbon(town: &Town, texts: &Texts) -> String {
+    if town.name.is_empty() { texts.get(&format!("{}.town", town_name(town))).to_string() } else { town.name.clone() }
 }
 
-/// Where the window and the picture in it are on screen.
-struct Layout {
-    corner: Vec2,
+/// What of the window is drawn, besides what always is.
+#[derive(Clone, Copy)]
+struct Parts {
+    buttons: bool,
+    purse: bool,
+}
+
+fn load_windows(res: &Resources) -> Result<[Layers; 3], String> {
+    let [a, b, c] = WINDOWS.map(|design| Layers::load(res, design.name));
+    Ok([a?, b?, c?])
+}
+
+/// The largest window that fits; a tiny screen gets the smallest, whatever is cut off.
+fn chosen_window(screen: Vec2) -> usize {
+    WINDOWS.iter().position(|design| design.size.cmple(screen).all()).unwrap_or(WINDOWS.len() - 1)
+}
+
+/// One of the windows made as long as the screen, at its lower edge, and the picture of the
+/// town above it. The game has only screens of the three sizes; on those nothing is changed.
+struct Fitted<'a> {
+    layers: &'a Layers,
+    screen: Vec2,
+    cuts: Vec<Cut>,
+    /// How much lower everything is.
+    down: f32,
+    /// The window with the rings of the creatures for hire, and how far they move.
+    hire: Option<(&'a Layers, Vec2)>,
     picture: Place,
 }
 
-/// The picture is as wide as the window and ends where the frame begins; what is too high for
-/// the window is cut off at the top. A higher screen shows more of it there, which the game
-/// doesn't do: it has only screens of the three sizes.
-fn layout(window: &Layers, size: Vec2, screen: Vec2) -> Option<Layout> {
-    let image = window.place("town_image")?;
-    let scale = size.x / PICTURE.x;
-    let hidden = (PICTURE.y * scale - image.bottom()).max(0.).floor();
-    let free = (screen - size).max(Vec2::ZERO);
-    let more = free.y.min(hidden);
-    let corner = vec2(free.x / 2., more + (free.y - more) / 2.).floor();
-    let bottom = corner.y + image.bottom();
-    let at = vec2(corner.x + image.x, bottom - PICTURE.y * scale);
-    let top = at.y.max(0.);
-    let right = corner.x + size.x;
-    let seen = Rect::new(at.x, top, right - at.x, bottom - top);
-    Some(Layout { corner, picture: Place { corner: at, scale, seen } })
+impl<'a> Fitted<'a> {
+    /// `None` if the game's files lack a layer.
+    fn new(windows: &'a [Layers; 3], screen: Vec2) -> Option<Fitted<'a>> {
+        let index = chosen_window(screen);
+        let (layers, design) = (&windows[index], &WINDOWS[index]);
+        // rather a little under the edge of the screen than a slit there
+        let gap = (screen.x - design.size.x).ceil().max(0.);
+        let down = (screen.y - design.size.y).max(0.).floor();
+        let (mut cuts, mut hire) = (Vec::new(), None);
+        let mut room = 0.;
+        if layers.place("dwelling_1").is_some() {
+            hire = Some((layers, vec2(0., down)));
+        } else if gap >= HIRE_ROOM {
+            room = HIRE_ROOM;
+            cuts.push(Cut::new(HIRE_CUT, &[(PARCHMENT, room)]));
+            let larger = &windows[index.checked_sub(1)?];
+            let rings = larger.place("Creature_Portrait_Rings")?;
+            // as far below the upper edge of the frame as there
+            let lower = layers.place("Background")?.y - larger.place("Background")?.y;
+            hire = Some((larger, vec2((HIRE_CUT + (room - rings.w) / 2.).floor() - rings.x, lower + down)));
+        }
+        cuts.push(Cut::new(design.plain.1, &[(design.plain, gap - room)]));
+        let bottom = layers.place("town_image")?.bottom() + down;
+        Some(Fitted { layers, screen, cuts, down, hire, picture: picture_above(bottom, screen) })
+    }
+
+    /// Where something of the window is on screen.
+    fn place(&self, name: &str) -> Option<Rect> {
+        let place = self.layers.place(name)?;
+        // this button hangs at the end of the frame, over the strip that is repeated
+        let at = if name == "OK_Button" { f32::MAX } else { place.x };
+        Some(place.offset(vec2(moved(at, &self.cuts), self.down)))
+    }
+
+    fn draw(&self, screen: &Screen, name: &str) {
+        if let Some((place, drawn)) = self.layers.place(name).zip(self.place(name)) {
+            self.layers.draw(screen, name, drawn.point() - place.point());
+        }
+    }
+
+    /// Draw a picture that goes from one edge of the screen to the other.
+    fn draw_long(&self, screen: &Screen, name: &str) {
+        let Some(place) = self.layers.place(name) else { return };
+        let rows = [Piece { from: place.y, length: place.h, to: place.y + self.down }];
+        draw_pieces(self.layers, screen, name, place, &pieces((place.x, place.right()), &self.cuts), &rows);
+    }
+
+    /// What such a picture covers.
+    fn band(&self, name: &str) -> Rect {
+        let place = self.layers.place(name).unwrap_or_default();
+        Rect::new(0., place.y + self.down, self.screen.x, place.h)
+    }
+
+    /// The place of a creature for hire.
+    fn dwelling(&self, i: usize) -> Option<Rect> {
+        let (layers, moved) = self.hire?;
+        Some(layers.place(&format!("dwelling_{}", i + 1))?.offset(moved))
+    }
+}
+
+/// The picture of a town on the part of the screen above `bottom`: as wide as the screen, and
+/// what is too high is cut off at the top, as in the game. But only the sky: on a wide screen
+/// the picture is smaller than that and stands in the middle.
+fn picture_above(bottom: f32, screen: Vec2) -> Place {
+    let scale = (screen.x / PICTURE.x).min(bottom / (PICTURE.y - SKY));
+    let size = PICTURE * scale;
+    let corner = vec2((screen.x - size.x) / 2., bottom - size.y);
+    let filled = Rect::new(0., 0., screen.x, bottom);
+    let top = corner.y.max(0.);
+    // where the land goes on, without the spoiled columns at the edges of some pictures
+    let edge = if corner.x > 0. { SPOILED * scale } else { 0. };
+    let seen = Rect::new(corner.x + edge, top, size.x - 2. * edge, bottom - top);
+    Place { corner, scale, seen, filled }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashSet;
+
+    use h4_state::town::BuildingSet;
+
     use super::*;
+    use crate::town_view::seen_buildings;
 
     #[test]
     fn buildings_lead_to_their_windows() {
@@ -361,39 +492,131 @@ mod tests {
 
     #[test]
     fn the_largest_window_that_fits_is_taken() {
-        let size = |w, h| WINDOWS[chosen_window(vec2(w, h))].1.x;
+        let size = |w, h| WINDOWS[chosen_window(vec2(w, h))].size.x;
         assert_eq!([size(1280., 1024.), size(1280., 800.), size(1000., 2000.), size(640., 480.)], [1280., 1024., 800., 800.]);
     }
 
-    /// Needs the game: the windows have all that is drawn and named here, and the picture
-    /// fills the screen above the frame.
     #[test]
-    fn the_game_has_what_the_window_draws() {
+    fn only_the_sky_of_the_picture_is_cut_off() {
+        // as wide as the screen of the game's sizes
+        let game = picture_above(401., vec2(800., 600.));
+        assert_eq!((game.corner.x, game.scale, game.seen.y), (0., 0.625, 0.));
+        // on a wide one the highest building still is on screen, and the sides are filled
+        let wide = picture_above(499., vec2(1200., 698.));
+        assert!((wide.corner.y + SKY * wide.scale).abs() < 0.01 && wide.corner.x > 0.);
+        assert_eq!(wide.filled.w, 1200.);
+    }
+
+    /// The screens that are tried: the game's own, those of common windows, and 21:9.
+    const SCREENS: [Vec2; 8] = [
+        vec2(800., 600.),
+        vec2(1024., 768.),
+        vec2(1280., 1024.),
+        vec2(1280., 800.),
+        vec2(1200., 698.),
+        vec2(853.3, 682.7),
+        vec2(1720., 720.),
+        vec2(2560., 1080.),
+    ];
+
+    /// Needs the game: the windows have all that is drawn and named here. On a screen of its own
+    /// size nothing moves; on any other the window goes from one edge to the other.
+    #[test]
+    fn the_window_fills_the_screen() {
         let Ok(res) = Resources::open(h4_formats::archive::data_dir(None)) else {
             println!("skipped: no game data");
             return;
         };
-        for (name, size) in WINDOWS {
-            let window = Layers::load(&res, name).unwrap();
+        let windows = load_windows(&res).unwrap();
+        for (window, design) in windows.iter().zip(&WINDOWS) {
+            let name = design.name;
             let common = [
                 "Background", "Border", "town_image", "Town_Name", "Town_list", "Scrollbar", "Menu_Button_Released",
                 "Menu_Button_Highlighted", "Menu_Button_Pressed", "Move_Up_Released", "Move_Down_Released", "OK_Button",
                 "Army_Display", "Single_Border", "Split_Button", "Single_Split_Button",
             ];
-            common.iter().for_each(|layer| assert!(window.place(layer).is_some(), "{name} has no {layer}"));
+            let fitted = Fitted::new(&windows, design.size).unwrap();
+            for layer in common {
+                assert_eq!(fitted.place(layer), Some(window.place(layer).unwrap_or_else(|| panic!("{name} has no {layer}"))));
+            }
             for material in MATERIALS {
                 assert!(window.place(material).is_some() && window.place(&format!("{material}_Number")).is_some(), "{name}: {material}");
             }
-            let icons = (1..=ICONS).filter(|i| window.place(&format!("dwelling_{i}")).is_some()).count();
-            assert_eq!(icons, if size.x < 1000. { 0 } else { ICONS }, "{name}");
-            let exact = layout(&window, size, size).unwrap();
-            assert_eq!((exact.corner, exact.picture.seen.y), (Vec2::ZERO, 0.));
-            assert!(exact.picture.seen.w >= size.x - 1. && exact.picture.seen.bottom() > window.place("Border").unwrap().y);
-            // a higher screen shows more of the picture, a still higher one is black at the top
-            let higher = layout(&window, size, size + vec2(200., 400.)).unwrap();
-            assert!(higher.picture.corner.y > 0. && higher.corner.x == 100.);
+            assert_eq!(fitted.picture.corner.x, 0.);
+        }
+        for screen in SCREENS {
+            let fitted = Fitted::new(&windows, screen).unwrap();
+            for layer in ["Background", "Border"] {
+                let place = fitted.layers.place(layer).unwrap();
+                let columns = pieces((place.x, place.right()), &fitted.cuts);
+                let joined = columns.windows(2).all(|p| p[0].to + p[0].length == p[1].to);
+                let end = columns.last().map_or(0., |p| p.to + p.length);
+                assert!(joined && columns[0].to == 0. && (screen.x..screen.x + 1.).contains(&end), "{screen}: {layer}");
+            }
+            let panel = fitted.band("Background");
+            assert!((panel.bottom() - screen.y).abs() < 1., "{screen}");
+            let ok = fitted.place("OK_Button").unwrap();
+            assert!(ok.right() < screen.x && ok.right() > screen.x - 40., "{screen}");
+            // the picture and its reflections reach both edges, without a slit above the frame
+            let picture = fitted.picture;
+            let width = picture.seen.w + picture.sides().map(|(side, _)| side.w).sum::<f32>();
+            assert!((width - screen.x).abs() < 0.01 && picture.seen.y == 0., "{screen}");
+            assert!(picture.seen.bottom() > fitted.band("Border").y, "{screen}");
+            // creatures for hire lie in the frame, between the towns and the armies
+            assert_eq!(fitted.hire.is_some(), screen.x >= 800. + HIRE_ROOM, "{screen}");
+            for area in (0..ICONS).filter_map(|i| fitted.dwelling(i)) {
+                assert!(area.y > panel.y && area.bottom() < panel.bottom(), "{screen}");
+                assert!(area.x > fitted.place("Town_list").unwrap().right() - 1., "{screen}");
+                assert!(area.right() < fitted.place("Army_Display").unwrap().x, "{screen}");
+            }
         }
         let texts = Texts::load(&res).unwrap();
         assert!(texts.fill("town_icon_label.misc", &[("growth", "7"), ("creatures", "x")]).contains('7'));
+    }
+
+    /// Needs the game: whatever the screen, the mouse can be put on every building that stands.
+    #[test]
+    fn every_building_can_be_pointed_at() {
+        const STEP: usize = 4;
+        let Ok(res) = Resources::open(h4_formats::archive::data_dir(None)) else {
+            println!("skipped: no game data");
+            return;
+        };
+        let windows = load_windows(&res).unwrap();
+        for town_type in 0..6 {
+            let all: Vec<usize> = towns::buildings(town_type).map(|b| b.number).chain([building::PRISON, building::GRAIL]).collect();
+            // what is replaced by better buildings is never seen together with them
+            let first: Vec<usize> = all.iter().copied().filter(|b| ![1, 2, 4, 5, 21, 22, 23, 24].contains(b)).collect();
+            for built in [&first, &all] {
+                let town = Town { built: BuildingSet::of(built), ..empty_town(town_type) };
+                let mut view = TownView::default();
+                view.look_at(&res, ObjectId(1), &town, 1, 0.);
+                for screen in SCREENS {
+                    let fitted = Fitted::new(&windows, screen).unwrap();
+                    let (panel, mut found) = (fitted.band("Background"), HashSet::new());
+                    for y in (0..panel.y as usize).step_by(STEP) {
+                        for x in (0..screen.x as usize).step_by(STEP) {
+                            found.extend(view.building_at(vec2(x as f32, y as f32), &fitted.picture));
+                        }
+                    }
+                    let missing: Vec<usize> = seen_buildings(&town).into_iter().filter(|b| !found.contains(b)).collect();
+                    assert!(missing.is_empty(), "town {town_type} at {screen}: {missing:?}");
+                }
+            }
+        }
+    }
+
+    fn empty_town(town_type: usize) -> Town {
+        Town {
+            name: String::new(),
+            town_type,
+            built: BuildingSet::default(),
+            forbidden: BuildingSet::default(),
+            built_today: false,
+            days_to_hero: 0,
+            days_to_vortex: 0,
+            population: Default::default(),
+            guild: Vec::new(),
+        }
     }
 }
