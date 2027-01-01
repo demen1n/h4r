@@ -454,6 +454,39 @@ impl Play {
         self.look_at(id, level);
     }
 
+    pub fn selected(&self) -> Option<ArmyId> {
+        self.selected
+    }
+
+    /// The current player's armies on all levels, as the list beside the map shows them.
+    pub fn own_armies_anywhere(&self) -> impl Iterator<Item = ArmyId> + '_ {
+        let color = Some(self.color());
+        self.state.armies.iter().filter(move |a| a.owner == color && a.garrison_of.is_none()).map(|a| a.id)
+    }
+
+    /// The current player's towns.
+    pub fn own_towns(&self) -> impl Iterator<Item = ObjectId> + '_ {
+        let color = Some(self.color());
+        self.state.objects.iter().filter(move |o| o.owner == color && matches!(o.content, Content::Town(_))).map(|o| o.id)
+    }
+
+    /// Select an army from the list; the view goes to it, also on another level.
+    pub fn select(&mut self, id: ArmyId) {
+        if self.busy() || self.level_wanted.is_some() || !self.own_armies_anywhere().any(|own| own == id) {
+            return;
+        }
+        if let Some(level) = self.state.army(id).map(|a| a.at.level) {
+            self.look_at(id, level);
+        }
+    }
+
+    /// Where the armies that the person at the screen sees are now on this level, and whose
+    /// they are.
+    pub fn seen_armies(&self) -> impl Iterator<Item = (h4_state::Pos, Option<h4_state::Color>)> + '_ {
+        let seen = self.figures.iter().filter(|(&id, figure)| self.sees_figure(id, figure));
+        seen.filter_map(|(&id, figure)| Some((state_pos(self.level, figure.tile), self.state.army(id)?.owner)))
+    }
+
     /// Select an army that may be on another level.
     fn look_at(&mut self, id: ArmyId, level: u8) {
         self.selected = Some(id);
@@ -955,14 +988,36 @@ impl Play {
         }
     }
 
+    /// Open the window of a hero of one's own.
+    pub fn open_hero_in(&mut self, army: ArmyId, slot: usize) {
+        let own = self.state.army(army).filter(|a| a.owner == Some(self.color()));
+        let hero = own.is_some_and(|a| matches!(a.army.slots.get(slot), Some(Some(Slot::Hero(_)))));
+        if hero && !self.busy() && !self.is_over() {
+            self.window = Some(Window::Hero { army, slot });
+        }
+    }
+
+    /// Open the book of the first hero of the selected army.
+    pub fn open_spells(&mut self) {
+        self.open_hero();
+        if matches!(self.window, Some(Window::Hero { .. })) {
+            self.window_order(WindowOrder::Spells);
+        }
+    }
+
+    /// Open the window of one of the player's towns.
+    pub fn open_this_town(&mut self, town: ObjectId) {
+        if !self.busy() && !self.is_over() && self.own_towns().any(|own| own == town) {
+            self.window = Some(Window::Buildings { town });
+        }
+    }
+
     /// Open the window of the player's next town.
     pub fn open_town(&mut self) {
         if self.busy() || self.is_over() {
             return;
         }
-        let color = Some(self.color());
-        let towns: Vec<ObjectId> =
-            self.state.objects.iter().filter(|o| o.owner == color && matches!(o.content, Content::Town(_))).map(|o| o.id).collect();
+        let towns: Vec<ObjectId> = self.own_towns().collect();
         let shown = match self.window {
             Some(Window::Buildings { town }) => Some(town),
             Some(Window::Troops { object, .. }) => object,
