@@ -190,20 +190,7 @@ pub fn settle(
     if result.escape.is_none() {
         out.fallen_heroes = beaten.army.heroes().cloned().collect();
     }
-    // Everything the beaten heroes had (`3fd4c0`, `3fb4f0`) goes to the first living hero,
-    // else to a dead one. In the game the player picks from a window; an army of creatures
-    // alone carries the things itself, ours loses them.
-    let heroes = || won.army.slots.iter().enumerate().filter_map(|(i, s)| match s {
-        Some(Slot::Hero(h)) => Some((i, h)),
-        _ => None,
-    });
-    let taker = heroes().find(|(_, h)| !h.dead).or(heroes().next()).map(|(i, _)| i);
-    if let Some(Some(Slot::Hero(taker))) = taker.map(|i| &mut won.army.slots[i]) {
-        for artifact in out.fallen_heroes.iter_mut().flat_map(equipment::strip) {
-            equipment::give(taker, artifact, &tables.artifacts);
-            out.loot.push(artifact);
-        }
-    }
+    out.loot = equipment::plunder(&mut won.army, &mut out.fallen_heroes, &tables.artifacts);
     bonuses::after_battle(&mut won.army);
     let winner = won.id;
     out.winner = Some(winner);

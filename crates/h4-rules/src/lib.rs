@@ -16,6 +16,7 @@
 //! - [`placement`]: what the random objects of a map become when a game starts.
 //! - [`new_game`]: the [`h4_state::GameState`] of a map on day 1.
 //! - [`movement`]: armies walking on the map: step costs, movement points, paths.
+//! - [`encounter`]: two armies meet: who is won over without a fight, and who runs away.
 //! - [`neutral_turn`]: what armies that belong to nobody do between two days.
 //! - [`armies`]: moving creatures and heroes between armies and garrisons.
 //! - [`objects`]: visiting mines, chests and mills, and what they bring.
@@ -42,6 +43,7 @@ pub mod combat_ai;
 pub mod creatures;
 pub mod damage;
 pub mod effects;
+pub mod encounter;
 pub mod equipment;
 pub mod goals;
 pub mod hero_stats;

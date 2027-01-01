@@ -101,6 +101,25 @@ pub fn strip(hero: &mut Hero) -> Vec<usize> {
     things
 }
 
+/// Everything that beaten heroes had (`3fd4c0`, `3fb4f0`) goes to the first living hero of the
+/// winner, else to a dead one. Returns what that was. In the game the player picks from a window;
+/// an army of creatures alone carries the things itself, ours leaves them where they are.
+pub fn plunder(winner: &mut Army, beaten: &mut [Hero], artifacts: &[ArtifactInfo]) -> Vec<usize> {
+    let heroes = || winner.slots.iter().enumerate().filter_map(|(i, s)| match s {
+        Some(Slot::Hero(h)) => Some((i, h)),
+        _ => None,
+    });
+    let taker = heroes().find(|(_, h)| !h.dead).or(heroes().next()).map(|(i, _)| i);
+    let mut loot = Vec::new();
+    if let Some(Some(Slot::Hero(taker))) = taker.map(|i| &mut winner.slots[i]) {
+        for artifact in beaten.iter_mut().flat_map(strip) {
+            give(taker, artifact, artifacts);
+            loot.push(artifact);
+        }
+    }
+    loot
+}
+
 /// The slot of the hero who picks up what an army finds (`23fa30`): the living one with the
 /// most experience, the first of equals.
 ///

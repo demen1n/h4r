@@ -679,6 +679,15 @@ are supplied values, in the order of the game's file.
 over the map around them isn't executed.
 
 ```sh
+.venv/bin/python tools/testbench/join_offer.py --exe bin/heroes4.exe \
+  --out crates/h4-rules/tests/join_offer_vectors.tsv
+```
+
+`join_offer.py`: how many creatures charm and diplomacy win over (five stretches of `121760`,
+`decomp/monster_join.md`), 1200 offers of three stacks. The powers of the skills and the numbers
+of the stacks are supplied values; who listens at all and the price aren't executed.
+
+```sh
 .venv/bin/python tools/testbench/tunnel_pairs.py --exe bin/heroes4.exe \
   --out crates/h4-rules/tests/tunnel_pairs_vectors.tsv
 ```

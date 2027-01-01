@@ -61,6 +61,8 @@ struct Game<'a> {
     ambushes: u32,
     /// How many times a neutral army attacked in its own turn.
     assaults: u32,
+    /// How many times a hero won creatures over before a battle.
+    persuaded: u32,
 }
 
 impl Files {
@@ -76,13 +78,19 @@ impl Files {
         let setup = GameSetup { difficulty: 1, humans: Some(&[]), guards_stay: false };
         let mut state = new_game::from_map(map, &placements, &setup, &self.tables, &mut rng, footprint).unwrap();
         turns::begin_game(&mut state, &self.tables.creatures);
-        Game { files: self, state, rng, done: [0; 5], journeys: 0, ambushes: 0, assaults: 0 }
+        Game { files: self, state, rng, done: [0; 5], journeys: 0, ambushes: 0, assaults: 0, persuaded: 0 }
     }
 }
 
 impl Game<'_> {
     /// Fight it out, both sides played by the computer. Whether the attacker won.
     fn fight(&mut self, attacker: ArmyId, defender: ArmyId) -> bool {
+        if let Some((_, joined)) = map_ai::persuade(&mut self.state, attacker, defender, &self.files.tables) {
+            self.persuaded += 1;
+            if joined.nobody_left {
+                return true;
+            }
+        }
         let Files { res, models, weights, spells, tables } = self.files;
         let segments = |model: usize| {
             let data = res.read(&format!("combat_object.{}.h4d", models[model].name)).map_err(|e| e.to_string())?;
@@ -237,11 +245,11 @@ fn beyond_the_lake_from_the_first_day_to_the_victory() {
             panic!("seed {seed}: nobody has won by day {}: {:?}", game.state.day, game.state.standing);
         };
         let [battles, built, hired, visits, heroes] = game.done;
-        println!("seed {seed}: team {team} wins on day {}: {battles} battles, {built} built, {hired} hired, {visits} visits, {heroes} heroes, {} journeys, {} attacked on the way, {} by neutral armies in their turn", game.state.day, game.journeys, game.ambushes, game.assaults);
+        println!("seed {seed}: team {team} wins on day {}: {battles} battles, {built} built, {hired} hired, {visits} visits, {heroes} heroes, {} journeys, {} attacked on the way, {} by neutral armies in their turn, creatures won over {} times", game.state.day, game.journeys, game.ambushes, game.assaults, game.persuaded);
         assert!(battles > 0 && hired > 0 && visits > 0);
 
         // the loaded game comes to the very same end
-        let mut again = Game { files: &files, rng: saved.rng(), state: saved.state, done: [0; 5], journeys: 0, ambushes: 0, assaults: 0 };
+        let mut again = Game { files: &files, rng: saved.rng(), state: saved.state, done: [0; 5], journeys: 0, ambushes: 0, assaults: 0, persuaded: 0 };
         again.play_to(200);
         assert!(again.state == game.state, "seed {seed}: the loaded game went another way");
     }
