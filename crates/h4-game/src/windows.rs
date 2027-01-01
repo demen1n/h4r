@@ -58,6 +58,8 @@ pub enum Window {
     Army(Rows),
     /// The garrison of a mine, and the army at its door.
     Garrison { object: ObjectId, rows: Rows },
+    /// Creatures have come over to an army without room for them: who stays?
+    FullArmy(Rows),
     /// Which hero of the army takes the power of a gem.
     Gem { army: ArmyId, object: ObjectId, gem: Gem },
     /// Which hero learns from an altar of this primary skill.
@@ -247,6 +249,7 @@ impl WindowArt {
             Window::Garrison { object, rows } => {
                 self.army.show_garrison(object, &rows, &mut self.rows, scene, &mut self.portraits, ui)
             }
+            Window::FullArmy(rows) => self.army.show_full_army(&rows, &mut self.rows, scene, &mut self.portraits, ui),
             Window::Chest { gold, experience, .. } => show_chest(gold, experience, scene, ui, corner),
             Window::Skill { army, slot } => {
                 self.skills.show(army, slot, scene, &mut self.portraits, ui).map(WindowOrder::Choose)

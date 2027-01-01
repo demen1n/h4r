@@ -14,7 +14,9 @@ use h4_state::{GameState, Pos};
 
 use crate::armies::{self, free_door, own_army, own_object, TransferError};
 use crate::artifacts::ArtifactInfo;
-use crate::movement::{living, terrain_cost};
+use crate::creatures::CreatureStats;
+use crate::encounter::Joined;
+use crate::movement::{living, raw_movement, terrain_cost};
 use crate::{bonuses, equipment, passages};
 
 /// Where a row of members is.
@@ -24,6 +26,8 @@ pub enum Row {
     Tile(Pos),
     /// The garrison of an object, perhaps an empty one.
     Garrison(ObjectId),
+    /// Those who have come over and have no place anywhere ([`GameState::homeless`]).
+    Homeless,
 }
 
 /// A slot: the row, 0 or 1, and the number in it.
@@ -54,6 +58,9 @@ pub struct Exchange {
     costs: [f32; 2],
     /// What the member in each slot has already paid to be in its row.
     paid: [[f32; SLOTS]; 2],
+    /// More creatures have come over than the army in the second row had room for
+    /// ([`Exchange::full_army`]).
+    full: bool,
 }
 
 /// A member with everything that belongs to it.
@@ -117,6 +124,10 @@ impl Member {
 }
 
 impl Exchange {
+    fn new(rows: [Option<Row>; 2], costs: [f32; 2]) -> Exchange {
+        Exchange { rows, costs, paid: Default::default(), full: false }
+    }
+
     /// Two rows of the current player that lie side by side.
     pub fn between(state: &GameState, first: Row, second: Row) -> Result<Exchange, TransferError> {
         for row in [first, second] {
@@ -125,7 +136,7 @@ impl Exchange {
         if !are_near(state, first, second) {
             return Err(TransferError::TooFar);
         }
-        Ok(Exchange { rows: [Some(first), Some(second)], costs: costs(state, first, second), paid: Default::default() })
+        Ok(Exchange::new([Some(first), Some(second)], costs(state, first, second)))
     }
 
     /// An army of the map alone. The second row is a free tile beside it where a new army can
@@ -137,8 +148,8 @@ impl Exchange {
         }
         let first = Row::Tile(army.at);
         match armies::place_beside(state, army).map(Row::Tile) {
-            Some(second) => Ok(Exchange { rows: [Some(first), Some(second)], costs: costs(state, first, second), paid: Default::default() }),
-            None => Ok(Exchange { rows: [Some(first), None], costs: [0.; 2], paid: Default::default() }),
+            Some(second) => Ok(Exchange::new([Some(first), Some(second)], costs(state, first, second))),
+            None => Ok(Exchange::new([Some(first), None], [0.; 2])),
         }
     }
 
@@ -154,8 +165,37 @@ impl Exchange {
         };
         match outside {
             Some(at) => Exchange::between(state, garrison, Row::Tile(at)),
-            None => Ok(Exchange { rows: [Some(garrison), None], costs: [0.; 2], paid: Default::default() }),
+            None => Ok(Exchange::new([Some(garrison), None], [0.; 2])),
         }
+    }
+
+    /// Creatures have come over to an army that has no room for all of them (`2b5bd0`): the
+    /// player chooses who stays. Above are those without room, below the army. If they could
+    /// stand beside as a new army ([`Joined::new_army`]), whoever is above in the end is that
+    /// army; otherwise whoever is above is lost: [`leave_homeless`] has to be called then.
+    /// Changing places costs nothing.
+    pub fn full_army(state: &mut GameState, army: ArmyId, joined: &Joined, creatures: &[CreatureStats]) -> Result<Exchange, TransferError> {
+        let (owner, at) = own_army(state, army).map(|a| (a.owner, a.at))?;
+        let above = match joined.new_army.and_then(|id| state.army(id)) {
+            Some(new) => Row::Tile(new.at),
+            None if joined.lost.is_empty() => return Err(TransferError::NoSuchMember),
+            None => {
+                let army = Army::of(&joined.lost);
+                let movement_left = std::array::from_fn(|slot| {
+                    army.slots[slot].as_ref().map_or(0., |member| raw_movement(member, creatures) as f32)
+                });
+                // it is not on the map, so no army has its id
+                let id = ArmyId(0);
+                state.homeless = Some(MapArmy { id, owner, at, army, movement_left, growth_remainder: [0; SLOTS], garrison_of: None, goal: None });
+                Row::Homeless
+            }
+        };
+        Ok(Exchange { full: true, ..Exchange::new([Some(above), Some(Row::Tile(at))], [0.; 2]) })
+    }
+
+    /// Made by [`Self::full_army`].
+    pub fn is_full_army(&self) -> bool {
+        self.full
     }
 
     pub fn row(&self, row: usize) -> Option<Row> {
@@ -310,6 +350,11 @@ impl Exchange {
         let displaced = members[to.0][to.1].clone();
         let joins = displaced.as_ref().is_some_and(|d| d.is_same_kind(&coming));
         let changes_row = from.0 != to.0;
+        // no hero goes where everybody is lost (`2b5450`)
+        let is_hero = |member: &Member| member.stack().is_none();
+        if target_row == Row::Homeless && is_hero(&coming) || source_row == Row::Homeless && displaced.as_ref().is_some_and(is_hero) {
+            return Err(TransferError::HeroLost);
+        }
         if changes_row {
             // who has sworn to hold a place doesn't leave it, and heroes don't swear (`2b84a0`)
             let displaces = displaced.is_some() && !joins;
@@ -372,9 +417,20 @@ impl Exchange {
                 return Err(TransferError::DeadLeftAlone);
             }
         }
+        // the army itself has to stay: it may be about to fight
+        if self.full && members[1].iter().flatten().all(Member::is_dead) {
+            return Err(TransferError::LeftEmpty);
+        }
         let owner = state.players.get(state.current_player).map(|p| p.color);
         for (row, members) in members.into_iter().enumerate() {
             let Some(place) = self.row(row) else { continue };
+            if place == Row::Homeless {
+                // it stays there while the window is open, perhaps with nobody in it
+                if let Some(army) = &mut state.homeless {
+                    self.paid[row] = write(army, members);
+                }
+                continue;
+            }
             let id = army_in(state, place).map(|a| a.id);
             if members.iter().all(Option::is_none) {
                 self.paid[row] = [0.; SLOTS];
@@ -388,23 +444,37 @@ impl Exchange {
                 (None, Row::Tile(at)) => state.add_army(owner, at, Army::default()),
                 // the object was there when the exchange began
                 (None, Row::Garrison(object)) => state.add_garrison(object, Army::default()).ok_or(TransferError::NotYours)?,
+                (None, Row::Homeless) => continue, // done above
             };
             let Some(army) = state.army_mut(id) else { continue };
-            for (slot, member) in members.into_iter().enumerate() {
-                // an empty slot keeps nothing of who was there
-                let (paid, movement, remainder, bonuses, member) = match member {
-                    Some(m) => (m.paid, m.movement, m.growth_remainder, m.bonuses, Some(m.slot)),
-                    None => (0., 0., 0, Bonuses::default(), None),
-                };
-                self.paid[row][slot] = paid;
-                army.movement_left[slot] = movement;
-                army.growth_remainder[slot] = remainder;
-                army.army.bonuses[slot] = bonuses;
-                army.army.slots[slot] = member;
-            }
+            self.paid[row] = write(army, members);
         }
         Ok(())
     }
+}
+
+/// Put these members into an army instead of its own. Returns what each has paid.
+fn write(army: &mut MapArmy, members: Members) -> [f32; SLOTS] {
+    let mut all_paid = [0.; SLOTS];
+    for (slot, member) in members.into_iter().enumerate() {
+        // an empty slot keeps nothing of who was there
+        let (paid, movement, remainder, bonuses, member) = match member {
+            Some(m) => (m.paid, m.movement, m.growth_remainder, m.bonuses, Some(m.slot)),
+            None => (0., 0., 0, Bonuses::default(), None),
+        };
+        all_paid[slot] = paid;
+        army.movement_left[slot] = movement;
+        army.growth_remainder[slot] = remainder;
+        army.army.bonuses[slot] = bonuses;
+        army.army.slots[slot] = member;
+    }
+    all_paid
+}
+
+/// The player has chosen who stays ([`Exchange::full_army`]): those who still have no room are
+/// gone. Returns them.
+pub fn leave_homeless(state: &mut GameState) -> Vec<Stack> {
+    state.homeless.take().map_or(Vec::new(), |army| army.army.stacks().copied().collect())
 }
 
 /// How a stack can be divided: [`Exchange::division`].
@@ -440,6 +510,7 @@ fn army_in(state: &GameState, row: Row) -> Option<&MapArmy> {
     match row {
         Row::Tile(at) => state.army_at(at),
         Row::Garrison(object) => state.garrison(object),
+        Row::Homeless => state.homeless.as_ref().filter(|a| !a.army.is_empty()),
     }
 }
 
@@ -447,6 +518,8 @@ fn army_in(state: &GameState, row: Row) -> Option<&MapArmy> {
 fn check_row(state: &GameState, row: Row) -> Result<(), TransferError> {
     match row {
         Row::Garrison(object) => own_object(state, object),
+        // only `full_army` makes such a row
+        Row::Homeless => Err(TransferError::NotYours),
         Row::Tile(at) => match state.army_at(at) {
             Some(army) => own_army(state, army.id).map(|_| ()),
             None => Ok(()),
@@ -458,7 +531,7 @@ fn are_near(state: &GameState, first: Row, second: Row) -> bool {
     match (first, second) {
         (Row::Tile(a), Row::Tile(b)) => armies::beside(a, b) || passages::join(state, a, b),
         (Row::Garrison(object), Row::Tile(at)) | (Row::Tile(at), Row::Garrison(object)) => armies::at_door(state, object, at),
-        (Row::Garrison(_), Row::Garrison(_)) => false,
+        (Row::Garrison(_), Row::Garrison(_)) | (Row::Homeless, _) | (_, Row::Homeless) => false,
     }
 }
 

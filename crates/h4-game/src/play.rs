@@ -74,6 +74,12 @@ pub mod map_spells;
 /// How much faster than people's armies the computer's walk on screen.
 const COMPUTER_WALKS_FASTER: f32 = 4.;
 
+/// Creatures for the message line: "5 pikeman, 3 squire".
+fn describe_stacks(stacks: &[Stack]) -> String {
+    let words: Vec<String> = stacks.iter().map(|s| format!("{} {}", s.count, KEYWORDS.get(s.creature).unwrap_or(&"?"))).collect();
+    words.join(", ")
+}
+
 /// A tile of the shown level in the state's terms. The view only knows column and row.
 fn state_pos(level: u8, p: Pos) -> h4_state::Pos {
     h4_state::Pos { level, row: p.row, col: p.col }
@@ -1095,6 +1101,10 @@ impl Play {
                     self.message = format!("learnt: {}{class}", self.tables.skills.name(learned.skill));
                 })
             }
+            (Window::FullArmy(rows), WindowOrder::Close) => {
+                self.others_go(&rows);
+                Ok(())
+            }
             (_, WindowOrder::Close) => {
                 // the chest stays for another visit
                 self.window = None;
@@ -1264,6 +1274,7 @@ impl Play {
                 joined.map_err(|e| e.to_string()).map(|joined| {
                     self.window = None;
                     self.tell_joined(army, other, None, approach, &joined);
+                    self.choose_who_stays(army, &joined);
                 })
             }
             (Window::EnemyRuns { army, other }, WindowOrder::LetRun) => {
@@ -1390,22 +1401,12 @@ impl Play {
     /// Creatures of `from` have come over to `army`. `victim`: the person they have left for the
     /// computer, who hears of it when it is their turn.
     fn tell_joined(&mut self, army: ArmyId, from: ArmyId, victim: Option<h4_state::Color>, approach: Approach, joined: &Joined) {
-        let words = |stacks: &[Stack]| {
-            let words: Vec<String> = stacks.iter().map(|s| format!("{} {}", s.count, KEYWORDS.get(s.creature).unwrap_or(&"?"))).collect();
-            words.join(", ")
-        };
-        let who = words(&joined.stacks);
+        let who = describe_stacks(&joined.stacks);
         if self.is_human_army(army) {
             self.message = match approach {
                 Approach::Charm => format!("charmed: {who}"),
                 Approach::Diplomacy => format!("{who} join for {} gold", joined.price),
             };
-            if joined.new_army.is_some() {
-                self.message += "; those without room stand beside";
-            }
-            if !joined.lost.is_empty() {
-                self.message += &format!("; no room for {}", words(&joined.lost));
-            }
             // the battle that may follow at once has its own message
             log::debug!("{}", self.message);
         }

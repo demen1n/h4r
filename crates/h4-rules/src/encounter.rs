@@ -278,8 +278,8 @@ pub fn offers(state: &GameState, came: ArmyId, met: ArmyId, tables: &Tables) -> 
 /// The creatures come over. They join their own kind or take an empty slot; for the rest there is
 /// a new army beside, if there can be one.
 ///
-/// (In the game a person first decides in a window who stays and who goes into the new army;
-/// without that window we always send the newcomers.) Whoever runs the game looks at
+/// If not all found room, a person then decides who stays and who goes:
+/// [`crate::exchange::Exchange::full_army`]. Whoever runs the game looks at
 /// [`crate::standing`] afterwards: the enemy may have lost its last army.
 pub fn accept(state: &mut GameState, came: ArmyId, met: ArmyId, approach: Approach, tables: &Tables) -> Result<Joined, JoinError> {
     let offers = offers(state, came, met, tables).ok_or(JoinError::NoOffer)?;

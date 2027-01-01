@@ -99,6 +99,11 @@ pub struct GameState {
     pub objects: Vec<MapObject>,
     /// Everything that walks: heroes with their troops and wandering monsters.
     pub armies: Vec<MapArmy>,
+    /// Creatures that have come over to an army, found no room there and are lost unless the
+    /// player makes some in the window that is open now (`h4_rules::exchange`). Nothing can be
+    /// saved before that is decided, so files don't know it.
+    #[serde(skip)]
+    pub homeless: Option<MapArmy>,
     /// What the neutral armies of the map do in their turn. Whoever isn't here has no place of
     /// its own and wanders.
     pub patrols: BTreeMap<ArmyId, Patrol>,
@@ -155,6 +160,7 @@ impl GameState {
             map,
             objects: Vec::new(),
             armies: Vec::new(),
+            homeless: None,
             patrols: BTreeMap::new(),
             next_army_id: 1,
             next_object_id: 1,

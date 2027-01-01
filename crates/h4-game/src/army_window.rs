@@ -1,17 +1,19 @@
 //! The army window (`dialog.army.layout`, `decomp/army_exchange.md`): above, all about one
 //! member, a hero ([`crate::hero_window`]) or creatures; below, the rings of the army and of
 //! the one beside it, or the free place for a new one. And the smaller window of a mine with
-//! its garrison and the army at the door (`dialog.Garrison`).
+//! its garrison and the army at the door (`dialog.Garrison`), which also asks who stays in an
+//! army that is full.
 //!
 //! The pictures and their places are the game's own. Not here yet: the three buttons for the
 //! order of battle and the one that sorts potions.
 
 use h4_formats::archive::Resources;
 use h4_rules::abilities::{self, of_creature};
+use h4_rules::exchange::Row;
 use h4_state::army::{Army, Boost, MapArmy, Slot, Stack};
 use h4_state::map::{Content, ObjectId};
 use h4_ui::{Align, Button, ButtonLook, Ink, Layers, TextFont, Ui};
-use macroquad::prelude::{vec2, Color, Rect, Vec2, WHITE};
+use macroquad::prelude::{is_key_pressed, vec2, Color, KeyCode, Rect, Vec2, WHITE};
 
 use crate::army_rows::{RowButtons, Rows, RowsView};
 use crate::creature_picture::CreaturePicture;
@@ -166,6 +168,33 @@ impl ArmyWindow {
         let (look, clicked) = ui.button("garrison_ok", self.ok.area(ok), true);
         self.ok.draw(&ui.screen, ok, look);
         if clicked {
+            order = Some(WindowOrder::Close);
+        }
+        view.draw_over(rows, scene, portraits, texts, ui);
+        order
+    }
+
+    /// Creatures have come over, and the army below has no room for all: who stays? In the game's
+    /// picture of a garrison, with no buttons but one (`2b4a40`).
+    pub fn show_full_army(&mut self, rows: &Rows, view: &mut RowsView, scene: &Scene, portraits: &mut Portraits, ui: &mut Ui) -> Option<WindowOrder> {
+        let corner = ((ui.screen.size - GARRISON_SIZE) / 2.).max(Vec2::ZERO).floor();
+        let mut order = view.ask(rows, ui);
+        self.garrison.draw(&ui.screen, "Background", corner);
+        let texts = &self.hero.texts;
+        if let Some(title) = self.garrison.place("Title") {
+            scene.fonts.title.draw_centered(&ui.screen, texts.get("title.full_army"), title.offset(corner), Ink::PLAIN);
+        }
+        let lost = rows.exchange.row(0) == Some(Row::Homeless);
+        let text = texts.get(if lost { "description.full_army" } else { "new_army_allowed.full_army" });
+        if let Some(place) = self.garrison.place("Text") {
+            self.fitting(scene, text, place).draw_in(&ui.screen, text, place.offset(corner), Align::Center, Ink::PLAIN);
+        }
+        let place = |name: &str| self.garrison.place(name).map_or(corner, |p| p.point() + corner);
+        order = order.or(view.show(rows, scene, portraits, ui, place("Garrison_Rings") + vec2(0., 2.)));
+        let ok = place("OK_Button");
+        let (look, clicked) = ui.button("full_army_ok", self.ok.area(ok), true);
+        self.ok.draw(&ui.screen, ok, look);
+        if clicked || rows.question.is_none() && ui.keys_are_free() && is_key_pressed(KeyCode::Enter) {
             order = Some(WindowOrder::Close);
         }
         view.draw_over(rows, scene, portraits, texts, ui);
