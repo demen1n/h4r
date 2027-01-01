@@ -24,6 +24,7 @@ fn effects_change_a_unit_as_in_the_exe() {
             attack: n[8],
             defense: n[9],
             footing: Footing { cover: n[12] == 1, mired: n[13] == 1 },
+            in_tower: false,
             at_sea: n[14] == 1,
         };
         let at_sea_speed = if n[14] == 1 { 2 } else { 0 };

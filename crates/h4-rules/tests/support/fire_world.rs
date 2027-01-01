@@ -56,7 +56,7 @@ pub fn stack(f: &[&str]) -> FireStack {
     // side flag effects size px py
     FireStack {
         side: f[0] == "1",
-        flag_9bc: f[1] == "1",
+        in_tower: f[1] == "1",
         effects: effects(f[2]),
         center: footprint_center((number(f[4]), number(f[5])), number(f[3])),
     }

@@ -167,6 +167,7 @@ fn fighter(state: &BattleState, id: UnitId, rules: &StackRules, ranged: bool) ->
         attack: aura.attack,
         defense: aura.defense,
         footing: state.footing(id),
+        in_tower: state.tower_of(id).is_some(),
         at_sea: false, // battles at sea: #197
     };
     let offense = attack_with_effects(offense, ranged, &around, &effects);
@@ -311,9 +312,9 @@ fn footprint(state: &BattleState, id: UnitId) -> Result<Footprint, String> {
         .unit(id)
         .and_then(|u| u.position)
         .ok_or("both stacks must be deployed")?;
-    // The check works in 16ths of a cell; our positions are whole cells.
+    // The check works in 16ths of a cell.
     Ok(Footprint {
-        position: (position.at.0 * 16, position.at.1 * 16),
+        position: state.exact_corner(position),
         size: i32::from(position.size),
     })
 }
