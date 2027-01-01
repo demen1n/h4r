@@ -18,7 +18,7 @@ The goal is to preserve the original rules and appearance. Convenience features 
 
 | Town | Hero |
 | --- | --- |
-| ![The buildings of a Stronghold town](docs/screenshots/town.jpg) | ![The hero window: numbers, skills, worn artifacts and the backpack, the army](docs/screenshots/hero.jpg) |
+| ![The view of a Stronghold town](docs/screenshots/town.jpg) | ![The hero window: numbers, skills, worn artifacts and the backpack, the army](docs/screenshots/hero.jpg) |
 
 The screenshots show original game data rendered by h4r. The data is read from a local installation and is not part of this repository. The armies and the hero's artifacts were set up for the screenshots.
 
@@ -32,7 +32,7 @@ The screenshots show original game data rendered by h4r. The data is read from a
 | Movement and turns | 🟡 Movement costs, paths, new days, neutral growth, neutral armies that attack in their own turn, run away or are won over by charm and diplomacy, and overnight healing of heroes; armies exchange troops, divide and merge; no ships |
 | Combat | 🟡 Battles of the adventure map are played by hand against a simple AI; there is also a separate sandbox. Ordinary spells, those on an area, summoning, raising the dead, resurrection, teleport and quicksand, sacrifice, sanctuary, martyr and guardian angel work; no smoke yet, no sieges |
 | Heroes | 🟡 Fight in battles, gain experience and levels, learn skills and change class, wear artifacts, learn spells and cast many of them in battle and on the map (healing, pathfinding, visions, mire, town gate) |
-| Towns | 🟡 Building, population, hiring, garrisons, capture, income; mage guilds teach heroes; taverns have new ones; most special buildings work; no caravans or sieges |
+| Towns | 🟡 The original's town view with its buildings; building, population, hiring, garrisons, capture, income; mage guilds teach heroes; taverns have new ones; most special buildings work; no caravans or sieges |
 | Adventure objects | 🟡 Mines, mills, dwellings, resources, chests, gems, wagons, artifacts, creature banks, altars, shrines, libraries, fountains and other places that give a bonus, watchtowers, gateways, teleporters, tunnels and ferries; some others cannot be visited yet |
 | Saves | 🟡 One quick save in our own format |
 | Victory and defeat | 🟡 The standard conditions; not those of map scripts |
@@ -151,10 +151,10 @@ The prototype can add a test army if the current player has none. One person pla
 | `Enter` | The selected army goes on to where it was told to go |
 | `E` | End the turn |
 | `H` | The selected army: all about one member, a hero's numbers, skills and artifacts (click a thing to put it on or take it off, drag it to another hero), and below the rings to rearrange it. `S` or the book button: its spells; a click on a bright one of the last bookmark casts it on the map, and if it needs a target, click the army or the hero then (`Esc` takes it back); in a town, `S` or a click on the built mage guild: what it teaches; `V` or a click on the tavern: hire a hero; a click on a mana vortex: double a hero's spell points |
-| `T` | The next town: buildings; `B` switches to its troops and hiring |
+| `T` | The next town; `B` opens its troops and hiring, then its buildings |
 | `F5` / `F9` | Save / load the quick save |
 
-In a town, click a building with a green bar to build it, `+1` or `+N` to hire. `O` lets the garrison march out as an army, `Esc` closes the window.
+In a town, click a building to use it: the hall builds (click one with a green bar there), the fort and the dwellings hire (`+1` or `+N`), the guild shows its spells. A right click tells what a building is for. Troops move between the garrison and the army at the door by dragging. `O` lets the garrison march out as an army, `Esc` goes back to the town and then to the map.
 
 Wherever two rows of rings are (two armies side by side, an army and a garrison, or one army and the free tile beside it), drag a member to another place: it takes an empty one, joins its own kind or changes places. Without dragging: a click chooses a member, a second one takes it up, the next one puts it down. With `Shift`, or after `X` or the button with two arrows, the stack is divided by a number. `↑` / `↓` send everybody to the other row, `Space` swaps the rows, `Delete` dismisses, `Esc` goes back. Going over to another army costs a step. Visit your own mine to leave a garrison in it. If creatures change sides and your army is full, the same rows open: whoever is left above goes into a new army, or is lost if there is no place for one.
 

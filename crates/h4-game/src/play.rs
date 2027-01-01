@@ -1034,7 +1034,7 @@ impl Play {
     /// Open the window of one of the player's towns.
     pub fn open_this_town(&mut self, town: ObjectId) {
         if !self.busy() && !self.is_over() && self.own_towns().any(|own| own == town) {
-            self.window = Some(Window::Buildings { town });
+            self.show_town(town);
         }
     }
 
@@ -1045,19 +1045,19 @@ impl Play {
         }
         let towns: Vec<ObjectId> = self.own_towns().collect();
         let shown = match self.window {
-            Some(Window::Buildings { town }) => Some(town),
-            Some(Window::Troops { object, .. }) => Some(object),
-            _ => None,
+            Some(Window::Town { town, .. }) => Some(town),
+            Some(window) => window.within_town(&self.state),
+            None => None,
         };
         let next = shown.and_then(|t| towns.iter().position(|&id| id == t)).map_or(0, |i| (i + 1) % towns.len());
         match towns.get(next) {
-            Some(&town) => self.window = Some(Window::Buildings { town }),
+            Some(&town) => self.show_town(town),
             None => self.message = "no towns".into(),
         }
     }
 
-    /// Open the troops of a town, and the player's army at its door, if any.
-    fn open_troops(&mut self, object: ObjectId) {
+    /// Show a town, and the player's army at its door, if any.
+    fn show_town(&mut self, object: ObjectId) {
         let color = Some(self.color());
         let doors = self.state.object(object).map(|o| &o.doors[..]).unwrap_or_default();
         let at_door = |a: &&h4_state::army::MapArmy| {
@@ -1069,6 +1069,116 @@ impl Play {
         self.open_object(object, army);
     }
 
+    /// The troops of a town, with the rows of armies of the town's own window.
+    fn open_troops(&mut self, town: ObjectId) {
+        if !matches!(self.window, Some(Window::Town { .. })) {
+            self.show_town(town);
+        }
+        if let Some(Window::Town { town, rows, .. }) = self.window {
+            self.window = Some(Window::Troops { object: town, rows });
+        }
+    }
+
+    /// Esc, or the button that closes a window: from a window of a town back to the town. The
+    /// order to close, which scripts give, leaves the town altogether.
+    pub fn step_back(&mut self) {
+        let Some(window) = self.window else { return };
+        match window.within_town(&self.state) {
+            // in the troops something may be picked up or asked first
+            Some(_) if matches!(window, Window::Troops { rows, .. } if rows.is_busy()) => self.window_order(WindowOrder::Close),
+            Some(town) => match window {
+                Window::Troops { rows, .. } => self.window = Some(Window::Town { town, rows, described: None }),
+                _ => self.show_town(town),
+            },
+            None => self.window_order(WindowOrder::Close),
+        }
+    }
+
+    /// The town whose window is open, or one of whose windows is.
+    fn town_open(&self) -> Option<ObjectId> {
+        match self.window? {
+            Window::Town { town, .. } => Some(town),
+            window => window.within_town(&self.state),
+        }
+    }
+
+    /// What can be ordered in the window of a town just as in its own window of buildings or
+    /// of troops. `None`: this order is about something else.
+    fn town_order(&mut self, town: ObjectId, order: WindowOrder) -> Option<Result<(), String>> {
+        Some(match order {
+            WindowOrder::Buildings => {
+                self.window = Some(Window::Buildings { town });
+                Ok(())
+            }
+            WindowOrder::Troops => {
+                self.open_troops(town);
+                Ok(())
+            }
+            WindowOrder::ShowTown(other) => {
+                self.open_this_town(other);
+                Ok(())
+            }
+            WindowOrder::Describe(b) => {
+                self.show_town(town);
+                if let Some(Window::Town { described, .. }) = &mut self.window {
+                    *described = Some(b);
+                }
+                Ok(())
+            }
+            WindowOrder::Build(b) => {
+                let built = towns::build(&mut self.state, town, b, &self.tables).map_err(|e| e.to_string());
+                if built.is_ok() {
+                    self.heard.push(MapSound::Built);
+                    // look at it
+                    self.show_town(town);
+                }
+                built
+            }
+            // (a town's recruits go into its garrison)
+            WindowOrder::Hire { dwelling, count } => self.hire(town, None, dwelling, count),
+            WindowOrder::Spells => {
+                let guild = match self.state.object(town).map(|o| &o.content) {
+                    Some(Content::Town(town)) => magic::guild_level(town),
+                    _ => 0,
+                };
+                if guild > 0 {
+                    self.window = Some(Window::Guild { town, page: 0 });
+                }
+                (guild > 0).then_some(()).ok_or_else(|| "no mage guild here".into())
+            }
+            WindowOrder::Tavern => match self.state.object(town).map(|o| &o.content) {
+                Some(Content::Town(t)) if t.built.contains(towns::building::TAVERN) => {
+                    let guest = Guest::of_town(&self.state, t, &self.tables);
+                    self.window = Some(Window::Tavern { town, guest });
+                    Ok(())
+                }
+                _ => Err(TownError::NoTavern.to_string()),
+            },
+            WindowOrder::Vortex => match self.state.object(town).map(|o| &o.content) {
+                Some(Content::Town(t)) if !t.built.contains(towns::building::MANA_VORTEX) => Err(TownError::NoVortex.to_string()),
+                Some(Content::Town(t)) if t.days_to_vortex > 0 => {
+                    Err(format!("{} ({} days left)", TownError::VortexRests, t.days_to_vortex))
+                }
+                _ => {
+                    self.window = Some(Window::Vortex { town });
+                    Ok(())
+                }
+            },
+            WindowOrder::MarchOut => self.march_out(town),
+            _ => return None,
+        })
+    }
+
+    /// The garrison of an object leaves it.
+    fn march_out(&mut self, object: ObjectId) -> Result<(), String> {
+        let id = armies::march_out(&mut self.state, object).map_err(|e| e.to_string())?;
+        self.figures_stale = true;
+        self.selected = Some(id);
+        self.arrived = Some(id);
+        self.window = None;
+        Ok(())
+    }
+
     /// Do what was clicked in the open window, or what a script says.
     pub fn window_order(&mut self, order: WindowOrder) {
         let Some(window) = self.window else {
@@ -1078,7 +1188,9 @@ impl Play {
         self.route = None;
         self.aiming = None;
         // armies that are rearranged
-        let result = self.rows_order(order).unwrap_or_else(|| self.other_order(window, order));
+        let town = self.town_open();
+        let result = self.rows_order(order).or_else(|| town.and_then(|town| self.town_order(town, order)));
+        let result = result.unwrap_or_else(|| self.other_order(window, order));
         if let Err(e) = result {
             self.message = e;
         }
@@ -1105,12 +1217,16 @@ impl Play {
                 self.others_go(&rows);
                 Ok(())
             }
+            (Window::Town { town, rows, described: Some(_) }, WindowOrder::Close) => {
+                self.window = Some(Window::Town { town, rows, described: None });
+                Ok(())
+            }
             (_, WindowOrder::Close) => {
                 // the chest stays for another visit
                 self.window = None;
                 Ok(())
             }
-            (Window::Buildings { town }, WindowOrder::OtherPage) => {
+            (Window::Buildings { town } | Window::Town { town, .. }, WindowOrder::OtherPage) => {
                 self.open_troops(town);
                 Ok(())
             }
@@ -1120,25 +1236,11 @@ impl Play {
                 }
                 Ok(())
             }
-            (Window::Buildings { town }, WindowOrder::Build(b)) => {
-                let built = towns::build(&mut self.state, town, b, &self.tables).map_err(|e| e.to_string());
-                self.heard.extend(built.is_ok().then_some(MapSound::Built));
-                built
-            }
             (Window::Troops { object, rows }, WindowOrder::Hire { dwelling, count }) => {
-                // (a town's recruits go into its garrison)
                 let army = rows.exchange.army(&self.state, 0).map(|a| a.id);
                 self.hire(object, army, dwelling, count)
             }
-            (Window::Troops { object, .. } | Window::Garrison { object, .. }, WindowOrder::MarchOut) => {
-                let out = armies::march_out(&mut self.state, object).map_err(|e| e.to_string());
-                out.map(|id| {
-                    self.figures_stale = true;
-                    self.selected = Some(id);
-                    self.arrived = Some(id);
-                    self.window = None;
-                })
-            }
+            (Window::Garrison { object, .. }, WindowOrder::MarchOut) => self.march_out(object),
             (Window::Army(_), WindowOrder::Spells) => {
                 let (army, slot) = self.hero_shown().ok_or("no hero is shown")?;
                 self.behind = self.window;
@@ -1159,34 +1261,16 @@ impl Play {
                 self.back_from_book(army, slot);
                 Ok(())
             }
-            (Window::Buildings { town }, WindowOrder::Spells) => {
-                let guild = match self.state.object(town).map(|o| &o.content) {
-                    Some(Content::Town(town)) => magic::guild_level(town),
-                    _ => 0,
-                };
-                if guild > 0 {
-                    self.window = Some(Window::Guild { town, page: 0 });
-                }
-                (guild > 0).then_some(()).ok_or_else(|| "no mage guild here".into())
-            }
             (Window::Guild { town, .. }, WindowOrder::TurnTo(page)) if page < 2 => {
                 self.window = Some(Window::Guild { town, page });
                 Ok(())
             }
-            (Window::Buildings { town }, WindowOrder::Tavern) => match self.state.object(town).map(|o| &o.content) {
-                Some(Content::Town(t)) if t.built.contains(towns::building::TAVERN) => {
-                    let guest = Guest::of_town(&self.state, t, &self.tables);
-                    self.window = Some(Window::Tavern { town, guest });
-                    Ok(())
-                }
-                _ => Err(TownError::NoTavern.to_string()),
-            },
             (Window::Tavern { town, guest }, WindowOrder::HireHero) => {
                 let Guest { class, male, index } = guest;
                 let hired = tavern::hire(&mut self.state, town, (class, male, index), &self.tables, &mut self.rng);
                 hired.map_err(|e| e.to_string()).map(|_| {
                     // where the hero is now
-                    self.open_troops(town);
+                    self.show_town(town);
                     self.message = "a hero joined the garrison".into();
                 })
             }
@@ -1202,29 +1286,19 @@ impl Play {
                 }
                 there.then_some(()).ok_or_else(|| TownError::NoSuchHero.to_string())
             }
-            (Window::Buildings { town }, WindowOrder::Vortex) => match self.state.object(town).map(|o| &o.content) {
-                Some(Content::Town(t)) if !t.built.contains(towns::building::MANA_VORTEX) => Err(TownError::NoVortex.to_string()),
-                Some(Content::Town(t)) if t.days_to_vortex > 0 => {
-                    Err(format!("{} ({} days left)", TownError::VortexRests, t.days_to_vortex))
-                }
-                _ => {
-                    self.window = Some(Window::Vortex { town });
-                    Ok(())
-                }
-            },
             (Window::Vortex { town }, WindowOrder::Choose(index)) => {
                 // the slots of all armies here in one row
                 let armies = special_buildings::guests(&self.state, town, self.color());
                 let army = armies.get(index / SLOTS).copied().ok_or_else(|| TownError::NoSuchHero.to_string());
                 army.and_then(|army| {
                     special_buildings::use_vortex(&mut self.state, town, army, index % SLOTS).map_err(|e| e.to_string())?;
-                    self.window = Some(Window::Buildings { town });
+                    self.show_town(town);
                     self.message = "twice the spell points".into();
                     Ok(())
                 })
             }
             (Window::Guild { town, .. } | Window::Tavern { town, .. } | Window::Vortex { town }, WindowOrder::OtherPage) => {
-                self.window = Some(Window::Buildings { town });
+                self.show_town(town);
                 Ok(())
             }
             (Window::Gem { army, object, .. }, WindowOrder::Choose(slot)) => {

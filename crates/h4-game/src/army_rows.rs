@@ -46,6 +46,11 @@ impl Rows {
         Rows { exchange, shown, picked: None, dividing: false, question: None }
     }
 
+    /// Something has to be put down or answered before anything else.
+    pub fn is_busy(&self) -> bool {
+        self.picked.is_some() || self.dividing || self.question.is_some()
+    }
+
     /// The number of a slot for scripts and the mouse: those of the second row follow.
     pub fn number((row, slot): Place) -> usize {
         row * SLOTS + slot

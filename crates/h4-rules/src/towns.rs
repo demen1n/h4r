@@ -27,6 +27,8 @@ pub mod building {
     pub const FORT: usize = 3;
     pub const CITADEL: usize = 4;
     pub const CASTLE: usize = 5;
+    /// For heroes taken prisoner. Nobody builds it.
+    pub const PRISON: usize = 8;
     pub const TAVERN: usize = 9;
     pub const GRAIL: usize = 11;
     /// The first of the eight dwellings, two for each creature level.
@@ -261,10 +263,16 @@ impl BuildingTable {
             }
             let Some(town) = town else { continue };
             let keyword = cell(0);
-            let Some(b) = buildings(town).find(|b| b.keyword.eq_ignore_ascii_case(keyword)) else {
-                continue; // the prison and the grail buildings, which nobody builds
+            let number = match keyword {
+                // these two nobody builds, but they stand in towns and have a name
+                "prison" => PRISON,
+                "grail" => GRAIL,
+                _ => match buildings(town).find(|b| b.keyword.eq_ignore_ascii_case(keyword)) {
+                    Some(b) => b.number,
+                    None => continue,
+                },
             };
-            rows[town][b.number] =
+            rows[town][number] =
                 Some(BuildingInfo { name: cell(name).to_string(), help: cell(help).to_string(), cost: numbers.read(row)? });
         }
         for (town, known) in rows.iter().enumerate() {
@@ -363,26 +371,41 @@ pub fn income(town: &Town) -> i32 {
     hall + if town.built.contains(GRAIL) { 3000 } else { 0 }
 }
 
+/// By how many percent more creatures come to the dwellings of a town (`4984d0`). The bonus
+/// of a hero with Nobility isn't there yet.
+fn growth_bonus(state: &GameState, id: ObjectId) -> i32 {
+    let Some(object) = state.object(id) else { return 0 };
+    let Content::Town(town) = &object.content else { return 0 };
+    let pit = if town.built.contains(BREEDING_PIT) { 50 } else { 0 };
+    // the grail of Might helps the other towns of its owner too
+    let might_grail = || object.owner.is_some_and(|color| special_buildings::has_grail(state, color, STRONGHOLD));
+    if town.town_type == STRONGHOLD && town.built.contains(GRAIL) {
+        pit + 100
+    } else if might_grail() {
+        pit + 25
+    } else {
+        pit
+    }
+}
+
+/// How many creatures a week come to a dwelling of a town, to tell the player.
+pub fn recruits_a_week(state: &GameState, id: ObjectId, index: usize, tables: &Tables) -> i32 {
+    let Some(Content::Town(town)) = state.object(id).map(|o| &o.content) else { return 0 };
+    // rounded as the game does for its text (`4b7b70`)
+    ((100 + growth_bonus(state, id)) * weekly_growth(town.town_type, index, tables) + 50) / 100
+}
+
 /// A new day in a town with an owner (`499b20`): something may be built again, and the
 /// dwellings fill up. In a town of nobody (`499c10`) part of the people join the garrison.
 pub fn new_day(state: &mut GameState, id: ObjectId, tables: &Tables) {
     let garrison = state.garrison(id).map(|a| a.id);
-    let owner = state.object(id).and_then(|o| o.owner);
-    let owned = owner.is_some();
-    // the grail of Might helps the other towns of its owner too
-    let might_grail = owner.is_some_and(|color| special_buildings::has_grail(state, color, STRONGHOLD));
+    let owned = state.object(id).is_some_and(|o| o.owner.is_some());
+    let bonus = growth_bonus(state, id);
     let Some(object) = state.object_mut(id) else { return };
     let Content::Town(town) = &mut object.content else { return };
     town.built_today = false;
     town.days_to_hero = town.days_to_hero.saturating_sub(1);
     town.days_to_vortex = town.days_to_vortex.saturating_sub(1);
-    // (`4984d0`) the bonus of a hero with Nobility isn't there yet
-    let mut bonus = if town.built.contains(BREEDING_PIT) { 50 } else { 0 };
-    if town.town_type == STRONGHOLD && town.built.contains(GRAIL) {
-        bonus += 100;
-    } else if might_grail {
-        bonus += 25;
-    }
     for index in 0..DWELLINGS {
         if town.built.contains(DWELLING + index) {
             let growth = weekly_growth(town.town_type, index, tables);
