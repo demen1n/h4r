@@ -7,6 +7,7 @@
 //! - [`font`]: bitmap fonts, the width of text and breaking it into lines.
 //! - [`sprite`]: paletted sprite layers (`t_bitmap_layer_24`), bitmap groups and actor sequences.
 //! - [`animation`]: animations of spells, towns and the interface (`animation.*`).
+//! - [`castle`]: which walls, towers and gates a castle has in a siege, and where.
 //! - [`catalog`]: actors and their animations by action and direction.
 //! - [`terrain`]: terrain metatiles; [`transition`]: masks for edges between terrains.
 //! - [`map`]: adventure maps (`.h4c`): header and tiles; [`map_body`]: events and objects in
@@ -23,6 +24,7 @@ pub mod animation;
 pub mod archive;
 pub mod battlefield;
 pub mod bitmap_raw;
+pub mod castle;
 pub mod catalog;
 pub mod combat_actor;
 pub mod combat_object;

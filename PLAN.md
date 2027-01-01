@@ -81,7 +81,7 @@ The stage is closed when every resource in the archives reads without errors and
 | roads and rivers with `road`/`river` masks | — | smooth roads and rivers | stage 2 |
 | `.h4c` maps | 106 maps | real maps and campaigns | stage 3 |
 | `combat_actor`, `combat_object`, `battlefield_preset_map` | 158 + 1048 + 24 | combat: creatures, obstacles, battlefield backgrounds | stage 4 |
-| `castle` | 19 | town screens | stage 5 |
+| `castle` (read) | 19 | walls, towers and gates of a siege (not town screens, as we thought) | stage 4 |
 | `strings.*`, `bitmap_raw`, fonts (all read) | 5 + 3 + 21 | interface texts, menu backgrounds, labels | stage 6 |
 | sound (PCM/MP3), Bink video | 1028 sounds, videos | sound is already understood; Bink via a ready-made decoder or ffmpeg | stage 9 |
 
