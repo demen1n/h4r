@@ -33,6 +33,7 @@ use crate::battle::morale::{army_morale, ArmyMember};
 use crate::equipment;
 use crate::hero_stats::{skill, stats_of_hero};
 use crate::heroes::BASE_CLASSES;
+use crate::map_magic;
 use crate::monster_zones::Zones;
 use crate::movement::{self, living, step, MoveEvent, DIRECTIONS};
 use crate::random::GlobalRandom;
@@ -108,6 +109,7 @@ impl NeutralTurn {
     }
 
     fn set_out(&mut self, state: &mut GameState, id: ArmyId, tables: &Tables, rng: &mut GlobalRandom) -> Option<NeutralWalk> {
+        map_magic::wade(state.army_mut(id)?, &tables.creatures);
         let army = state.army(id)?;
         let patrol = patrol_of(state, army);
         // it wants to come back, or to go on from there

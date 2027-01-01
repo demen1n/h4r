@@ -10,7 +10,7 @@ h4r aims to run the original Heroes IV and its expansions on macOS, Linux, and W
 
 The goal is to preserve the original rules and appearance. Convenience features and intentional changes to the original behavior belong behind separate options.
 
-**This is an early development prototype.** You can play a simple map from the first day to victory, against a simple computer opponent or with two people at one computer, but magic works only in battles and only in part, and there are no sieges and much else is missing.
+**This is an early development prototype.** You can play a simple map from the first day to victory, against a simple computer opponent or with two people at one computer, but only part of the magic works, and there are no sieges and much else is missing.
 
 ![A standalone map from the original game rendered by h4r: roads, terrain transitions, elevation, objects, and a hero](docs/screenshots/adventure-map.jpg)
 
@@ -36,7 +36,7 @@ The screenshots show original game data rendered by h4r. The data is read from a
 | Adventure map rendering | 🟡 Terrain, roads, elevation, objects, armies, path arrows, and fog of war; not yet compared pixel-for-pixel with the original |
 | Movement and turns | 🟡 Movement costs, paths, new days, neutral growth, neutral armies that attack in their own turn, run away or are won over by charm and diplomacy, and overnight healing of heroes; no ships or skills |
 | Combat | 🟡 Battles of the adventure map are played by hand against a simple AI; there is also a separate sandbox. Ordinary spells, those on an area, summoning, raising the dead, resurrection, teleport and quicksand, sacrifice, sanctuary, martyr and guardian angel work; no smoke yet, no sieges |
-| Heroes | 🟡 Fight in battles, gain experience and levels, learn skills and change class, wear artifacts, learn spells and cast many of them in battle |
+| Heroes | 🟡 Fight in battles, gain experience and levels, learn skills and change class, wear artifacts, learn spells and cast many of them in battle and on the map (healing, pathfinding, visions, mire, town gate) |
 | Towns | 🟡 Building, population, hiring, garrisons, capture, income; mage guilds teach heroes; taverns have new ones; most special buildings work; no caravans or sieges |
 | Adventure objects | 🟡 Mines, mills, dwellings, resources, chests, gems, wagons, artifacts, gateways, teleporters, tunnels and ferries; many others cannot be visited |
 | Saves | 🟡 One quick save in our own format |
@@ -154,7 +154,7 @@ The prototype can add a test army if the current player has none. One person pla
 | `Space` | Center on the selected army |
 | `Enter` | The selected army goes on to where it was told to go |
 | `E` | End the turn |
-| `H` | The selected army: all about one member, a hero's numbers, skills and artifacts (click a thing to put it on or take it off, drag it to another hero), and below the rings to rearrange it. `S` or the book button: its spells; in a town, `S` or a click on the built mage guild: what it teaches; `V` or a click on the tavern: hire a hero; a click on a mana vortex: double a hero's spell points |
+| `H` | The selected army: all about one member, a hero's numbers, skills and artifacts (click a thing to put it on or take it off, drag it to another hero), and below the rings to rearrange it. `S` or the book button: its spells; a click on a bright one of the last bookmark casts it on the map, and if it needs a target, click the army or the hero then (`Esc` takes it back); in a town, `S` or a click on the built mage guild: what it teaches; `V` or a click on the tavern: hire a hero; a click on a mana vortex: double a hero's spell points |
 | `T` | The next town: buildings; `B` switches to its troops and hiring |
 | `F5` / `F9` | Save / load the quick save |
 
@@ -192,7 +192,7 @@ Optional environment variables:
 | `H4_WINDOW=1024x768` | Size of the window, in points; the default is `1280x800` |
 | `H4_OVERVIEW=1` | Start with an overview of the map |
 | `H4_SCREENSHOT=out.png` | Capture a rendered frame and exit; requires a graphics environment |
-| `H4_ORDERS="10,30;end;tab;level"` | Execute scripted movement and turn commands; useful with screenshots. `10,30` sends the army there at once, `click 10 30` is one click of the mouse, `send` is `Enter`, `army N` and `townlist N` click in the lists (from 0), `look 10 30` on the minimap. Also `town`, `build N`, `hire DWELLING [COUNT]`, `give SLOT`, `take SLOT`, `exit N` (of a passage), `charm`, `diplomacy` or `close` (creatures want to change sides), `run`, `fight` or `quick` (an enemy wants to run), `out`, `page`, `gold`, `learn`, `hero SLOT`, `skill N`, `inspect`; with armies `move FROM TO [COUNT]`, `pick SLOT`, `split`, `divide FROM TO`, `amount N`, `agree`, `all up`, `all down`, `swap`, `dismiss SLOT`, `hand N TO`, `handworn PLACE TO` (slots from 0, the lower row from 7); `spells`, `bookmark N`, `turn PAGE`, `tavern`, `class N`, `gender`, `recruit`, `vortex`, `close`, `save`, `load`. In a battle: `x,y` (a cell), `w`, `d`, `auto`, `book`, `cast SPELL` (a click then aims it) |
+| `H4_ORDERS="10,30;end;tab;level"` | Execute scripted movement and turn commands; useful with screenshots. `10,30` sends the army there at once, `click 10 30` is one click of the mouse, `send` is `Enter`, `army N` and `townlist N` click in the lists (from 0), `look 10 30` on the minimap. Also `town`, `build N`, `hire DWELLING [COUNT]`, `give SLOT`, `take SLOT`, `exit N` (of a passage), `charm`, `diplomacy` or `close` (creatures want to change sides), `run`, `fight` or `quick` (an enemy wants to run), `out`, `page`, `gold`, `learn`, `hero SLOT`, `skill N`, `inspect`; with armies `move FROM TO [COUNT]`, `pick SLOT`, `split`, `divide FROM TO`, `amount N`, `agree`, `all up`, `all down`, `swap`, `dismiss SLOT`, `hand N TO`, `handworn PLACE TO` (slots from 0, the lower row from 7); `spells`, `cast SPELL` (its English keyword; then `hero SLOT` or `click COL ROW` if it needs a target), `bookmark N`, `turn PAGE`, `tavern`, `class N`, `gender`, `recruit`, `vortex`, `close`, `save`, `load`. In a battle: `x,y` (a cell), `w`, `d`, `auto`, `book`, `cast SPELL` (a click then aims it) |
 | `H4_SOUND_VOLUME=0..100` | Volume of sound effects in percent; the default is `100` |
 | `H4_MUSIC_VOLUME=0..100` | Volume of music in percent; the default is `100` |
 | `H4_MUTE=1` | No sound at all; `H4_SCREENSHOT` silences the program too |

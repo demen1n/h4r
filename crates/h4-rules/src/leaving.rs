@@ -10,7 +10,7 @@ use h4_state::army::{Hero, MapArmy, Slot, SLOTS};
 use h4_state::map::{Content, MapObject, ObjectId};
 use h4_state::{GameState, Pos};
 
-use crate::armies::{free_door, free_door_where};
+use crate::armies::free_door_where;
 use crate::artifact_effects::{effects_of, worn_effects, Does};
 use crate::battle::state::{BattleState, BattleUnit, UnitKind};
 use crate::battle::Side;
@@ -120,8 +120,11 @@ pub fn ways_out(state: &GameState, attacker: &MapArmy, defender: &MapArmy, creat
         }
         let refuge = {
             // the enemy it fights now is busy and has no zone
-            let zones_at = |at: Pos| Zones::around(state, &MapArmy { at, ..army.clone() }, creatures, |other| other.id != enemy.id);
-            nearest_town(state, army, place, town.map(|t| t.id), zones_at)
+            let safe = |at: Pos| {
+                let there = MapArmy { at, ..army.clone() };
+                Zones::around(state, &there, creatures, |other| other.id != enemy.id).at(at).is_none()
+            };
+            nearest_town(state, army, place, Without { besieged: town.map(|t| t.id), nearer_than: TOO_NEAR }, safe)
         };
         WayOut {
             retreat: if defends && town.is_some() { Err(Refusal::InTown) } else { refuge },
@@ -132,36 +135,44 @@ pub fn ways_out(state: &GameState, attacker: &MapArmy, defender: &MapArmy, creat
     [way(attacker, defender, false), way(defender, attacker, true)]
 }
 
-fn door_of(object: &MapObject) -> Pos {
+pub(crate) fn door_of(object: &MapObject) -> Pos {
     object.doors.first().map_or(object.at, |door| door.inside)
 }
 
-/// The nearest town of the army's team with room at its door, where no enemy waits (`3e4700`).
-/// `zones_at` gives the zones of its enemies on the level of a place.
-fn nearest_town(
+/// The towns that somebody can't go to.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Without {
+    /// Here the battle is.
+    pub besieged: Option<ObjectId>,
+    pub nearer_than: i32,
+}
+
+/// The nearest town of the army's team with room at its door (`3e4700`) in a place that is
+/// `safe`: no enemy waits there.
+pub(crate) fn nearest_town(
     state: &GameState,
     army: &MapArmy,
     from: Pos,
-    besieged: Option<ObjectId>,
-    zones_at: impl Fn(Pos) -> Zones,
+    without: Without,
+    safe: impl Fn(Pos) -> bool,
 ) -> Result<Refuge, Refusal> {
     let (mut near, mut blocked, mut threatened) = (false, false, false);
     let mut best: Option<(i32, Refuge)> = None;
     let friendly = |o: &&MapObject| {
-        matches!(o.content, Content::Town(_)) && o.owner.is_some() && !hostile(state, army.owner, o.owner) && Some(o.id) != besieged
+        matches!(o.content, Content::Town(_)) && o.owner.is_some() && !hostile(state, army.owner, o.owner) && Some(o.id) != without.besieged
     };
     for town in state.objects.iter().filter(friendly) {
         let door = door_of(town);
         let (rows, cols) = (door.row - from.row, door.col - from.col);
         let levels = i32::from(door.level.abs_diff(from.level));
         let distance = rows * rows + cols * cols + levels * LEVELS_APART;
-        if distance < TOO_NEAR * TOO_NEAR {
+        if distance < without.nearer_than * without.nearer_than {
             near = true;
         } else if best.is_some_and(|(nearest, _)| nearest < distance) {
             // of two equally near the game takes the later one
-        } else if let Some(at) = free_door_where(state, town, |at| zones_at(at).at(at).is_none()) {
+        } else if let Some(at) = free_door_where(state, town, Some(army.id), &safe) {
             best = Some((distance, Refuge { town: town.id, at }));
-        } else if free_door(state, town).is_some() {
+        } else if free_door_where(state, town, Some(army.id), |_| true).is_some() {
             threatened = true;
         } else {
             blocked = true;

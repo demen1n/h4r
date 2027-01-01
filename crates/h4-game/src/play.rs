@@ -33,6 +33,7 @@ use h4_rules::magic;
 use h4_rules::goals::{self, Click};
 use h4_rules::map_ai::{self, MapAi};
 use h4_rules::map_battle::MapBattle;
+use h4_rules::map_magic::Target;
 use h4_rules::movement::{self, MoveEvent, Obstacle};
 use h4_rules::neutral_turn::NeutralTurn;
 use h4_rules::objects::{self, VisitEvent};
@@ -68,6 +69,8 @@ use crate::tavern_window::Guest;
 use crate::windows::{color_name, describe, gem_effect, passage_name, standing_line, town_name, Window, WindowOrder};
 use crate::world::Pos;
 
+pub mod map_spells;
+
 /// How much faster than people's armies the computer's walk on screen.
 const COMPUTER_WALKS_FASTER: f32 = 4.;
 
@@ -90,6 +93,8 @@ pub enum Hover {
     Enter,
     /// Another army of the player: select it, or exchange troops if it stands beside.
     OwnArmy,
+    /// The spell that is being aimed may hit whoever stands there.
+    Cast,
     Blocked,
 }
 
@@ -176,6 +181,8 @@ pub struct Play {
     /// The way that arrows show now. Finding one takes a while on a large map, so it is kept
     /// until something has happened in the game: whatever changes the state must empty this.
     route: Option<Route>,
+    /// A spell chosen in the book waits for a click on its target.
+    aiming: Option<map_spells::Aiming>,
     /// A battle that waits for the attacker's figure to arrive: (attacker, defender).
     pending_attack: Option<(ArmyId, ArmyId)>,
     /// The attack on a creature bank that the player has agreed to.
@@ -256,6 +263,7 @@ impl Play {
             figures: BTreeMap::new(),
             selected: None,
             route: None,
+            aiming: None,
             pending_attack: None,
             agreed_attack: None,
             meeting: None,
@@ -297,6 +305,7 @@ impl Play {
         self.rng = rng;
         self.level = level;
         self.route = None;
+        self.aiming = None;
         (self.pending_attack, self.pending_visit, self.battle) = (None, None, None);
         self.arrived = None;
         self.arrivals.clear();
@@ -524,6 +533,7 @@ impl Play {
 
     /// Select an army that may be on another level.
     fn look_at(&mut self, id: ArmyId, level: u8) {
+        self.aiming = None;
         self.selected = Some(id);
         self.wants_focus = true;
         self.level_wanted = Some(level).filter(|&level| level != self.level);
@@ -606,7 +616,7 @@ impl Play {
     /// The selected army and what a click on `target` means for it. `None` if the click isn't
     /// about its way: then all is done here.
     fn aim(&mut self, target: Pos) -> Option<(ArmyId, h4_state::Pos)> {
-        if self.busy() || self.window.is_some() || self.is_over() {
+        if self.busy() || self.window.is_some() || self.is_over() || self.aim_spell(target) {
             return None;
         }
         let to = state_pos(self.level, target);
@@ -1015,16 +1025,6 @@ impl Play {
         self.message = if self.message.is_empty() { said } else { format!("{}; {said}", self.message) };
     }
 
-    /// Open the book of the first hero of the selected army.
-    pub fn open_spells(&mut self) {
-        self.open_army();
-        if self.hero_shown().is_some() {
-            self.window_order(WindowOrder::Spells);
-        } else if self.window.take().is_some() {
-            self.message = "no hero in this army".into();
-        }
-    }
-
     /// Open the window of one of the player's towns.
     pub fn open_this_town(&mut self, town: ObjectId) {
         if !self.busy() && !self.is_over() && self.own_towns().any(|own| own == town) {
@@ -1070,6 +1070,7 @@ impl Play {
             return;
         };
         self.route = None;
+        self.aiming = None;
         // armies that are rearranged
         let result = self.rows_order(order).unwrap_or_else(|| self.other_order(window, order));
         if let Err(e) = result {
@@ -1142,6 +1143,8 @@ impl Play {
                 self.window = Some(Window::Book { army, slot, bookmark, page });
                 Ok(())
             }
+            (Window::Book { army, slot, .. }, WindowOrder::Cast(spell)) => self.choose_spell(army, slot, spell),
+            (Window::Heal { army, slot, spell }, WindowOrder::Choose(hero)) => self.cast(army, slot, spell, Target::Hero(hero)),
             (Window::Book { army, slot, .. }, WindowOrder::OtherPage) => {
                 self.back_from_book(army, slot);
                 Ok(())
@@ -1687,6 +1690,7 @@ impl Play {
             return;
         }
         self.window = None;
+        self.aiming = None;
         self.news.clear();
         self.pass_turn();
     }
@@ -1774,6 +1778,9 @@ impl Play {
 
     /// What a click on `p` would do.
     pub fn hover(&self, p: Pos) -> Hover {
+        if self.is_aiming() {
+            return if self.may_hit(p) { Hover::Cast } else { Hover::Blocked };
+        }
         let at = state_pos(self.level, p);
         let Some(army) = self.selected.and_then(|id| self.state.army(id)) else {
             return Hover::Blocked;

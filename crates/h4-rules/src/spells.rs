@@ -81,7 +81,7 @@ pub struct SpellTable {
 }
 
 /// The flag each yes/no column sets (`4643a0`).
-const FLAG_COLUMNS: [(&str, u32); 18] = [
+const FLAG_COLUMNS: [(&str, u32); 20] = [
     ("Bodies", flag::BODIES),
     ("Blessing", flag::BLESSING),
     ("Curse", flag::CURSE),
@@ -95,6 +95,8 @@ const FLAG_COLUMNS: [(&str, u32); 18] = [
     ("Cannot be dispelled", flag::CANNOT_BE_DISPELLED),
     ("Cold", flag::COLD),
     ("Fire", flag::FIRE),
+    ("Healing", flag::HEALING),
+    ("Teachable", flag::TEACHABLE),
     ("Fear", flag::BLOCKED_BY_BERSERK),
     ("Line of Sight", flag::LINE_OF_SIGHT),
     ("Mind", flag::NEGATE_MIND_IMMUNITY_APPLIES),

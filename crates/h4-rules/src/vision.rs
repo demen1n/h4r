@@ -17,6 +17,7 @@ use h4_state::{GameState, Pos};
 use crate::artifact_effects::{self, Does};
 use crate::creatures::CreatureStats;
 use crate::hero_stats::skill;
+use crate::map_magic;
 
 /// How far creatures see (`1232b0`).
 const CREATURE_SIGHT: i32 = 9;
@@ -26,6 +27,9 @@ const HERO_SIGHT: i32 = 10;
 const TOWN_SIGHT: i32 = 15;
 /// So near to itself an army notices hidden ones a level better (`356b0`).
 const ARMY_NEAR: i32 = 2;
+/// The spell makes a hero notice others like a master of scouting, but sees no farther
+/// (`333d60`).
+const SCOUTING_WITH_VISIONS: i32 = 3;
 /// What a tower or a redwood tree shows (`443860`), and a cartographer of the land (`4425c0`).
 const TOWER_SIGHT: i32 = 24;
 /// What a cartographer shows of the sea.
@@ -124,9 +128,14 @@ pub fn army_radius(army: &Army) -> i32 {
 /// How well an army notices hidden ones (`242390`): heroes by their skill, creatures by their
 /// level.
 pub fn army_scouting(army: &Army, creatures: &[CreatureStats]) -> i32 {
-    let best = army.slots.iter().flatten().filter_map(|slot| match slot {
+    let members = army.slots.iter().zip(&army.bonuses);
+    let best = members.filter_map(|(slot, bonuses)| match slot.as_ref()? {
         Slot::Creatures(stack) => creatures.get(stack.creature).map(|c| c.level - 2),
-        Slot::Hero(hero) => (!hero.dead).then(|| mastery(hero, skill::SCOUTING)),
+        Slot::Hero(hero) if hero.dead => None,
+        Slot::Hero(hero) if bonuses.spells.contains(&map_magic::VISIONS) => {
+            Some(mastery(hero, skill::SCOUTING).max(SCOUTING_WITH_VISIONS))
+        }
+        Slot::Hero(hero) => Some(mastery(hero, skill::SCOUTING)),
     });
     best.max().unwrap_or(NO_SCOUTING).max(NO_SCOUTING)
 }

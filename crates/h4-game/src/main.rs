@@ -148,6 +148,9 @@ fn draw_diamond(camera: &Camera, iso: &Iso, relief: &Relief, p: Pos, color: Colo
     }
 }
 
+/// Around the armies that the spell being aimed may hit.
+const SPELL_TARGET: Color = Color::new(0.75, 0.45, 1.0, 0.95);
+
 /// An order from `H4_ORDERS`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Order {
@@ -179,7 +182,7 @@ enum Order {
 impl Order {
     /// `col,row` (go there), `click COL ROW`, `send`, `end`, `tab`, `town`, `inspect` (the army), `save`, `load` or `level`;
     /// in the frame `army N`, `townlist N` (from 0) and `look COL ROW`; in a battle `x,y`,
-    /// `x,y,melee`, `w`, `d`, `melee`, `auto`, `book` or `cast SPELL` (its keyword; a click then aims it),
+    /// `x,y,melee`, `w`, `d`, `melee`, `auto`, `book` or `cast SPELL` (its keyword; a click then aims it; on the map too: `click COL ROW` or `hero SLOT` aims it),
     /// `retreat` or `surrender`, then `yes` or `no`; in a window `build N`, `hire DWELLING [COUNT]`,
     /// `give SLOT`, `take SLOT`, `out`, `page`, `gold`, `learn`, `hero SLOT` (whoever is there),
     /// what rearranges armies (see [`army_rows::parse_order`]),
@@ -946,6 +949,7 @@ async fn main() {
             }
             Some(Order::ShowHero) => play.open_army(),
             Some(Order::Window(order)) => play.window_order(order),
+            Some(Order::Battle(BattleOrder::ChooseSpell(spell))) => play.order_spell(spell),
             Some(Order::Battle(_)) => log::warn!("order {order:?} skipped: there is no battle"),
             Some(Order::NextLevel | Order::Save | Order::Load) | None => {}
         }
@@ -1000,6 +1004,9 @@ async fn main() {
             }
             if key(KeyCode::E) {
                 play.end_turn();
+            }
+            if key(KeyCode::Escape) {
+                play.stop_aiming();
             }
             if key(KeyCode::Space) {
                 play.wants_focus = true;
@@ -1096,15 +1103,19 @@ async fn main() {
             Hover::Walk => Color::new(1.0, 1.0, 1.0, 0.6),
             Hover::Enter | Hover::OwnArmy => Color::new(0.4, 1.0, 0.5, 0.9),
             Hover::Attack => Color::new(1.0, 0.6, 0.1, 0.9),
+            Hover::Cast => SPELL_TARGET,
             Hover::Blocked => Color::new(1.0, 0.3, 0.3, 0.6),
         };
+        for p in play.spell_targets() {
+            draw_diamond(&camera, iso, relief, p, SPELL_TARGET);
+        }
         if in_map {
             draw_diamond(&camera, iso, relief, hover, color);
         }
 
         // the frame, and over the upper edge of the map what has just happened
         let screen = &ui.screen;
-        let scene = Scene { res: &res, fonts: &fonts, state: &play.state, tables: &play.tables };
+        let scene = Scene { res: &res, fonts: &fonts, state: &play.state, tables: &play.tables, eyes: &play.eyes };
         let map_area = panel.map_area(screen);
         let lines = screen_text(&play, *level, hover, in_map, panel.hint(), show_keys, camera.zoom);
         draw_lines(screen, &fonts, map_area, &lines);

@@ -4,6 +4,7 @@
 use h4_rules::armies::{self, TransferError};
 use h4_rules::artifacts::ArtifactInfo;
 use h4_rules::exchange::{Division, Exchange, Moved, Row, Thing};
+use h4_rules::map_magic;
 use h4_rules::random::GlobalRandom;
 use h4_state::army::{Army, ArmyId, Bonus, BonusSource, Boost, Hero, MapArmy, Slot, Stack, SLOTS};
 use h4_state::map::{AdventureMap, Content, Door, MapObject, ObjectId};
@@ -471,4 +472,27 @@ fn a_transfer_finds_the_slot_itself() {
     let e = pair(&g, a, b);
     assert_eq!(row(&g, &e, 1), "Bob Ann 5x1 . . . .");
     assert_eq!(left(&g, &e, (1, 1)), DAY - STEP);
+}
+
+/// Spells of the map lie on members, not on armies (`decomp/map_magic.md`).
+#[test]
+fn spells_of_the_map_go_with_the_members_they_lie_on() {
+    let mut g = game();
+    let a = add(&mut g, at(5, 5), vec![soldiers(1, 10), hero("Ann")]);
+    let b = add(&mut g, at(5, 6), vec![soldiers(2, 7), soldiers(1, 3)]);
+    for slot in [0, 1] {
+        g.army_mut(a).unwrap().army.bonuses[slot].spells.extend([map_magic::PATHFINDING, map_magic::MIRE]);
+    }
+    let mut e = pair(&g, a, b);
+    let spells = |g: &GameState, e: &Exchange, (row, slot): (usize, usize)| e.army(g, row).unwrap().army.bonuses[slot].spells.len();
+
+    // a hero takes them along, and nothing stays in the empty slot
+    e.move_member(&mut g, (0, 1), (1, 5), None).unwrap();
+    assert_eq!((spells(&g, &e, (1, 5)), spells(&g, &e, (0, 1))), (2, 0));
+    // both parts of a divided stack have them
+    e.move_member(&mut g, (0, 0), (1, 6), Some(4)).unwrap();
+    assert_eq!((spells(&g, &e, (0, 0)), spells(&g, &e, (1, 6))), (2, 2));
+    // those who join others without them lose them, as all bonuses (`23ce30`)
+    e.move_member(&mut g, (1, 6), (1, 1), None).unwrap();
+    assert_eq!(spells(&g, &e, (1, 1)), 0);
 }
