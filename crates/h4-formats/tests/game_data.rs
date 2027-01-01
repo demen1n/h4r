@@ -12,6 +12,8 @@ use h4_formats::adv_actor::AdvActorModel;
 use h4_formats::archive::{data_dir, Archive, LOAD_ORDER};
 use h4_formats::animation::Animation;
 use h4_formats::bitmap_raw::BitmapRaw;
+use h4_formats::castle::CastleLayout;
+use h4_formats::combat_object::CombatObject;
 use h4_formats::font::Font;
 use h4_formats::sound::{Sound, SoundFormat};
 use h4_formats::sprite::{read_bitmap_group, ActorSequence, Layer};
@@ -31,6 +33,8 @@ const FONTS: usize = 21;
 /// `animation.*` in the load order, aliases included.
 const ANIMATIONS: usize = 325;
 const BITMAP_RAWS: usize = 9;
+/// Six alignments with a fort, a citadel and a castle each, and the garrison of the map.
+const CASTLES: usize = 19;
 /// Sounds in all archives together (`updates.h4r` here has 178 quieted spell sounds added,
 /// see CLAUDE.local.md; an untouched install has fewer).
 const SOUNDS_AT_LEAST: usize = 1000;
@@ -316,6 +320,40 @@ fn animations() {
     }
     assert_eq!(names.len(), ANIMATIONS);
     assert_no_failures("animations", &failures);
+}
+
+#[test]
+fn castles() {
+    let Some(res) = resources() else { return };
+    let names = names_with_prefix(&res, "castle.");
+    assert_eq!(names.len(), CASTLES, "number of castle resources");
+    let mut failures = Vec::new();
+    for name in names {
+        let castle = match res.read(name).and_then(|d| CastleLayout::read(&d)) {
+            Ok(castle) => castle,
+            Err(e) => {
+                failures.push(format!("{name}: {e}"));
+                continue;
+            }
+        };
+        for part in &castle.parts {
+            // Every part names a model that exists and can be read, and stands on the field of
+            // 102x102 cells (one wall of the chaos citadel begins a cell outside of it).
+            let model = format!("combat_object.{}.h4d", part.model);
+            if let Err(e) = res.read(&model).and_then(|d| CombatObject::read(&d)) {
+                failures.push(format!("{name}: {model}: {e}"));
+            }
+            let (x, y) = part.position;
+            if !(-16..102 * 16).contains(&x) || !(-16..102 * 16).contains(&y) {
+                failures.push(format!("{name}: {} is at {x},{y}", part.model));
+            }
+        }
+        // Each of them has a gate that can be broken.
+        if !castle.parts.iter().any(|p| p.model.ends_with("gate.intact")) {
+            failures.push(format!("{name}: no gate"));
+        }
+    }
+    assert_no_failures("castles", &failures);
 }
 
 #[test]
