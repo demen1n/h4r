@@ -2,8 +2,10 @@
 //! small maps made by hand. The numbers of an offer are compared with the exe in
 //! `src/encounter.rs`.
 
+use h4_rules::armies::TransferError;
 use h4_rules::creatures::CreatureStats;
 use h4_rules::encounter::{self, Approach, JoinError, Joined, Offer};
+use h4_rules::exchange::{leave_homeless, Exchange};
 use h4_rules::hero_stats::skill::{CHARM, DIPLOMACY};
 use h4_rules::map_ai;
 use h4_rules::movement::raw_movement;
@@ -307,4 +309,65 @@ fn the_computer_takes_the_better_offer_it_can_pay() {
     assert_eq!(meet(1000), (Some(Approach::Diplomacy), 6, 790));
     // never for the last coin
     assert_eq!(meet(210), (Some(Approach::Charm), 17, 210));
+}
+
+/// A charmer with six kinds of creatures, met by monsters of two other kinds.
+fn full_charmer() -> Meeting {
+    let mut came = vec![hero(1, &[(CHARM, 4)])];
+    came.extend((0..6).map(|n| creatures(n * 6, 100)));
+    meeting(Some(0), came, None, vec![creatures(1, 20), creatures(3, 20)])
+}
+
+fn stacks(army: Option<&h4_state::army::MapArmy>) -> Vec<(usize, i32)> {
+    army.map_or(Vec::new(), |a| a.army.stacks().map(|s| (s.creature, s.count)).collect())
+}
+
+#[test]
+fn a_full_army_chooses_who_goes_into_the_new_one() {
+    let mut game = full_charmer();
+    let joined = game.accept(Approach::Charm).unwrap();
+    assert!(joined.new_army.is_some() && joined.lost.is_empty());
+    let mut e = Exchange::full_army(&mut game.state, game.came, &joined, &game.tables.creatures).unwrap();
+    assert_eq!(stacks(e.army(&game.state, 0)), [(1, 7), (3, 7)]);
+    // the newcomers stay instead of two old stacks, for nothing
+    e.move_member(&mut game.state, (0, 0), (1, 1), None).unwrap();
+    e.move_member(&mut game.state, (0, 1), (1, 2), None).unwrap();
+    assert_eq!(stacks(e.army(&game.state, 0)), [(0, 100), (6, 100)]);
+    let army = game.state.army(game.came).unwrap();
+    assert_eq!(army.movement_left[1], raw_movement(&creatures(1, 7), &game.tables.creatures) as f32);
+    // a hero may go too, but somebody has to stay
+    e.move_member(&mut game.state, (1, 0), (0, 5), None).unwrap();
+    assert_eq!(e.move_all(&mut game.state, 1).map(|moved| moved.stayed), Ok(2), "above is full now");
+    let last: Vec<usize> = (0..SLOTS).filter(|&slot| e.member(&game.state, (1, slot)).is_some()).collect();
+    e.dismiss(&mut game.state, (1, last[0])).unwrap();
+    assert_eq!(e.dismiss(&mut game.state, (1, last[1])), Err(TransferError::LeftEmpty));
+    assert!(game.state.army(game.came).is_some());
+    assert_eq!(leave_homeless(&mut game.state), []);
+}
+
+#[test]
+fn without_a_place_for_a_new_army_the_rest_is_lost() {
+    let mut game = full_charmer();
+    // as many armies as a player can have
+    for n in 0..7 {
+        game.state.add_army(Some(0), at(1, n), army(vec![creatures(0, 1)]));
+    }
+    let joined = game.accept(Approach::Charm).unwrap();
+    assert_eq!((joined.new_army, joined.lost.len()), (None, 2));
+    let mut e = Exchange::full_army(&mut game.state, game.came, &joined, &game.tables.creatures).unwrap();
+    let before = game.state.clone();
+    // a hero is not left behind, whoever is dragged
+    assert_eq!(e.move_member(&mut game.state, (1, 0), (0, 4), None), Err(TransferError::HeroLost));
+    assert_eq!(e.move_member(&mut game.state, (0, 0), (1, 0), None), Err(TransferError::HeroLost));
+    assert_eq!(game.state, before);
+    // one of the newcomers stays; then everybody above goes back and forth
+    e.move_member(&mut game.state, (0, 0), (1, 3), None).unwrap();
+    assert_eq!(stacks(e.army(&game.state, 0)), [(12, 100), (3, 7)]);
+    e.move_member(&mut game.state, (1, 3), (0, 0), None).unwrap();
+    assert_eq!(stacks(e.army(&game.state, 0)), [(1, 7), (3, 7)]);
+    e.move_member(&mut game.state, (0, 1), (1, 6), None).unwrap();
+    let lost: Vec<_> = leave_homeless(&mut game.state).iter().map(|s| (s.creature, s.count)).collect();
+    assert_eq!(lost, [(1, 7), (30, 100)]);
+    assert_eq!(stacks(game.state.army(game.came)).last(), Some(&(3, 7)));
+    assert_eq!(game.state.homeless, None);
 }

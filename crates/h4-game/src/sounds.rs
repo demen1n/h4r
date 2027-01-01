@@ -106,7 +106,7 @@ impl WindowSound {
             Window::Altar { .. } => Some(WindowSound::Melody("university")),
             Window::School { .. } => Some(WindowSound::Melody("military")),
             Window::Skill { .. } => Some(WindowSound::Melody("level_up")),
-            Window::Army(_) | Window::Garrison { .. } | Window::Book { .. } | Window::Heal { .. } | Window::End { .. } => None,
+            Window::Army(_) | Window::FullArmy(_) | Window::Garrison { .. } | Window::Book { .. } | Window::Heal { .. } | Window::End { .. } => None,
             Window::Offers { .. } | Window::EnemyRuns { .. } => None,
         }
     }

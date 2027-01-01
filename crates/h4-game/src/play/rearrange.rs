@@ -2,12 +2,13 @@
 //! troops of a town or a dwelling. The rules are [`h4_rules::exchange`]; here the window follows
 //! what has happened, and the map hears of it.
 
-use h4_rules::exchange::{Exchange, Place, Row};
+use h4_rules::encounter::Joined;
+use h4_rules::exchange::{leave_homeless, Exchange, Place, Row};
 use h4_rules::{equipment, special_buildings};
 use h4_state::army::{ArmyId, Slot, SLOTS};
 use h4_state::map::{Content, ObjectId};
 
-use super::{hero_in, Play};
+use super::{describe_stacks, hero_in, Play};
 use crate::army_rows::{Question, Rows};
 use crate::windows::{Window, WindowOrder};
 
@@ -15,16 +16,16 @@ impl Window {
     /// The armies that can be rearranged in it.
     fn rows(&mut self) -> Option<&mut Rows> {
         match self {
-            Window::Army(rows) | Window::Garrison { rows, .. } | Window::Troops { rows, .. } => Some(rows),
+            Window::Army(rows) | Window::FullArmy(rows) | Window::Garrison { rows, .. } | Window::Troops { rows, .. } => Some(rows),
             _ => None,
         }
     }
 }
 
 /// In which row the player's army is that members are given from: below the garrison, or above
-/// the army it has met.
+/// the army it has met. Those who have no room are above too.
 fn own_row(exchange: &Exchange) -> usize {
-    usize::from(matches!(exchange.row(0), Some(Row::Garrison(_))))
+    usize::from(exchange.is_full_army() || matches!(exchange.row(0), Some(Row::Garrison(_))))
 }
 
 impl Play {
@@ -73,6 +74,26 @@ impl Play {
             _ => Exchange::of_object(&self.state, object, army).map(|e| Window::Troops { object, rows: Rows::new(e, (0, 0)) }),
         };
         self.show_rows(window);
+    }
+
+    /// Creatures have come over to an army. If it had no room for all of them, the player
+    /// chooses who stays.
+    pub(super) fn choose_who_stays(&mut self, army: ArmyId, joined: &Joined) {
+        if joined.new_army.is_some() || !joined.lost.is_empty() {
+            let exchange = Exchange::full_army(&mut self.state, army, joined, &self.tables.creatures);
+            self.show_rows(exchange.map(|e| Window::FullArmy(Rows::new(e, (1, 0)))));
+        }
+    }
+
+    /// It is chosen: the rest stands beside, or is lost.
+    pub(super) fn others_go(&mut self, rows: &Rows) {
+        self.window = None;
+        let lost = leave_homeless(&mut self.state);
+        if !lost.is_empty() {
+            self.message += &format!("; no room for {}", describe_stacks(&lost));
+        } else if matches!(rows.exchange.row(0), Some(Row::Tile(_))) && rows.exchange.army(&self.state, 0).is_some() {
+            self.message += "; those without room stand beside";
+        }
     }
 
     fn show_rows(&mut self, window: Result<Window, h4_rules::armies::TransferError>) {
@@ -282,9 +303,10 @@ impl Play {
         if self.selected.is_some_and(|id| self.state.army(id).is_none()) {
             self.selected = armies.first().copied();
         }
-        // enemies near by may fall upon them, once the window is closed (`126580`)
+        // enemies near by may fall upon them, once the window is closed (`126580`); but not in
+        // the middle of a meeting, whose window doesn't look for them (`2b5510`)
         for id in armies {
-            if !self.arrivals.contains(&id) {
+            if !exchange.is_full_army() && !self.arrivals.contains(&id) {
                 self.arrivals.push(id);
             }
         }
@@ -433,6 +455,36 @@ mod tests {
             }
             assert!(play.state.army(first).is_none());
             assert!(!matches!(play.window, Some(Window::Army(_))));
+        });
+    }
+
+    #[test]
+    fn who_stays_in_a_full_army_is_chosen_before_the_battle() {
+        with_play(|mut play, [first, second]| {
+            // as after an offer: 7 of the ninth kind have found no room, and no tile either
+            let newcomers = Stack { creature: 9, count: 7 };
+            let joined = Joined { stacks: vec![newcomers], lost: vec![newcomers], ..Joined::default() };
+            play.choose_who_stays(first, &joined);
+            assert!(matches!(play.window, Some(Window::FullArmy(_))));
+            // the crossbowmen make room
+            play.window_order(WindowOrder::Move { from: (0, 0), to: (1, 1), count: None });
+            assert_eq!(count(&play, first, 1), 7);
+            play.window_order(WindowOrder::Close);
+            assert!(play.window.is_none() && play.state.homeless.is_none());
+            assert!(play.message.contains("no room for 5 crossbowman"), "{}", play.message);
+            // nobody looks at the neighbours now
+            assert!(play.arrivals.is_empty());
+
+            // now they stand beside as a new army, and all find room after all
+            let joined = Joined { stacks: vec![newcomers], new_army: Some(second), ..Joined::default() };
+            play.message.clear();
+            play.choose_who_stays(first, &joined);
+            play.window_order(WindowOrder::Give { slot: 1 });
+            assert_eq!((count(&play, first, 1), count(&play, second, 1)), (0, 7));
+            play.window_order(WindowOrder::MoveAll { from: 0 });
+            play.window_order(WindowOrder::Close);
+            assert!(play.state.army(second).is_none());
+            assert_eq!((count(&play, first, 0), play.message.as_str()), (30, ""));
         });
     }
 }

@@ -41,6 +41,10 @@ pub enum TransferError {
     NobodyCan,
     /// A hero who still has artifacts can't be sent away.
     CarriesThings,
+    /// Whoever finds no room is lost, and that can't be a hero.
+    HeroLost,
+    /// The army to which creatures have come over can't be left by all.
+    LeftEmpty,
 }
 
 impl std::fmt::Display for TransferError {
@@ -55,6 +59,8 @@ impl std::fmt::Display for TransferError {
             TransferError::Sworn => "the garrison has sworn to stay, and heroes don't join it",
             TransferError::NobodyCan => "nobody can go over",
             TransferError::CarriesThings => "this hero still has artifacts: give them to another one first",
+            TransferError::HeroLost => "a hero can't be left behind",
+            TransferError::LeftEmpty => "somebody has to stay in the army",
         })
     }
 }
