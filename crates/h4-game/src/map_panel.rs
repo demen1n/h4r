@@ -19,22 +19,20 @@ use h4_rules::creatures::CreatureStats;
 use h4_rules::hero_stats::{stats_of_hero, SKILLS};
 use h4_rules::heroes::CLASSES;
 use h4_rules::movement;
-use h4_rules::obstacle_placement::terrain_class;
 use h4_rules::skills::{primary_of, PRIMARY};
-use h4_rules::towns::{self, building};
 use h4_state::army::{Army, ArmyId, Hero, MapArmy, Skill, Slot, SLOTS};
-use h4_state::map::{Content, MapObject, ObjectId};
-use h4_state::town::Town;
+use h4_state::map::ObjectId;
 use h4_state::{Color, GameState};
 use h4_ui::{font_for_height, Button, ButtonLook, Ink, Layers, Screen, TextFont, Ui, WidgetId};
 use macroquad::prelude::{draw_texture_ex, vec2, DrawTextureParams, Rect, Vec2, BLACK, WHITE};
 
 use crate::hero_window::morale;
-use crate::minimap::{place_of, Minimap};
+use crate::minimap::Minimap;
 use crate::portraits::Portraits;
 use crate::rings::{draw_member, Rings, Shape};
 use crate::skill_icons::SkillIcons;
 use crate::texts::Texts;
+use crate::town_list::{ends_of_scrollbar, towns_of, Scrollbar, TownRows};
 use crate::windows::Scene;
 
 /// From where to where, along one direction.
@@ -103,19 +101,6 @@ const MATERIALS: [&str; 7] = ["gold", "wood", "ore", "crystal", "sulfur", "mercu
 const FULL_MOVEMENT: f32 = 1500.;
 const LEAST_STRENGTH: f32 = 100.;
 const FULL_STRENGTH: f32 = 18000.;
-
-/// Names of the towns' pictures, by town type.
-const ALIGNMENTS: [&str; 6] = ["life", "order", "death", "chaos", "nature", "might"];
-/// The grounds behind the towns in these pictures, by [`terrain_class`].
-const GROUNDS: [&str; 9] = ["water", "grass", "rough", "swamp", "volcanic", "snow", "sand", "dirt", "subterranean"];
-
-/// The bars over the picture of a town: the buildings they count, by their numbers, and how
-/// many of them make a full bar at most (`4b9a0`, lists at VA `0x976628`).
-const TOWN_BARS: [(&str, &[usize], usize); 3] = [
-    ("misc", &[0, 1, 2, 7, 8, 9, 10, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42], 100),
-    ("magic", &[20, 21, 22, 23, 24, 25, 26], 100),
-    ("creatures", &[12, 13, 14, 15, 16, 17, 18, 19, 37], 6),
-];
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum PanelOrder {
@@ -209,11 +194,8 @@ pub struct MapPanel {
     pointed: Option<&'static str>,
     army_ring: Layers,
     rings: Rings,
-    town: Layers,
-    town_bars: Layers,
-    /// Pictures of towns by alignment, loaded when first needed. `None`: can't be loaded.
-    town_pictures: HashMap<usize, Option<Layers>>,
-    scroll: Layers,
+    towns: TownRows,
+    scroll: Scrollbar,
     day_scroll: Layers,
     fortune: Layers,
     skills: SkillIcons,
@@ -260,10 +242,8 @@ impl MapPanel {
             pointed: None,
             army_ring: Layers::load(res, "control.army_rings")?,
             rings: Rings::load(res)?,
-            town: Layers::load(res, "town.small_list")?,
-            town_bars: Layers::load(res, "town.graph")?,
-            town_pictures: HashMap::new(),
-            scroll: Layers::load(res, "control.vertical_scroll")?,
+            towns: TownRows::load(res, "town.small_list")?,
+            scroll: Scrollbar::load(res)?,
             day_scroll: Layers::load(res, "adventure.day_scroll")?,
             fortune: Layers::load(res, "icons.morale.34")?,
             skills: SkillIcons::default(),
@@ -484,14 +464,15 @@ impl MapPanel {
         }
         for (row, area) in fitted.all_rows(LISTS[1]).enumerate() {
             let town = view.person.and_then(|color| towns_of(scene.state, color).get(self.first[1] + row).copied());
-            self.draw_town(screen, scene, area.point(), town.and_then(|id| scene.state.object(id)), minimap);
+            let chosen = town.is_some() && town == self.town_shown;
+            self.towns.draw(screen, scene, area.point(), town.and_then(|id| scene.state.object(id)), chosen, minimap);
         }
         if let Some(person) = view.person {
             let lengths = [armies_of(scene.state, person).len(), towns_of(scene.state, person).len()];
             for (list, (length, bar)) in lengths.into_iter().zip(["army_scrollbar", "town_scrollbar"]).enumerate() {
                 let rows = fitted.rows(LISTS[list]);
                 if let Some(bar) = fitted.scrollbar(bar).filter(|_| length > rows) {
-                    self.draw_scrollbar(screen, bar, self.first[list] as f32 / (length - rows) as f32);
+                    self.scroll.draw(screen, bar, self.first[list] as f32 / (length - rows) as f32);
                 }
             }
         }
@@ -576,82 +557,6 @@ impl MapPanel {
             if height > 0. {
                 self.army_ring.draw_part(screen, bar, part, at + place.point() + vec2(0., place.h - height));
             }
-        }
-    }
-
-    /// One frame of the list of towns, perhaps empty.
-    fn draw_town(&mut self, screen: &Screen, scene: &Scene, at: Vec2, object: Option<&MapObject>, minimap: &mut Minimap) {
-        let town = object.and_then(|o| if let Content::Town(town) = &o.content { Some((o, town)) } else { None });
-        let Some((object, town)) = town else {
-            self.town.draw(screen, "frame", at);
-            return;
-        };
-        if let Some(place) = self.town.place("town").map(|p| p.offset(at)) {
-            self.draw_town_picture(screen, scene, place, object, town);
-        }
-        if let Some(place) = self.town.place("map").map(|p| p.offset(at)) {
-            if let Some(texture) = minimap.picture(object.at.level, place.h as u16) {
-                let to = screen.to_window(place);
-                let params = DrawTextureParams { dest_size: Some(to.size()), ..Default::default() };
-                draw_texture_ex(texture, to.x, to.y, WHITE, params);
-            }
-            // in the middle of the town
-            if let Some(marker) = self.town.place("marker") {
-                let corner = place_of(object.at, &scene.state.map);
-                let far = h4_state::Pos { row: object.at.row + object.size.0 - 1, col: object.at.col + object.size.1 - 1, ..object.at };
-                let middle = (corner + place_of(far, &scene.state.map)) / 2. * place.size();
-                let to = (middle - marker.size() / 2.).clamp(Vec2::ZERO, place.size() - marker.size());
-                let part = Rect::new(0., 0., marker.w, marker.h);
-                self.town.draw_part(screen, "marker", part, place.point() + to);
-            }
-        }
-        self.town.draw(screen, if self.town_shown == Some(object.id) { "highlighted" } else { "frame" }, at);
-        if town.built_today {
-            self.town.draw(screen, "built", at);
-        }
-    }
-
-    /// The land a town stands on, its walls, and the bars that tell how much of it is built.
-    /// The pictures are wider than the place for them: their right end is left out.
-    fn draw_town_picture(&mut self, screen: &Screen, scene: &Scene, area: Rect, object: &MapObject, town: &Town) {
-        let pictures = self.town_pictures.entry(town.town_type).or_insert_with_key(|&kind| {
-            let name = ALIGNMENTS.get(kind)?;
-            Layers::load(scene.res, &format!("town.{name}.tiny")).map_err(|e| log::error!("{e}")).ok()
-        });
-        let Some(pictures) = pictures else { return };
-        let door = object.doors.first().map_or(object.at, |d| d.inside);
-        let ground = scene.state.map.tile(door).map_or(1, |t| terrain_class(t.terrain));
-        draw_within(screen, pictures, GROUNDS[ground], area);
-        let walls = [(building::CASTLE, "castle"), (building::CITADEL, "citadel"), (building::FORT, "fort")];
-        let walls = walls.iter().find(|&&(b, _)| town.built.contains(b)).map_or("village", |&(_, name)| name);
-        draw_within(screen, pictures, walls, area);
-        for (bar, buildings, most) in TOWN_BARS {
-            let (Some(place), Some(picture)) = (pictures.place(bar), self.town_bars.place(bar)) else { continue };
-            let width = town_bar(town, buildings, most, place.w as i32) as f32;
-            if width > 0. {
-                let part = Rect::new(0., 0., width.min(picture.w).min(area.w - place.x), picture.h);
-                let to = area.point() + place.point();
-                self.town_bars.draw_part(screen, &format!("{bar} shadow"), part, to + Vec2::ONE);
-                self.town_bars.draw_part(screen, bar, part, to);
-            }
-        }
-    }
-
-    /// The arrows and the thumb; `at`: 0 at the top, 1 at the bottom.
-    fn draw_scrollbar(&self, screen: &Screen, bar: Rect, at: f32) {
-        let (up, down) = ends_of_scrollbar(bar);
-        let mut y = up.y + up.h;
-        while let Some(middle) = self.scroll.place("background").filter(|_| y < down.y) {
-            let height = middle.h.min(down.y - y);
-            self.scroll.draw_part(screen, "background", Rect::new(0., 0., middle.w, height), vec2(bar.x, y));
-            y += height;
-        }
-        self.scroll.draw_part(screen, "up_released", Rect::new(0., 0., up.w, up.h), up.point());
-        self.scroll.draw_part(screen, "down_released", Rect::new(0., 0., down.w, down.h), down.point());
-        if let Some(thumb) = self.scroll.place("thumb") {
-            let way = (down.y - up.y - up.h - thumb.h).max(0.);
-            let to = vec2(bar.x + thumb.x, up.y + up.h + way * at);
-            self.scroll.draw_part(screen, "thumb", Rect::new(0., 0., thumb.w, thumb.h), to);
         }
     }
 
@@ -918,13 +823,6 @@ pub fn scrolled_to(first: usize, index: usize, rows: usize) -> usize {
     first.clamp((index + 1).saturating_sub(rows.max(1)), index)
 }
 
-/// The arrows at the ends of a scroll bar.
-fn ends_of_scrollbar(bar: Rect) -> (Rect, Rect) {
-    // the pictures are a little wider than the places
-    let (width, up, down) = (39., 50., 56.);
-    (Rect::new(bar.x, bar.y, width, up), Rect::new(bar.x, bar.bottom() - down, width, down))
-}
-
 /// The minimap with the outline of what is on screen: white, with black around it (`3a0960`).
 fn draw_minimap(screen: &Screen, area: Rect, view: &PanelView, minimap: &mut Minimap) {
     screen.fill(area, BLACK);
@@ -958,21 +856,9 @@ fn outline(part: Rect, area: Rect, by: f32) -> Vec<Rect> {
     lines.into_iter().filter_map(|line| line.intersect(area)).filter(|line| line.w > 0. && line.h > 0.).collect()
 }
 
-/// Draw a picture at its place in an area, without what reaches beyond the right edge.
-fn draw_within(screen: &Screen, layers: &Layers, name: &str, area: Rect) {
-    if let Some(place) = layers.place(name) {
-        let part = Rect::new(0., 0., place.w.min(area.w - place.x), place.h);
-        layers.draw_part(screen, name, part, area.point() + place.point());
-    }
-}
-
 /// The armies on the map of a player, without the garrisons.
 pub fn armies_of(state: &GameState, color: Color) -> Vec<ArmyId> {
     state.armies.iter().filter(|a| a.owner == Some(color) && a.garrison_of.is_none()).map(|a| a.id).collect()
-}
-
-fn towns_of(state: &GameState, color: Color) -> Vec<ObjectId> {
-    state.objects.iter().filter(|o| o.owner == Some(color) && matches!(o.content, Content::Town(_))).map(|o| o.id).collect()
 }
 
 /// How much of the left bar of an army is filled.
@@ -995,17 +881,6 @@ fn army_value(army: &Army, creatures: &[CreatureStats]) -> i64 {
     army.slots.iter().flatten().map(member).sum()
 }
 
-/// How long a bar over the picture of a town is, in a place of `width` (`4b6f0`).
-fn town_bar(town: &Town, buildings: &[usize], most: usize, width: i32) -> i32 {
-    let known = |&&b: &&usize| towns::building(town.town_type, b).is_some();
-    let possible = buildings.iter().filter(known).count().min(most);
-    let built = buildings.iter().filter(known).filter(|&&b| town.built.contains(b)).count();
-    if possible == 0 {
-        return 0;
-    }
-    ((width - 1) * built as i32 / possible as i32).min(width - 1)
-}
-
 /// Every primary skill of a hero, followed by those that belong to it.
 fn skills_in_order(hero: &Hero) -> Vec<Skill> {
     let mut skills: Vec<Skill> = hero.skills.iter().map(|(&skill, &mastery)| Skill { skill, mastery }).collect();
@@ -1015,7 +890,7 @@ fn skills_in_order(hero: &Hero) -> Vec<Skill> {
 }
 
 /// 15000 is written 15,000, as in the game.
-fn with_thousands(n: i32) -> String {
+pub fn with_thousands(n: i32) -> String {
     let digits = n.unsigned_abs().to_string();
     let mut text = String::new();
     for (i, digit) in digits.chars().enumerate() {
@@ -1032,7 +907,6 @@ mod tests {
     use super::*;
     use h4_state::army::Stack;
     use h4_state::map::AdventureMap;
-    use h4_state::town::BuildingSet;
     use h4_state::Pos;
 
     #[test]
@@ -1090,29 +964,6 @@ mod tests {
     }
 
     #[test]
-    fn bars_of_a_town_count_what_it_can_have() {
-        let town = |built: &[usize]| Town {
-            name: String::new(),
-            town_type: 0,
-            built: BuildingSet::of(built),
-            forbidden: BuildingSet::default(),
-            built_today: false,
-            days_to_hero: 0,
-            days_to_vortex: 0,
-            population: Default::default(),
-            guild: Vec::new(),
-        };
-        let guilds = TOWN_BARS[1];
-        assert_eq!(town_bar(&town(&[]), guilds.1, guilds.2, 85), 0);
-        // haven: five guilds and two libraries
-        assert_eq!(town_bar(&town(&[20]), guilds.1, guilds.2, 85), 84 / 7);
-        assert_eq!(town_bar(&town(guilds.1), guilds.1, guilds.2, 85), 84);
-        // with all eight dwellings the bar is not longer than full
-        let dwellings = TOWN_BARS[2];
-        assert_eq!(town_bar(&town(&[12, 13, 14, 15, 16, 17, 18, 19]), dwellings.1, dwellings.2, 85), 84);
-    }
-
-    #[test]
     fn only_ones_own_armies_on_the_map_are_listed() {
         let mut state = GameState::new(AdventureMap::new(8, 2), Vec::new());
         let troops = || Army::of(&[Stack { creature: 0, count: 5 }]);
@@ -1167,15 +1018,6 @@ mod tests {
         }
         for name in ["empty_background", "army_frame", "army_frame_highlight", "portrait", "move_bar", "mana_bar"] {
             has(&load("control.army_rings"), "army_rings", name);
-        }
-        for name in ["frame", "highlighted", "town", "map", "marker", "built"] {
-            has(&load("town.small_list"), "small_list", name);
-        }
-        for alignment in ALIGNMENTS {
-            let name = format!("town.{alignment}.tiny");
-            let picture = load(&name);
-            GROUNDS.iter().chain(&["village", "fort", "citadel", "castle"]).for_each(|layer| has(&picture, &name, layer));
-            TOWN_BARS.iter().for_each(|(bar, _, _)| has(&picture, &name, bar));
         }
         let texts = Texts::load(&res).unwrap();
         for (_, _, hint) in BUTTONS.iter().flat_map(|b| [b.names(false), b.names(true)]) {
