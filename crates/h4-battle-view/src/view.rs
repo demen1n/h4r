@@ -18,7 +18,7 @@ use h4_rules::battle::action::Performed;
 use h4_rules::battle::ground_beyond::Beyond;
 use h4_rules::battle::ground_heights::Heights;
 use h4_rules::battle::scenery::Scenery as PlacedScenery;
-use h4_rules::battle::state::{BattleState, BattleUnit, CombatEvent, UnitId, UnitKind};
+use h4_rules::battle::state::{BattleState, BattleUnit, CombatEvent, UnitId, UnitKind, UnitPosition};
 use h4_rules::battlefield::{CombatFootprint, FLAG_NO_GRID};
 use h4_rules::obstacle_placement::ObstaclePlacement;
 use h4_rules::effects::effect;
@@ -364,6 +364,20 @@ impl Rings {
         };
         self.0.entry((name, size)).or_insert_with(load).as_ref()
     }
+
+    /// The rings a unit has now: under the active one and under those that can be chosen.
+    fn draw(&mut self, res: &Resources, picture: &UnitPicture, marks: &Marks, relief: &Relief, layout: &Layout, clock: f32) {
+        let id = picture.unit.id;
+        let rings = [("target_shadow", marks.targets.contains(&id)), ("active_shadow", marks.active == Some(id))];
+        for (name, _) in rings.into_iter().filter(|&(_, shown)| shown) {
+            let Some(ring) = self.get(res, name, picture.size) else { continue };
+            let at = picture.cell();
+            let lift = picture.floor + relief.lift(at.0 as f32 + ring.middle.0, at.1 as f32 + ring.middle.1);
+            for part in &ring.parts {
+                draw_part(part, cell_corner(at.0, at.1) - vec2(0., lift), layout.origin, layout.scale, clock);
+            }
+        }
+    }
 }
 
 /// A unit as it is on the screen now.
@@ -371,19 +385,29 @@ struct UnitPicture<'a> {
     unit: &'a BattleUnit,
     size: u8,
     shown: &'a Shown,
+    /// How high above the ground it stands: on the floor of a castle tower.
+    floor: f32,
 }
 
 impl UnitPicture<'_> {
     /// The middle of the footprint on the battlefield picture.
     fn feet(&self, relief: &Relief) -> Vec2 {
         let half = f32::from(self.size) / 2.;
-        relief.point(self.shown.corner.0 + half, self.shown.corner.1 + half)
+        relief.point(self.shown.corner.0 + half, self.shown.corner.1 + half) - vec2(0., self.floor)
     }
 
     /// The footprint corner, on the nearest cell while walking.
     fn cell(&self) -> (i32, i32) {
         (self.shown.corner.0.round() as i32, self.shown.corner.1.round() as i32)
     }
+}
+
+/// The height of the floor under a unit: it is up in a tower once it has come to its middle.
+fn floor(battle: &BattleState, shown: &Shown) -> f32 {
+    let at = (shown.corner.0.round() as i32, shown.corner.1.round() as i32);
+    let Some(tower) = battle.tower_at(UnitPosition { at, size: shown.size }) else { return 0. };
+    let place = tower.place_of(shown.size);
+    if (place.0 >> 4, place.1 >> 4) == at { f32::from(tower.height) } else { 0. }
 }
 
 /// A picture closer than this to the edges of another one is still hidden behind it.
@@ -487,8 +511,29 @@ impl BattleView {
         self.relief.cell_at(layout.to_field(point))
     }
 
+    /// A click on the picture of somebody in a tower, if that is what is at this point of the
+    /// battlefield picture.
+    fn click_on_tower(&self, battle: &BattleState, point: Vec2, melee: bool) -> Option<Click> {
+        /// About the size of a unit's picture above its feet.
+        const BODY: Rect = Rect { x: -25., y: -75., w: 50., h: 85. };
+        battle.units().iter().filter(|unit| unit.alive()).find_map(|unit| {
+            let (tower, place) = (battle.tower_of(unit.id)?, unit.position?);
+            let half = f32::from(place.size) / 2.;
+            let feet = self.relief.point(place.at.0 as f32 + half, place.at.1 as f32 + half) - vec2(0., f32::from(tower.height));
+            let offset = point - feet;
+            let middle = i32::from(place.size) / 2;
+            let cell = (place.at.0 + middle, place.at.1 + middle);
+            let from_middle = Some((offset.x as i32, offset.y as i32));
+            BODY.contains(offset).then_some(Click { cell, from_middle, melee })
+        })
+    }
+
     /// A click at a point of the window.
     pub fn click_at(&self, battle: &BattleState, layout: &Layout, point: Vec2, melee: bool) -> Click {
+        // Whoever stands in a tower is far above its cells.
+        if let Some(click) = self.click_on_tower(battle, layout.to_field(point), melee) {
+            return click;
+        }
         let cell = self.cell_at(layout, point);
         let under = unit_at(battle, cell).and_then(|id| battle.unit(id)?.position);
         let from_middle = under.map(|p| {
@@ -577,7 +622,7 @@ impl BattleView {
             .filter_map(|unit| {
                 // Whoever has just vanished from the battle is still to be seen falling.
                 let shown = self.playback.shown(unit.id)?;
-                Some(UnitPicture { unit, size: shown.size, shown })
+                Some(UnitPicture { unit, size: shown.size, shown, floor: floor(battle, shown) })
             })
             .partition(|picture| picture.shown.alive);
 
@@ -589,18 +634,9 @@ impl BattleView {
 
         // The rings are there only while the player chooses, not during an action (`169000`).
         if !self.playback.is_playing() {
-            // A spell can also be aimed at the dead.
-            for picture in standing.iter().chain(&fallen) {
-                let id = picture.unit.id;
-                let rings = [("target_shadow", marks.targets.contains(&id)), ("active_shadow", marks.active == Some(id))];
-                for (name, _) in rings.into_iter().filter(|&(_, shown)| shown) {
-                    let Some(ring) = self.rings.get(res, name, picture.size) else { continue };
-                    let at = picture.cell();
-                    let lift = self.relief.lift(at.0 as f32 + ring.middle.0, at.1 as f32 + ring.middle.1);
-                    for part in &ring.parts {
-                        draw_part(part, cell_corner(at.0, at.1) - vec2(0., lift), layout.origin, layout.scale, clock);
-                    }
-                }
+            // A spell can also be aimed at the dead. A ring up in a tower is drawn after it.
+            for picture in standing.iter().chain(&fallen).filter(|picture| picture.floor == 0.) {
+                self.rings.draw(res, picture, marks, &self.relief, layout, clock);
             }
         }
 
@@ -624,7 +660,8 @@ impl BattleView {
         // Units and scenery pieces far to near, by the screen y of their near corner.
         let mut upright: Vec<(f32, Upright)> = Vec::new();
         for picture in &standing {
-            let near = f32::from(picture.size);
+            // On top of a tower it is in front of all of it.
+            let near = f32::from(picture.size) + if picture.floor > 0. { 8. } else { 0. };
             let corner = field_point(picture.shown.corner.0 + near, picture.shown.corner.1 + near);
             upright.push((corner.y, Upright::Unit(picture)));
         }
@@ -654,6 +691,9 @@ impl BattleView {
                 Upright::Part(part, at) => draw_part(part, *at, layout.origin, layout.scale, clock),
                 Upright::Wall(part, at, frame) => draw_part_frame(part, *frame, *at, layout.origin, layout.scale),
                 Upright::Unit(picture) => {
+                    if picture.floor > 0. && !self.playback.is_playing() {
+                        self.rings.draw(res, picture, marks, &self.relief, layout, clock);
+                    }
                     let alpha = if see_through.contains(&picture.unit.id) { SEE_THROUGH } else { 1. };
                     draw_unit(res, &mut self.sprites, picture, &self.relief, layout, clock, alpha);
                 }

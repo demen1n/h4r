@@ -16,10 +16,12 @@ pub enum Formation {
     Square,
     /// Along the front wall, shooters right at it. Attackers stand as in [`Self::Loose`].
     BehindWalls,
+    /// Three of them start in the towers of the best castles.
+    InTowers,
 }
 
 // Static initializer RVA 224270; [formation][side][original army slot].
-const STARTS: [[[(i32, i32); 7]; 2]; 4] = [
+const STARTS: [[[(i32, i32); 7]; 2]; 5] = [
     [
         [
             (76, 51),
@@ -100,6 +102,26 @@ const STARTS: [[[(i32, i32); 7]; 2]; 4] = [
             (43, 74),
         ],
     ],
+    [
+        [
+            (76, 51),
+            (85, 55),
+            (76, 60),
+            (85, 64),
+            (76, 69),
+            (85, 73),
+            (76, 78),
+        ],
+        [
+            (43, 23),
+            (36, 38),
+            (43, 40),
+            (25, 50),
+            (43, 57),
+            (36, 61),
+            (43, 74),
+        ],
+    ],
 ];
 
 /// Who doesn't shoot stands so many rows back from the wall.
@@ -112,6 +134,7 @@ impl Formation {
             Self::Tight => 1,
             Self::Square => 2,
             Self::BehindWalls => 3,
+            Self::InTowers => 4,
         }
     }
 }
@@ -142,7 +165,7 @@ impl BattleState {
     /// Every unit (including heroes) needs its actual model diameter. Missing,
     /// duplicate or unknown IDs fail atomically, as do blocked start positions.
     /// No game RNG, movement, stack counts or adventure armies are changed.
-    /// Towers and bridge overrides are separate battle contexts.
+    /// Bridge overrides are a separate battle context.
     pub fn deploy_initial(
         &mut self,
         formations: [Formation; 2],
@@ -179,7 +202,8 @@ impl BattleState {
                         .ok_or("missing battle unit size")?
                         .1;
                     trial.deploy(*id, starting_position(formation, side, slot, size)?)?;
-                    if formation == Formation::BehindWalls && side == Side::Defender {
+                    let behind_walls = matches!(formation, Formation::BehindWalls | Formation::InTowers);
+                    if behind_walls && side == Side::Defender && trial.tower_of(*id).is_none() {
                         trial.line_up_at_wall(*id)?;
                     }
                 }
@@ -200,12 +224,15 @@ impl BattleState {
         let shoots = unit.abilities().contains(&abilities::RANGED)
             || unit.creature().is_none_or(|creature| spells_of_creature(creature).iter().any(hurts));
         let forward = |x: i32| UnitPosition { at: (start.at.0 + x, start.at.1), ..start };
+        // Towers don't block in the game, but only who starts in one or walks there gets in:
+        // here whoever is over a tower is in it, so the others stay beside it.
+        let fits = |x: i32| self.can_deploy(id, forward(x)) && self.tower_at(forward(x)).is_none();
         // The field ends somewhere, so this does.
-        let to_wall = (1..).take_while(|&x| self.can_deploy(id, forward(x))).last().unwrap_or(0);
+        let to_wall = (1..).take_while(|&x| fits(x)).last().unwrap_or(0);
         let place = if shoots {
             to_wall
         } else {
-            (to_wall - BACK_FROM_WALL..to_wall).find(|&x| self.can_deploy(id, forward(x))).unwrap_or(to_wall)
+            (to_wall - BACK_FROM_WALL..to_wall).find(|&x| fits(x)).unwrap_or(to_wall)
         };
         if place != 0 {
             self.deploy(id, forward(place))?;
@@ -225,7 +252,7 @@ impl BattleState {
             }
         };
         match formation {
-            Formation::Loose | Formation::BehindWalls => {}
+            Formation::Loose | Formation::BehindWalls | Formation::InTowers => {}
             Formation::Tight => {
                 // The native short-circuit order matters when a slot is empty.
                 while pull(2, 4, 1)? && pull(4, 2, 1)? {}

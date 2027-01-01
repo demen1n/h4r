@@ -777,7 +777,8 @@ impl Playback {
         let (x, y, size) = corner(shooter)?;
         // Heights count from the ground under whoever shoots and is shot at.
         let ground = |x: i32, y: i32| clips.ground((x as f32 / 16., y as f32 / 16.)) as i32;
-        let from = (x + muzzle.0, y + muzzle.1, muzzle.2 + ground(x + size * 8, y + size * 8));
+        let floor = |unit: UnitId| battle.tower_of(unit).map_or(0, |tower| i32::from(tower.height));
+        let from = (x + muzzle.0, y + muzzle.1, muzzle.2 + ground(x + size * 8, y + size * 8) + floor(shooter.id));
         let to = match fell_on {
             // An area shot falls on the ground (`169130`).
             Some((x, y)) => (x, y, ground(x, y)),
@@ -787,7 +788,7 @@ impl Playback {
                 let (x, y, size) = corner(victim)?;
                 let (x, y) = (x + size * 8, y + size * 8);
                 let ground = ground(x, y);
-                (x, y, clips.height(victim) / 2 + ground)
+                (x, y, clips.height(victim) / 2 + ground + floor(victim.id))
             }
         };
 

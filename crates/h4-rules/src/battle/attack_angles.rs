@@ -15,8 +15,8 @@
 //!    angles differ by less than 12°, the one nearer to the target is dropped.
 //!
 //! A gate is made of several parts ([`attack_positions_at`]); only the candidates of one part
-//! are verified. Not supported yet: an attacker or a target standing in a castle tower (the exe then uses the tower's
-//! footprint).
+//! are verified. A target in a castle tower is as big as the tower, and an attacker in one
+//! can also strike from there without leaving it; neither was executed.
 
 use crate::battle::path::{flags, PathMap};
 use crate::battle::path_prepare::angle;
@@ -46,6 +46,8 @@ pub struct AngleAttacker {
     pub long_weapon: bool,
     /// Effect 0x90: the list is empty.
     pub effect_90: bool,
+    /// In a castle tower: its own corner in subcells and the size of the tower.
+    pub tower: Option<((i32, i32), i32)>,
 }
 
 /// The target, as the list asks about it.
@@ -55,6 +57,8 @@ pub struct AngleTarget {
     pub position: (i32, i32),
     /// Footprint side in cells.
     pub size: i32,
+    /// The size of the castle tower it stands in.
+    pub tower: Option<i32>,
     /// Its virtual `+0x3c`: when true the reach is 0 (only touching positions). Only a castle
     /// gate says so.
     pub slot_3c: bool,
@@ -96,8 +100,17 @@ fn add_candidates(list: &mut Vec<AttackPosition>, map: &PathMap, attacker: Angle
     let corner = (target.position.0 >> 4, target.position.1 >> 4);
     let center = (target.position.0 + target.size * 8, target.position.1 + target.size * 8);
     // The square of corners walked, and the farthest center distance accepted.
-    let limit = target.size + 1 + 2 * reach;
-    let farthest = reach * 16 + 8 + half + target.size * 8;
+    let size = target.tower.unwrap_or(target.size);
+    let limit = size + 1 + 2 * reach;
+    let farthest = reach * 16 + 8 + half + size * 8;
+
+    if let Some((own, size)) = attacker.tower {
+        let d = (center.0 - (own.0 + half), center.1 - (own.1 + half));
+        let distance = rounded_length(d) + half - size * 8;
+        if distance <= farthest {
+            list.push(AttackPosition { angle: angle(d), at: (own.0 >> 4, own.1 >> 4), distance, cost: 0 });
+        }
+    }
 
     for i in -attacker.size..limit {
         let x = corner.0 - reach + i;

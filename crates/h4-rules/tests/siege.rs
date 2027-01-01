@@ -8,7 +8,7 @@ use h4_rules::battle::action::{options, perform, Action, ActionReport};
 use h4_rules::battle::ground::BattleGround;
 use h4_rules::battle::siege::{castle_name, read_parts, Castle, CastlePart, GateLook};
 use h4_rules::battle::start::{start, BattleFiles, SceneryFiles};
-use h4_rules::battle::state::{BattleState, UnitId};
+use h4_rules::battle::state::{BattleState, UnitId, UnitPosition};
 use h4_rules::battle::Side;
 use h4_rules::battlefield::{CellOccupant, CombatFootprint, PlacedObstacle};
 use h4_rules::creatures::{self, CreatureStats};
@@ -24,6 +24,7 @@ use h4_state::{GameState, Pos};
 
 const WALL: u16 = 0x24;
 const GATE: u16 = 0x22;
+const TOWER: u16 = 0x23;
 const CROSSBOWMAN: &str = "crossbowman";
 
 fn number(keyword: &str) -> usize {
@@ -36,6 +37,7 @@ fn castle(level: u8) -> Castle {
         model: if kind == GATE { "gate.intact" } else { "wall" }.into(),
         position: (48 * 16, y * 16),
         size: [2, width],
+        height: 100,
         pieces: (0..i32::from(width) / 2)
             .map(|n| PlacedObstacle {
                 at: (0, n * 2),
@@ -97,10 +99,14 @@ fn army(id: u32, stacks: &[Stack]) -> MapArmy {
 }
 
 fn siege(level: u8, attackers: &[Stack], defenders: &[Stack]) -> BattleState {
+    begin(&castle(level), attackers, defenders)
+}
+
+fn begin(castle: &Castle, attackers: &[Stack], defenders: &[Stack]) -> BattleState {
     let files = BattleFiles { scenery: None, spells: None, footprint: &|_| Ok(4), castle: None };
     let mut ground = BattleGround::plain(1);
     let (a, d) = (army(0, attackers), army(1, defenders));
-    start(&a, &d, &stats(), &mut ground, Some(&castle(level)), 1, &files).unwrap().0
+    start(&a, &d, &stats(), &mut ground, Some(castle), 1, &files).unwrap().0
 }
 
 fn squires(count: i32) -> Stack {
@@ -188,6 +194,57 @@ fn the_gate_opens_for_defenders_and_closes_behind_them() {
     // And it is not let in again: outside it is like everybody else.
     turn_of(&mut battle, them);
     assert!(options(&battle).unwrap().gate.is_empty());
+}
+
+#[test]
+fn a_tower_is_a_good_place_for_one_shooter() {
+    let archers = Stack { creature: number(CROSSBOWMAN), count: 10 };
+    let mut with_towers = castle(3);
+    let mut tower = with_towers.parts[1].clone();
+    (tower.model, tower.position, tower.size) = ("tower_archer".into(), (32 * 16, 34 * 16), [7, 7]);
+    tower.pieces.truncate(1);
+    tower.pieces[0].footprint.size = 7;
+    (tower.pieces[0].occupant.blocks, tower.pieces[0].occupant.obstacle_type) = (false, Some(TOWER));
+    with_towers.parts.push(tower);
+
+    // The second defender of a castle starts where the tower is.
+    let begin = |castle: &Castle| begin(castle, &[squires(50)], &[squires(5), archers]);
+    let mut shots = Vec::new();
+    for castle in [castle(3), with_towers] {
+        let mut battle = begin(&castle);
+        let (us, them) = (first(&battle, Side::Attacker), battle.units()[2].id);
+        // in the middle of it: (7 - 4) / 2 cells from its corner
+        assert_eq!(battle.tower_of(them).is_some(), castle.parts.len() > 3);
+        if battle.tower_of(them).is_some() {
+            assert_eq!(battle.unit(them).unwrap().position.unwrap().at, (33, 35));
+        }
+        turn_of(&mut battle, them);
+        let now = options(&battle).unwrap();
+        let shot = now.shots.iter().find(|shot| shot.target == us).unwrap();
+        // From the tower neither the distance nor the wall matters.
+        assert_eq!(shot.penalty, 1);
+        match perform(&mut battle, &now, Action::Shoot { target: us }).unwrap().report {
+            ActionReport::Shot(report) => shots.push(report.shots[0].strike.losses.damage),
+            other => panic!("{other:?}"),
+        }
+        if battle.tower_of(them).is_none() {
+            continue;
+        }
+        // Only one at a time.
+        let other = battle.units()[1].id;
+        turn_of(&mut battle, other);
+        let now = options(&battle).unwrap();
+        assert!(now.place_covering((35, 37)).is_none_or(|at| battle.tower_at(UnitPosition { at, size: 4 }).is_none()));
+        perform(&mut battle, &now, Action::Defend).unwrap();
+        // And out again, onto the ground.
+        turn_of(&mut battle, them);
+        let now = options(&battle).unwrap();
+        let at = now.place_covering((30, 44)).unwrap();
+        perform(&mut battle, &now, Action::MoveTo { at }).unwrap();
+        assert!(battle.tower_of(them).is_none());
+    }
+    // The same dice, twice the attack.
+    assert!(shots[1] > shots[0] * 3 / 2, "{shots:?}");
 }
 
 fn garrisoned_town(town_type: usize, level: usize, garrison: Army, attackers: Army) -> (GameState, ArmyId, ArmyId) {

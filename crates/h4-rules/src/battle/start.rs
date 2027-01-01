@@ -97,7 +97,11 @@ pub fn start(
         sizes.push((unit.id, (files.footprint)(&unit.model_name()?)?));
     }
     // Armies in our state have no formation yet, so both stand loose (the first of the three).
-    let defenders = if castle.is_some() { Formation::BehindWalls } else { Formation::Loose };
+    let defenders = match castle.map(|c| c.level) {
+        None => Formation::Loose,
+        Some(3) => Formation::InTowers,
+        Some(_) => Formation::BehindWalls,
+    };
     battle.deploy_initial([Formation::Loose, defenders], &sizes)?;
     Ok((battle, scenery))
 }

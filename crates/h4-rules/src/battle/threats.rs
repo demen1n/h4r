@@ -46,9 +46,8 @@ pub struct ThreatStack<'a> {
     pub effects: &'a [u16],
     pub abilities: &'a [u8],
     pub shots: i32,
-    /// The creature byte `+0x9bc`; with it, the creature has no threat list. Its meaning
-    /// is not known (#174).
-    pub flag_9bc: bool,
+    /// It stands in a castle tower (the byte `+0x9bc`): then it has no threat list.
+    pub in_tower: bool,
     /// Footprint side in cells.
     pub size: i32,
     /// Corner of the footprint in 16ths of a cell.
@@ -59,7 +58,7 @@ pub struct ThreatStack<'a> {
 
 impl ThreatStack<'_> {
     fn can_be_threatened(&self) -> bool {
-        !self.flag_9bc && self.alive && self.abilities.contains(&abilities::RANGED) && self.shots > 0
+        !self.in_tower && self.alive && self.abilities.contains(&abilities::RANGED) && self.shots > 0
     }
 }
 
@@ -75,7 +74,7 @@ impl ThreatStack<'_> {
 ///   `hydra_strike`).
 pub fn threatens(other: &ThreatStack, shooter: &ThreatStack, at: (i32, i32)) -> bool {
     let can_act = other.alive && !other.effects.iter().any(|e| effects::CANNOT_ACT.contains(e));
-    if !can_act || shooter.flag_9bc {
+    if !can_act || shooter.in_tower {
         return false;
     }
     if other.side == shooter.side && !other.effects.contains(&effects::TURNED) {
@@ -139,10 +138,9 @@ impl BattleState {
                     effects,
                     abilities,
                     shots: u.body.shots,
-                    // Not known yet (#174); in a battle without it nothing changes.
-                    flag_9bc: false,
+                    in_tower: self.tower_at(position).is_some(),
                     size: i32::from(position.size),
-                    position: (position.at.0 * 16, position.at.1 * 16),
+                    position: self.exact_corner(position),
                     facing: u.facing,
                 }
             })

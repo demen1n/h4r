@@ -31,16 +31,17 @@
 //! ([`attack_positions_against`], `10c870`).
 //!
 //! A castle gate opens for a defender who walks through it and closes behind it
-//! ([`super::siege`]). Not supported yet: a start in a tower.
+//! ([`super::siege`]). Whoever stops over a tower of a castle gets into it.
 
 use crate::battle::attack_angles::{attack_positions, AngleAttacker, AngleTarget, AttackPosition};
 use crate::battle::facing;
 use crate::battle::melee_command::{melee_attack, MeleeContext, MeleeReport};
 use crate::battle::path::{flags, Mover, PathSearch};
-use crate::battle::path_prepare::{prepare, FieldObject, FieldObjectKind, PrepareInput, PreparedMover};
+use crate::battle::path_prepare::{prepare, FieldObject, FieldObjectKind, TowerPlace, PrepareInput, PreparedMover};
 use crate::battle::path_template::{template, BlockageMap, Blocker, BlockerKind};
 use crate::battle::shooting::obstacle_types;
-use crate::battle::state::{BattleState, BattleUnit, UnitId};
+use crate::battle::siege::Tower;
+use crate::battle::state::{BattleState, BattleUnit, UnitId, UnitPosition};
 use crate::battlefield::{BattlefieldGrid, FLAG_BLOCKED};
 use crate::effects::effect;
 
@@ -111,12 +112,12 @@ pub fn path_rows(field: &BattlefieldGrid) -> Vec<(i32, i32)> {
 /// per cell, not objects with a footprint, so every scenery cell becomes a blocker of
 /// size 1: the exe marks the same cells (a footprint of scenery always assigns the same
 /// value, so the order doesn't matter). Units are not scenery: they are prepared per
-/// mover, and so is a castle gate. Castle walls have a kind of their own and come last, as in the
+/// mover, and so is a castle gate. Castle walls and towers have kinds of their own and come last, as in the
 /// exe's second list.
 pub fn scenery_blockers(field: &BattlefieldGrid, units: &[BattleUnit]) -> Vec<Blocker> {
     let is_unit = |id: u32| units.iter().any(|u| u.id.0 == id);
     let mut blockers = Vec::new();
-    let mut walls = Vec::new();
+    let mut castle = Vec::new();
     for x in 0..field.row_count() as i32 {
         let (start, end) = field.row_bounds(x).expect("x is a row index");
         for y in start..end {
@@ -125,14 +126,19 @@ pub fn scenery_blockers(field: &BattlefieldGrid, units: &[BattleUnit]) -> Vec<Bl
                 let here = |kind| Blocker { kind, position: (x * 16, y * 16), size: 1 };
                 match occupant.obstacle_type.map(i32::from) {
                     Some(obstacle_types::GATE) => {}
-                    Some(obstacle_types::WALL) => walls.push(here(BlockerKind::Wall)),
+                    Some(obstacle_types::WALL) => castle.push(here(BlockerKind::Wall)),
+                    Some(obstacle_types::TOWER) if !occupant.blocks => castle.push(here(BlockerKind::Tower)),
                     _ => blockers.push(here(BlockerKind::Object { blocks: occupant.blocks, fixed: true })),
                 }
             }
         }
     }
-    blockers.extend(walls);
+    blockers.extend(castle);
     blockers
+}
+
+fn tower_place(tower: &Tower) -> TowerPlace {
+    TowerPlace { position: (tower.at.0 * 16, tower.at.1 * 16), size: i32::from(tower.size) }
 }
 
 /// Prepare and run the path search for a unit (`20c7f0` + `20d200`), not in attack mode.
@@ -165,14 +171,14 @@ pub fn search_for(
                     hostile: other.controller() != unit.controller(),
                     cowardly: state.is_cowed_by(id, other.id),
                     effect_89: other.has_effect(effect::SANCTUARY),
-                    tower: None,
+                    tower: state.tower_at(at).map(tower_place),
                 },
                 is_mover: other.id == id,
                 alive: other.alive(),
                 fixed: false,
                 skip: false,
                 size: i32::from(at.size),
-                position: (at.at.0 * 16, at.at.1 * 16),
+                position: state.exact_corner(at),
             })
         })
         .collect();
@@ -189,9 +195,9 @@ pub fn search_for(
     }
 
     let mover = PreparedMover {
-        position: (position.at.0 * 16, position.at.1 * 16),
+        position: state.exact_corner(position),
         size: i32::from(position.size),
-        tower: None,
+        tower: state.tower_at(position).map(tower_place),
         teleports: rules.teleports,
         flies: rules.flies,
         defender: unit.controller() == crate::battle::Side::Defender,
@@ -217,6 +223,17 @@ pub fn search_for(
         },
         zone,
     );
+    // From one cell of its tower to another there is nowhere to go.
+    if let Some(own) = state.tower_at(position) {
+        let cells: Vec<_> = search.map.cells().map(|(at, _)| at).collect();
+        for at in cells.into_iter().filter(|&at| at != position.at) {
+            if state.tower_at(UnitPosition { at, ..position }) == Some(own) {
+                if let Some(cell) = search.map.cell_mut(at) {
+                    cell.flags &= !flags::REACHED;
+                }
+            }
+        }
+    }
     Ok(search)
 }
 
@@ -396,19 +413,18 @@ pub(super) fn walk_toward(state: &mut BattleState, id: UnitId, search: &PathSear
 /// straight from where it stood to where it lands (`t_play_combat_flight` `3dd6f0` with
 /// `11ee50`, the teleport `47e2a0` with `11ede0`; [`facing::straight`]). Both points are
 /// footprint corners in 1/16 of a cell: the creature's position `+0xc` and the landing
-/// point `16bad0` builds as cell · 16. A landing in a castle tower (`1f6610`) would
-/// shift the point; towers aren't moved into here.
+/// point `16bad0` builds as cell · 16. A landing in a castle tower (`1f6610`) shifts the point.
 pub(super) fn walk_to(state: &mut BattleState, id: UnitId, search: &PathSearch, to: (i32, i32), rules: &MoveRules) -> Result<MoveReport, String> {
-    let from = state
-        .unit(id)
-        .and_then(|u| u.position)
-        .ok_or("the unit is not on the field")?
-        .at;
+    let UnitPosition { at: from, size } = state.unit(id).and_then(|u| u.position).ok_or("the unit is not on the field")?;
+    if state.tower_of(id).is_some_and(|own| state.tower_at(UnitPosition { at: to, size }) == Some(own)) {
+        return Err("it is in this tower already".into());
+    }
     let cost = search.map.cell(to).ok_or("the target is off the field")?.cost;
     let mut path = search.path_to(to).ok_or("the target cannot be reached")?;
     path.reverse();
     let facing = if rules.flies || rules.teleports {
-        facing::straight((from.0 * 16, from.1 * 16), (to.0 * 16, to.1 * 16))
+        let corner = |at| state.exact_corner(UnitPosition { at, size });
+        facing::straight(corner(from), corner(to))
     } else {
         search.map.cell(to).expect("checked above").direction() as u8
     };
@@ -417,6 +433,11 @@ pub(super) fn walk_to(state: &mut BattleState, id: UnitId, search: &PathSearch, 
     let opened_gate = state.open_gate_for(id, through);
     state.relocate(id, to, cost, facing)?;
     state.close_empty_gate();
+    // In a tower it goes on to the middle.
+    let to = state.unit(id).and_then(|u| u.position).map_or(to, |p| p.at);
+    if let Some(last) = path.last_mut() {
+        *last = to;
+    }
     Ok(MoveReport { unit: id, from, to, path, cost, opened_gate })
 }
 
@@ -456,9 +477,11 @@ pub(super) fn attack_positions_on(
             movement: rules.movement,
             long_weapon: rules.long_weapon,
             effect_90: has(attacker, effect::SONG_OF_PEACE),
+            tower: state.tower_at(own).map(|tower| (state.exact_corner(own), i32::from(tower.size))),
         },
         AngleTarget {
-            position: (other.at.0 * 16, other.at.1 * 16),
+            position: state.exact_corner(other),
+            tower: state.tower_at(other).map(|tower| i32::from(tower.size)),
             size: i32::from(other.size),
             slot_3c: false,
             effect_89: has(target, effect::SANCTUARY),

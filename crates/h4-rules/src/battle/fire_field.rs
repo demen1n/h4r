@@ -10,9 +10,10 @@
 //! - the creature — the first living unit of the cell (`183870`).
 //!
 //! Not in the state yet, so taken from the caller or left out: the stacks' effects
-//! (spells, #8) and the creature byte `+0x9bc` (always false here, #174). The threat count of the shooter comes from
+//! (spells, #8). The threat count of the shooter comes from
 //! [`BattleState::threats_against`] (`battle::threats`).
 
+use crate::abilities;
 use super::shooting::{shot_range_penalty, FireCell, FireField, FireStack, ShotInput};
 use super::state::{BattleState, UnitId, UnitPosition};
 use super::Side;
@@ -66,12 +67,12 @@ impl FireField for BattleFire<'_> {
         };
         let center = unit
             .position
-            .map(|p| super::shooting::footprint_center(position_in_sixteenths(p), i32::from(p.size)))
+            .map(|p| super::shooting::footprint_center(self.state.exact_corner(p), i32::from(p.size)))
             .unwrap_or_default();
         FireStack {
             // Only "the same side or not" matters to the trace.
             side: unit.controller() == Side::Defender,
-            flag_9bc: false,
+            in_tower: self.state.tower_of(stack).is_some(),
             effects: (self.effects)(stack),
             center,
         }
@@ -106,15 +107,18 @@ impl BattleState {
         let (from, shots) = place(shooter)?;
         let (to, _) = place(target)?;
         let field = BattleFire { state: self, effects: rules.effects };
-        let abilities = (rules.abilities)(shooter);
+        let mut abilities = (rules.abilities)(shooter);
+        if self.tower_at(from).is_some() {
+            abilities.extend([abilities::LONG_RANGE, abilities::SIEGE_MACHINE]); // `1ed870`
+        }
         let threats = self.threats_against(shooter, rules.abilities, rules.effects)?.len();
         let input = ShotInput {
             shooter_abilities: &abilities,
             shots,
             threats: i32::try_from(threats).expect("a battle has few units"),
-            shooter_position: position_in_sixteenths(from),
+            shooter_position: self.exact_corner(from),
             shooter_size: i32::from(from.size),
-            target_position: position_in_sixteenths(to),
+            target_position: self.exact_corner(to),
             target_size: i32::from(to.size),
         };
         Ok(shot_range_penalty(&field, shooter, target, &input))

@@ -31,7 +31,7 @@ fn threat_lists_match_the_original() {
                     effects: &lists[k].0,
                     abilities: &lists[k].1,
                     shots: c[4],
-                    flag_9bc: c[5] != 0,
+                    in_tower: c[5] != 0,
                     size: c[6],
                     position: (c[7], c[8]),
                     facing: c[9] as u8,

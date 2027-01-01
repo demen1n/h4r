@@ -39,7 +39,7 @@ use crate::random::{CombatDice, CombatRandom};
 use crate::spells::SpellTable;
 
 /// Version of our JSON fixture, not the original game's saved-battle format.
-pub const SNAPSHOT_VERSION: u32 = 20;
+pub const SNAPSHOT_VERSION: u32 = 21;
 
 /// Stable within one battle. Also the occupant ID in the collision grid and the
 /// ID passed to combat dice. IDs are never vector indices or adventure army IDs.
@@ -544,7 +544,7 @@ struct BattleData {
     sanctuary_pauses: [Option<SanctuaryPause>; 2],
     /// What angels and martyrs did and no report has yet; empty between actions.
     asides: VecDeque<Aside>,
-    /// The castle that is stormed (v20).
+    /// The castle that is stormed (v20; towers: v21).
     siege: Option<Siege>,
 }
 
@@ -935,10 +935,12 @@ impl BattleState {
     }
 
     pub(crate) fn can_deploy(&self, id: UnitId, position: UnitPosition) -> bool {
+        let free_tower = !self.tower_taken(id, position);
+        let position = self.in_tower(position);
         let Ok(obstacle) = unit_obstacle(id, position, true) else {
             return false;
         };
-        obstacle.footprint.cells().all(|(dx, dy)| {
+        free_tower && obstacle.footprint.cells().all(|(dx, dy)| {
             match (position.at.0.checked_add(dx), position.at.1.checked_add(dy)) {
                 (Some(x), Some(y)) => !self.data.field.is_blocked(x, y, Some(id.0)),
                 _ => false,
@@ -958,6 +960,10 @@ impl BattleState {
             .iter()
             .position(|u| u.id == id)
             .ok_or("unknown battle unit")?;
+        if self.tower_taken(id, position) {
+            return Err("somebody is in this tower".into());
+        }
+        let position = self.in_tower(position);
         let mut field = self.data.field.clone();
         field.remove_object(id.0);
         place_unit(&mut field, id, position, self.data.units[index].alive())?;
@@ -979,6 +985,7 @@ impl BattleState {
             return Err("only the unit whose turn it is can move".into());
         }
         let old = self.put(id, to)?;
+        let to = self.unit(id).and_then(|u| u.position).map_or(to, |p| p.at);
         // Whoever walks lets go of the one it holds (`16bad0`).
         self.release_held(id)?;
         self.data.events.push(CombatEvent::Moved {
@@ -996,6 +1003,10 @@ impl BattleState {
         let unit = self.unit(id).ok_or("unknown battle unit")?;
         let old = unit.position.ok_or("the unit is not on the field")?;
         let position = UnitPosition { at: to, size: old.size };
+        if self.tower_taken(id, position) {
+            return Err("somebody is in this tower".into());
+        }
+        let position = self.in_tower(position);
         let mut field = self.data.field.clone();
         field.remove_object(id.0);
         place_unit(&mut field, id, position, unit.alive())?;
@@ -1752,6 +1763,11 @@ impl BattleState {
         stats: impl Fn(&BattleState, UnitId) -> Result<InitiativeStats, String>,
     ) -> Result<(), String> {
         let (id, position) = (unit.id, unit.position.ok_or("a new unit needs a place")?);
+        if self.tower_taken(id, position) {
+            return Err("somebody is in this tower".into());
+        }
+        let position = self.in_tower(position);
+        let unit = BattleUnit { position: Some(position), ..unit };
         if self.data.turns.round == 0 || self.unit(id).is_some() || !unit.summoned() {
             return Err("this unit can't join the battle now".into());
         }

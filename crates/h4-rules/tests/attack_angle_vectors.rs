@@ -29,12 +29,14 @@ fn attack_positions_match_the_original() {
             movement: number(m[1]),
             long_weapon: m[2].contains('l'),
             effect_90: m[2].contains('x'),
+            tower: None,
         };
         let t: Vec<&str> = f[3].split(':').collect();
         let target = AngleTarget {
             position: (number(t[0]), number(t[1])),
             size: number(t[2]),
             slot_3c: t[3].contains('a'),
+            tower: None,
             effect_89: t[3].contains('x'),
         };
         let mut map = PathMap::new(&rows);

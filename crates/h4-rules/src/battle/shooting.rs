@@ -128,9 +128,9 @@ pub mod obstacle_types {
 pub struct FireStack {
     /// Virtual slot `+0x74` of the creature: which side it fights for.
     pub side: bool,
-    /// The byte at `+0x9bc` of the creature. Its meaning is not known; a stack
-    /// with it set takes the shot even when another stack stands before it.
-    pub flag_9bc: bool,
+    /// It stands in a castle tower (the byte `+0x9bc`): it takes the shot even when another
+    /// stack stands before it.
+    pub in_tower: bool,
     /// Effects (`t_spell`) on the stack; the trace asks about 0x06 and 0x89.
     pub effects: Vec<u16>,
     /// Footprint center in 16ths of a cell (position plus half the size).
@@ -176,7 +176,7 @@ pub fn footprint_center(position: (i32, i32), size: i32) -> (i32, i32) {
 /// `target`. `skip_friend` is the fifth: a friendly stack that is not ignored.
 ///
 /// Returns the stack the shot would hit (the first one on the line, or the last
-/// one with `flag_9bc`) and the verdict. The comments mark the exe's own
+/// one with `in_tower`) and the verdict. The comments mark the exe's own
 /// variables so the control flow can be checked against the disassembly.
 pub fn trace_line_of_fire<F: FireField>(
     field: &F,
@@ -302,7 +302,7 @@ fn step<F: FireField>(
             return;
         }
     }
-    if *st.wall_seen && !me.flag_9bc {
+    if *st.wall_seen && !me.in_tower {
         if dx >= 0 {
             if *st.shooter_index - *st.wall_last > 4 {
                 *st.verdict = 2;
@@ -317,7 +317,7 @@ fn step<F: FireField>(
         }
     }
     let Some(stack) = c else { return };
-    let flagged = field.stack(stack).flag_9bc;
+    let flagged = field.stack(stack).in_tower;
     if st.hit.is_some() && !flagged {
         return;
     }

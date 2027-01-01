@@ -311,6 +311,8 @@ pub struct Surroundings {
     pub attack: i32,
     pub defense: i32,
     pub footing: super::influence::Footing,
+    /// It stands in a tower of a castle.
+    pub in_tower: bool,
     /// It has the ability `sea_bonus` and the battle is at sea.
     pub at_sea: bool,
 }
@@ -320,6 +322,9 @@ pub struct Surroundings {
 pub fn attack_with_effects(attack: f32, ranged: bool, around: &Surroundings, effects: &[u8]) -> f32 {
     let aura = (f64::from(around.attack) * PERCENT + 1.0) as f32;
     let mut attack = attack * aura;
+    if around.in_tower {
+        attack += attack;
+    }
     if effects.contains(if ranged { &effect::PRECISION } else { &effect::BLOODLUST }) {
         attack *= 1.25;
     }

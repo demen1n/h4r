@@ -25,7 +25,9 @@ use h4_rules::spells::KEYWORDS as SPELLS;
 pub fn unit_at(battle: &BattleState, cell: (i32, i32)) -> Option<UnitId> {
     battle.units().iter().find_map(|u| {
         let p = u.position?;
-        (u.alive() && CombatFootprint { size: p.size }.contains(cell.0 - p.at.0, cell.1 - p.at.1)).then_some(u.id)
+        // Somebody in a tower takes all of it.
+        let (at, size) = battle.tower_of(u.id).map_or((p.at, p.size), |tower| (tower.at, tower.size));
+        (u.alive() && CombatFootprint { size }.contains(cell.0 - at.0, cell.1 - at.1)).then_some(u.id)
     })
 }
 
