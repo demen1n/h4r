@@ -32,7 +32,8 @@ cache (1fc590, a std::map set up by a static initializer) returns footprints
 built by the real constructor 1fc340.
 `atexit` registrations of lazily initialized statics are ignored, and the
 critical-section imports do nothing (one thread).
-Siege battles are not covered.
+In a siege the castle itself isn't on the field: the placer only gets its flag, the row after
+the front wall (+4) and the gate, whose corner the real 177bc0 reads (gate +0xa0).
 """
 import argparse
 import importlib.util
@@ -307,7 +308,7 @@ class Bench:
         d = self.original.read_word(sp + 4)
         self.ret(sp, self.directions + 8 * d, 0)  # cdecl
 
-    def run(self, seed, all_water, on_bridge, surface):
+    def run(self, seed, all_water, on_bridge, siege, castle_x, gate_x, gate_y, surface):
         """surface: {(x, y): (terrain, flags)} for every stored cell; returns placements."""
         o, uc = self.original, self.uc
         # compare.Original.combat_start without its arena reset (see __init__).
@@ -364,7 +365,11 @@ class Bench:
         o.word(self.table + 8, self.entries + len(self.models) * ENTRY_SIZE)
         self.model_root = self.alloc(0x40)
         placer = self.alloc(0x60)
-        o.call(0x208ec0, (field, 0, 0), this=placer)
+        if siege:
+            gate = self.alloc(0x100)
+            uc.mem_write(gate + 0xa0, struct.pack('<ii', 16 * gate_x, 16 * gate_y))
+            o.word(field + 0x340, gate + 0x28)
+        o.call(0x208ec0, (field, siege, castle_x), this=placer)
         self.placed = []
         sp = reference.STACK + 0x8000
         uc.mem_write(sp, struct.pack('<I', reference.STOP))
@@ -386,7 +391,7 @@ def main():
     parser.add_argument('--exe', type=Path, required=True)
     parser.add_argument('--inputs', choices=('synthetic', 'installed'), default='synthetic')
     parser.add_argument('--data', default='', help='game data directory for --inputs installed')
-    parser.add_argument('--count', type=int, default=24)
+    parser.add_argument('--count', type=int, default=36)
     parser.add_argument('--vectors', type=Path, help='write the original placements here')
     parser.add_argument('--carving-vectors', type=Path, help='write the original obstruction pass answers here')
     args = parser.parse_args()
@@ -418,12 +423,12 @@ def main():
     for i in differences[:5]:
         print('  type {} slot {}: exe {} ours {}'.format(i // 85, i % 85, native[i], weights[i]))
     expected, carvings = [], []
-    for (seed, all_water, on_bridge), surface in scenarios:
-        placed, carving = bench.run(seed, all_water, on_bridge, surface)
+    for (seed, all_water, on_bridge, *castle), surface in scenarios:
+        placed, carving = bench.run(seed, all_water, on_bridge, *castle, surface)
         expected.append('placed ' + ' '.join('{} {} {}'.format(*p) for p in placed))
         carvings.append(carving)
-        print('seed {:5} water {} bridge {}: {} obstacles, {} removed by the obstruction pass'.format(
-            seed, all_water, on_bridge, len(placed), len(carving.split('removed')[1].split())))
+        print('seed {:5} water {} bridge {} siege {}: {} obstacles, {} removed by the obstruction pass'.format(
+            seed, all_water, on_bridge, castle[0], len(placed), len(carving.split('removed')[1].split())))
     mismatches = []
     for name, theirs, ours in (('placements', expected, reference_output('place')),
                                ('carving', carvings, reference_output('carve'))):

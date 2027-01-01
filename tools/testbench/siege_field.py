@@ -34,6 +34,8 @@ def service(self, uc, address, size, user):
     """dynamic_cast is one of compare.py's guarded services: the active bench answers it."""
     if address == 0x8ed444 and ACTIVE:
         return ACTIVE[0].guarded(ACTIVE[0].cast)
+    if address == 0x8643a0 and ACTIVE:
+        return None  # the record of a spell: the bench that needs it has a hook of its own
     return _service(self, uc, address, size, user)
 
 

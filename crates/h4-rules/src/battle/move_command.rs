@@ -227,7 +227,7 @@ pub fn search_for(
     if let Some(own) = state.tower_at(position) {
         let cells: Vec<_> = search.map.cells().map(|(at, _)| at).collect();
         for at in cells.into_iter().filter(|&at| at != position.at) {
-            if state.tower_at(UnitPosition { at, ..position }) == Some(own) {
+            if state.tower_under(UnitPosition { at, ..position }) == Some(own) {
                 if let Some(cell) = search.map.cell_mut(at) {
                     cell.flags &= !flags::REACHED;
                 }
@@ -423,15 +423,15 @@ pub(super) fn needs_open<'a>(path: &'a [(i32, i32)], rules: &MoveRules) -> &'a [
 /// point `16bad0` builds as cell · 16. A landing in a castle tower (`1f6610`) shifts the point.
 pub(super) fn walk_to(state: &mut BattleState, id: UnitId, search: &PathSearch, to: (i32, i32), rules: &MoveRules) -> Result<MoveReport, String> {
     let UnitPosition { at: from, size } = state.unit(id).and_then(|u| u.position).ok_or("the unit is not on the field")?;
-    if state.tower_of(id).is_some_and(|own| state.tower_at(UnitPosition { at: to, size }) == Some(own)) {
+    if state.tower_of(id).is_some_and(|own| state.tower_under(UnitPosition { at: to, size }) == Some(own)) {
         return Err("it is in this tower already".into());
     }
     let cost = search.map.cell(to).ok_or("the target is off the field")?.cost;
     let mut path = search.path_to(to).ok_or("the target cannot be reached")?;
     path.reverse();
     let facing = if rules.flies || rules.teleports {
-        let corner = |at| state.exact_corner(UnitPosition { at, size });
-        facing::straight(corner(from), corner(to))
+        let (from, to) = (UnitPosition { at: from, size }, UnitPosition { at: to, size });
+        facing::straight(state.exact_corner(from), state.exact_corner(state.in_tower(to)))
     } else {
         search.map.cell(to).expect("checked above").direction() as u8
     };

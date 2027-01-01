@@ -410,9 +410,7 @@ impl UnitPicture<'_> {
 /// The height of the floor under a unit: it is up in a tower once it has come to its middle.
 fn floor(battle: &BattleState, shown: &Shown) -> f32 {
     let at = (shown.corner.0.round() as i32, shown.corner.1.round() as i32);
-    let Some(tower) = battle.tower_at(UnitPosition { at, size: shown.size }) else { return 0. };
-    let place = tower.place_of(shown.size);
-    if (place.0 >> 4, place.1 >> 4) == at { f32::from(tower.height) } else { 0. }
+    battle.tower_at(UnitPosition { at, size: shown.size }).map_or(0., |tower| f32::from(tower.height))
 }
 
 /// A picture closer than this to the edges of another one is still hidden behind it.

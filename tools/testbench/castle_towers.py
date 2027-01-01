@@ -6,6 +6,7 @@ Executed on a field with a tower, a wall and two creatures:
 - getting into it: the exact place (1f6610, and 1f67b0 with 1f6670 and the move 163ec0) and the
   cells taken (163910, 163870);
 - leaving it (1f6800) and moving away (163ec0);
+- what somebody without abilities can do while in it and not before or after (1ed870);
 - where others can stand meanwhile and after that (1651e0 with 183a10).
 
 Replaced, because they only show things: the point on the screen (164b40), the height of the
@@ -37,6 +38,21 @@ class Bench(siege.SiegeBench):
 
     def place_of(self, obj):
         return struct.unpack('<iii', self.uc.mem_read(obj + 0xc, 12))
+
+    def abilities_in_tower(self):
+        self.new_field(3)
+        self.obstacle(siege.TOWER, (30, 40), 8, blocks=0, height=90)
+        who = self.creature((32, 42), 4)
+
+        def has():
+            return [i for i in range(0x57) if self.asks(0x1ed870, (i,), this=who + 0x98)]
+        before = has()
+        self.call(0x1f67b0, this=who)
+        inside = has()
+        self.call(0x1f6800, this=who)
+        if before or has():
+            raise RuntimeError('abilities outside of the tower')
+        return inside
 
     def run(self, tower, wall, unit, away, places):
         self.new_field(3)
@@ -106,7 +122,9 @@ def main():
     bench, rng = Bench(args.exe), random.Random(223)
     lines = ['# Buka 3.0 SHA-256 ' + siege.reference.SHA256,
              '# tools/testbench/castle_towers.py; see its text for the functions',
-             '# tower x,y size height | wall x,y size | unit x,y size | goes away to x,y | places x,y,size of others',
+             '# abilities: what somebody in a tower can do, t_creature_ability numbers',
+             'abilities ' + ' '.join(map(str, bench.abilities_in_tower())),
+             '# stand: tower x,y size height | wall x,y size | unit x,y size | goes away to x,y | places x,y,size of others',
              '#   -> in the tower, exact place and height | which places are free then, and after it went away']
     inside = 0
     for _ in range(args.count):
@@ -114,7 +132,7 @@ def main():
         tower, wall, unit, away, places = world
         found, exact, steps = bench.run(*world)
         inside += found
-        lines.append('{},{} {} {} | {},{} {} | {},{} {} | {},{} | {} -> {} {},{},{} | {}'.format(
+        lines.append('stand {},{} {} {} | {},{} {} | {},{} {} | {},{} | {} -> {} {},{},{} | {}'.format(
             *tower[0], *tower[1:], *wall[0], wall[1], *unit[0], unit[1], *away,
             ' '.join('{},{},{}'.format(*p, s) for p, s in places), found, *exact, ' '.join(steps)))
     args.out.write_text('\n'.join(lines) + '\n')

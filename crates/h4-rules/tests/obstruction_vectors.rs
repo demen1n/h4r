@@ -16,7 +16,7 @@ fn carving_matches_the_original_finder() {
     let models = obstacle_case::synthetic_models();
     let weights = ObstacleWeights::from_table(&obstacle_case::synthetic_table());
     let scenarios = obstacle_case::scenarios(expected.len() as u32);
-    assert_eq!(scenarios.len(), 24);
+    assert_eq!(scenarios.len(), 36);
     let (mut paths, mut removed) = (0, 0);
     for (scenario, line) in scenarios.iter().zip(&expected) {
         let mut grid = obstacle_case::field(scenario);
@@ -34,5 +34,5 @@ fn carving_matches_the_original_finder() {
         removed += gone.split_whitespace().count();
     }
     println!("{paths} cleared paths and {removed} removed segments match");
-    assert_eq!((paths, removed), (99, 361));
+    assert_eq!((paths, removed), (133, 567));
 }

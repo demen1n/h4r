@@ -143,6 +143,8 @@ pub mod flag {
     pub const BLOCKED_BY_BERSERK: u32 = 0x4000;
     pub const FIRE: u32 = 0x8000;
     pub const HEALING: u32 = 0x0002_0000;
+    /// A creature that has several spells can be known for this one ("Can Be Default").
+    pub const CAN_BE_USUAL: u32 = 0x0200_0000;
     /// Heroes can learn it.
     pub const TEACHABLE: u32 = 0x1000_0000;
     /// Spells of the mind. Enables the caster's negate_mind_immunity exception to target-kind checks.

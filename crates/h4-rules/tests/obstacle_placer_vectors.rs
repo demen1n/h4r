@@ -15,7 +15,7 @@ fn placements_match_the_original_placer() {
     let models = obstacle_case::synthetic_models();
     let weights = ObstacleWeights::from_table(&obstacle_case::synthetic_table());
     let scenarios = obstacle_case::scenarios(expected.len() as u32);
-    assert_eq!(scenarios.len(), 24);
+    assert_eq!(scenarios.len(), 36);
     let mut placements = 0;
     for (scenario, line) in scenarios.iter().zip(&expected) {
         let grid = obstacle_case::field(scenario);
@@ -34,5 +34,5 @@ fn placements_match_the_original_placer() {
         placements += placed.len();
     }
     println!("{placements} placements match");
-    assert_eq!(placements, 3107);
+    assert_eq!(placements, 4422);
 }

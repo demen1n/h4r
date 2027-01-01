@@ -50,20 +50,21 @@ impl SpellRecord {
 }
 
 /// The spells creatures cast in battle (static initializer `2569f0`; the table of the game
-/// doesn't tell). They need no skill for it.
+/// doesn't tell), in its order: the first that can be a usual one is that
+/// ([`SpellTable::usual_spell_of`]). They need no skill for it.
 const SPELLS_OF_CREATURES: [(usize, &[u8]); 13] = [
     (1, &[0x85]),                               // archangel: resurrection
     (15, &[0xa0]),                              // archdevil: summon ice demon
-    (21, &[0x15, 0x29, 0x2b, 0x45]),            // faerie dragon: confusion, fire ring, fireball, lightning
-    (24, &[0x16, 0x3f, 0x40, 0x69, 0x90, 0x94]), // genie: cowardice, ice bolt, illusionary ally...
+    (21, &[0x45, 0x15, 0x29, 0x2b]),            // faerie dragon: lightning, confusion, fire ring, fireball
+    (24, &[0x3f, 0x69, 0x16, 0x40, 0x90, 0x94]), // genie: ice bolt, order slow, cowardice...
     (34, &[0x30]),                              // leprechaun: fortune
-    (35, &[0x17, 0x48, 0x6d, 0x6f, 0x7d]),      // mage: curse, magic fist, blur, poison, raise skeletons
+    (35, &[0x48, 0x17, 0x6f, 0x7d, 0x6d]),      // mage: magic fist, curse, poison, raise skeletons, blur
     (43, &[0xb4]),                              // nightmare: terror
     (45, &[0x0d]),                              // ogre mage: bloodlust
     (48, &[0x81]),                              // phoenix: rebirth
     (51, &[0x94]),                              // satyr: spiritual fervor
     (62, &[0x3f, 0x7b, 0x8d, 0xb9]),            // water elemental: ice bolt, quicksand, slow, weakness
-    (68, &[0x05, 0x41, 0x51, 0x60]),            // evil sorceress: banish, implosion, mass cancellation, mass slow
+    (68, &[0x41, 0x51, 0x05, 0x60]),            // evil sorceress: implosion, mass cancellation, banish, mass slow
     (70, &[0xb4]),                              // dark champion: terror
 ];
 
@@ -81,7 +82,7 @@ pub struct SpellTable {
 }
 
 /// The flag each yes/no column sets (`4643a0`).
-const FLAG_COLUMNS: [(&str, u32); 20] = [
+const FLAG_COLUMNS: [(&str, u32); 21] = [
     ("Bodies", flag::BODIES),
     ("Blessing", flag::BLESSING),
     ("Curse", flag::CURSE),
@@ -92,6 +93,7 @@ const FLAG_COLUMNS: [(&str, u32); 20] = [
     ("Friends", flag::FRIENDS),
     ("Mechanical", flag::AFFECTS_MECHANICAL),
     ("Undead", flag::AFFECTS_UNDEAD),
+    ("Can Be Default", flag::CAN_BE_USUAL),
     ("Cannot be dispelled", flag::CANNOT_BE_DISPELLED),
     ("Cold", flag::COLD),
     ("Fire", flag::FIRE),
@@ -167,6 +169,11 @@ impl SpellTable {
     /// Whether the spell has any of these flags.
     pub fn has(&self, spell: u8, flags: u32) -> bool {
         self.get(spell).is_some_and(|r| r.flags & flags != 0)
+    }
+
+    /// The spell a creature is known for (`256d40`). `None` for those that cast none.
+    pub fn usual_spell_of(&self, creature: usize) -> Option<u8> {
+        spells_of_creature(creature).iter().copied().find(|&spell| self.has(spell, flag::CAN_BE_USUAL))
     }
 
     /// The small picture of a spell: the group of the pictures of its school, without the

@@ -20,6 +20,7 @@ use super::state::{BattleState, CombatEvent, UnitId, UnitPosition};
 use super::terrain_costs::CELL_AS_GRASS;
 use super::wall_line::{wall_between, CastlePart as Barrier, WallField};
 use super::Side;
+use crate::abilities;
 use crate::battlefield::{CombatFootprint, PlacedObstacle};
 use crate::creatures::TOWN_TYPES;
 use crate::damage::{AcrossWall, WALL_MULTIPLIERS};
@@ -138,6 +139,9 @@ pub struct Tower {
     pub height: u8,
 }
 
+/// What a tower gives to who is in it (`1ed870`): neither the distance nor walls spoil a shot.
+pub(super) const ABILITIES_IN_TOWER: [u8; 2] = [abilities::LONG_RANGE, abilities::SIEGE_MACHINE];
+
 impl Tower {
     fn touches(&self, position: UnitPosition) -> bool {
         let tower = CombatFootprint { size: self.size };
@@ -149,6 +153,12 @@ impl Tower {
     pub fn place_of(&self, size: u8) -> (i32, i32) {
         let margin = (i32::from(self.size) - i32::from(size)) * 8 + 1;
         (self.at.0 * UNITS + margin, self.at.1 * UNITS + margin)
+    }
+
+    /// The cell of that corner.
+    fn middle_for(&self, size: u8) -> (i32, i32) {
+        let place = self.place_of(size);
+        (place.0 >> 4, place.1 >> 4)
     }
 }
 
@@ -298,27 +308,40 @@ impl BattleState {
         Ok(())
     }
 
-    /// The tower a unit standing like this would be in (`177820`).
+    /// The tower somebody who stands at this place is in: who is in one is in the middle of it.
+    /// Defenders who step back from the wall at the start can stand half under a tower without
+    /// being in it (`22da90`).
     pub fn tower_at(&self, position: UnitPosition) -> Option<&Tower> {
+        self.tower_under(position).filter(|tower| tower.middle_for(position.size) == position.at)
+    }
+
+    /// The tower somebody who walks to this place gets into (`1f60a0`).
+    pub fn tower_under(&self, position: UnitPosition) -> Option<&Tower> {
         self.siege()?.towers.iter().find(|tower| tower.touches(position))
     }
 
-    /// The tower a unit is in: nobody stands beside one and half over it.
+    /// The tower a unit is in.
     pub fn tower_of(&self, id: UnitId) -> Option<&Tower> {
         self.tower_at(self.unit(id)?.position?)
     }
 
     /// Who stops over a tower gets to the middle of it (`1f6670`).
     pub(super) fn in_tower(&self, position: UnitPosition) -> UnitPosition {
-        let Some(tower) = self.tower_at(position) else { return position };
-        let place = tower.place_of(position.size);
-        UnitPosition { at: (place.0 >> 4, place.1 >> 4), ..position }
+        let at = self.tower_under(position).map_or(position.at, |tower| tower.middle_for(position.size));
+        UnitPosition { at, ..position }
     }
 
     /// The cells somebody at a place takes, as a corner and a size. Who is in a tower takes all
     /// of it (`1f6670`).
     pub(super) fn space_of(&self, position: UnitPosition) -> UnitPosition {
         self.tower_at(position).map_or(position, |tower| UnitPosition { at: tower.at, size: tower.size })
+    }
+
+    /// Whether a cell belongs to a tower. Only there two units can share cells: who gets into
+    /// a tower takes all of it, even if somebody beside it stands on its edge.
+    pub(super) fn is_in_a_tower(&self, x: i32, y: i32) -> bool {
+        let covers = |t: &Tower| CombatFootprint { size: t.size }.contains(x - t.at.0, y - t.at.1);
+        self.siege().is_some_and(|siege| siege.towers.iter().any(covers))
     }
 
     /// The corner of a unit in 1/16 of a cell. Only in a tower it isn't the corner of a cell.

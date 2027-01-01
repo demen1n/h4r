@@ -64,8 +64,8 @@ fn battle(defenders: usize) -> BattleState {
     battle_on(defenders, BattleGround::plain(1).field())
 }
 
-fn battle_on(defenders: usize, field: BattlefieldGrid) -> BattleState {
-    let stats = CreatureStats {
+fn stats() -> CreatureStats {
+    CreatureStats {
         keyword: "fixture".into(),
         name: String::new(),
         level: 1,
@@ -82,9 +82,13 @@ fn battle_on(defenders: usize, field: BattlefieldGrid) -> BattleState {
         weekly_growth: 10,
         alignment: 0,
         experience: 10,
-    };
+    }
+}
+
+/// An army of so many stacks of squires.
+fn map_army_of(id: u32, count: usize) -> MapArmy {
     let squire = KEYWORDS.iter().position(|k| *k == "squire").unwrap();
-    let army = |id: u32, count: usize| MapArmy {
+    MapArmy {
         id: ArmyId(id),
         owner: Some(id as u8),
         at: Pos { level: 0, row: 0, col: 0 },
@@ -93,9 +97,12 @@ fn battle_on(defenders: usize, field: BattlefieldGrid) -> BattleState {
         growth_remainder: [0; SLOTS],
         garrison_of: None,
         goal: None,
-    };
-    let creatures = vec![stats; KEYWORDS.len()];
-    BattleState::from_armies(&army(0, 1), &army(1, defenders), &creatures, field, 1).unwrap()
+    }
+}
+
+fn battle_on(defenders: usize, field: BattlefieldGrid) -> BattleState {
+    let creatures = vec![stats(); KEYWORDS.len()];
+    BattleState::from_armies(&map_army_of(0, 1), &map_army_of(1, defenders), &creatures, field, 1).unwrap()
 }
 
 fn gate_of(state: &mut BattleState) -> &mut Gate {
@@ -282,9 +289,15 @@ mod towers {
     const VECTORS: &str = include_str!("../../../tests/castle_towers_vectors.tsv");
 
     #[test]
+    fn a_tower_gives_the_same_abilities() {
+        let expected: Vec<Vec<i32>> = cases(VECTORS, "abilities").map(numbers).collect();
+        assert_eq!(expected, [ABILITIES_IN_TOWER.map(i32::from)]);
+    }
+
+    #[test]
     fn units_get_in_and_out_as_in_the_original() {
         let (mut count, mut inside) = (0, 0);
-        for case in VECTORS.lines().filter(|l| !l.starts_with('#')) {
+        for case in cases(VECTORS, "stand") {
             let (input, expected) = case.split_once(" -> ").unwrap();
             let input: Vec<Vec<i32>> = input.split(" | ").map(numbers).collect();
             let [tower, wall, unit, away, places] = &input[..] else { panic!("{case}") };
@@ -561,5 +574,98 @@ mod shelter {
             count += 1;
         }
         assert_eq!((count, sheltered), (400, 97));
+    }
+}
+
+mod deployment {
+    use super::*;
+    use crate::battle::deployment::Formation;
+    use crate::battle::state::BattleUnit;
+    use crate::spells::SpellTable;
+    use h4_formats::table::Table;
+    use h4_state::army::{Hero, Slot};
+
+    const VECTORS: &str = include_str!("../../../tests/castle_deployment_vectors.tsv");
+
+    /// A table of spells like the bench's: which of them hurt, and who can be known for which.
+    fn spells(hurting: &[i32]) -> SpellTable {
+        let titles = ["Keyword", "Alignment", "Base", "Increase", "Per Level", "Level", "Cost", "Combat", "Summoned Creature"];
+        let flags = [
+            "Bodies", "Blessing", "Curse", "Damage", "Summoning", "Elementals", "Enemies", "Friends", "Mechanical",
+            "Undead", "Can Be Default", "Cannot be dispelled", "Cold", "Fire", "Healing", "Teachable", "Fear",
+            "Line of Sight", "Mind", "Resisted", "Resisted if Enemy",
+        ];
+        let titles: Vec<String> = titles.iter().chain(&flags).map(|t| t.to_string()).collect();
+        let row = |(number, keyword): (usize, &&str)| {
+            let cell = |title: &String| match title.as_str() {
+                "Keyword" => keyword.to_string(),
+                "Damage" if hurting.contains(&(number as i32)) => "x".into(),
+                "Can Be Default" if number % 3 != 2 => "x".into(),
+                _ => String::new(),
+            };
+            titles.iter().map(cell).collect()
+        };
+        let mut rows = vec![vec![], titles.clone()];
+        rows.extend(crate::spells::KEYWORDS.iter().enumerate().map(row));
+        SpellTable::from_table(&Table { rows }).unwrap()
+    }
+
+    #[test]
+    fn creatures_are_known_for_the_same_spells() {
+        let table = spells(&[]);
+        let ours: Vec<String> = (0..KEYWORDS.len())
+            .filter_map(|creature| Some(format!("{creature} -> {}", table.usual_spell_of(creature)?)))
+            .collect();
+        assert_eq!(ours, cases(VECTORS, "spell").collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn armies_start_where_they_do_in_the_original() {
+        let (mut count, mut inside) = (0, 0);
+        for case in cases(VECTORS, "place") {
+            let (input, expected) = case.split_once(" -> ").unwrap();
+            let input: Vec<&str> = input.split(" | ").collect();
+            let [formation, level, parts, hurting, attackers, defenders] = input[..] else { panic!("{case}") };
+            let parts = parts.split(' ').map(numbers);
+            let parts = parts.map(|n| part(n[0], (n[1], n[2]), (n[3], n[4]), n[5] as u8, n[6] == 1)).collect();
+            let castle = Castle { level: level.parse().unwrap(), parts };
+            let armies = [attackers, defenders].map(|army| {
+                army.split(' ').map(|m| if m == "-" { None } else { Some(pair(m)) }).collect::<Vec<_>>()
+            });
+            let map_army = |side: usize| {
+                let mut army = Army::default();
+                for (slot, member) in armies[side].iter().enumerate() {
+                    army.slots[slot] = member.map(|(creature, _)| match usize::try_from(creature) {
+                        Ok(creature) => Slot::Creatures(Stack { creature, count: 1 }),
+                        Err(_) => Slot::Hero(Hero { level: 1, ..Hero::new(0, true) }),
+                    });
+                }
+                MapArmy { id: ArmyId(side as u32), owner: Some(side as u8), army, ..map_army_of(0, 1) }
+            };
+            let mut field = BattleGround::plain(1).field();
+            field.block_edges();
+            let mut state =
+                BattleState::from_armies(&map_army(0), &map_army(1), &vec![stats(); KEYWORDS.len()], field, 1).unwrap();
+            state.set_spells(spells(&if hurting == "-" { vec![] } else { numbers(hurting) }));
+            state.place_castle(&castle).unwrap();
+
+            let size = |u: &BattleUnit| (u.id, armies[usize::from(u.side == Side::Defender)][u.slot.unwrap()].unwrap().1 as u8);
+            let sizes: Vec<_> = state.units().iter().map(size).collect();
+            let attackers = [Formation::Loose, Formation::Tight, Formation::Square][formation.parse::<usize>().unwrap()];
+            state.deploy_initial([attackers, Formation::behind_walls_of(castle.level)], &sizes).expect(case);
+            let places: Vec<String> = state
+                .units()
+                .iter()
+                .map(|u| {
+                    let corner = state.exact_corner(u.position.unwrap());
+                    let in_tower = state.tower_of(u.id).is_some();
+                    inside += usize::from(in_tower);
+                    format!("{},{},{}", corner.0, corner.1, u8::from(in_tower))
+                })
+                .collect();
+            assert_eq!(places.join(" "), expected, "{case}");
+            count += 1;
+        }
+        assert_eq!((count, inside), (200, 165));
     }
 }
