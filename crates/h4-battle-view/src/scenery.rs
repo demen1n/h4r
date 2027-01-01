@@ -59,6 +59,8 @@ pub struct SceneryPart {
 
 /// A scenery model: its pictures and its segments for the battlefield grid.
 pub struct Scenery {
+    /// The obstacle type of the model (`h4_rules::battlefield::OBSTACLE_TYPE_NAMES`).
+    pub kind: u16,
     /// The middle of the whole model, in cells from its origin. All its pieces are raised
     /// like the ground there (`237940`).
     pub middle: (f32, f32),
@@ -109,6 +111,7 @@ pub fn load_scenery(res: &Resources, name: &str, shadow: bool) -> Result<Scenery
     }
     let [rows, columns] = model.header.properties.map(f32::from);
     Ok(Scenery {
+        kind: model.header.resolved_type(),
         middle: (rows / 2., columns / 2.),
         parts,
         collision: PlacedObstacle::all_segments(&model)?,
@@ -119,9 +122,15 @@ pub fn load_scenery(res: &Resources, name: &str, shadow: bool) -> Result<Scenery
     })
 }
 
-/// Draw one frame of a scenery piece whose model origin is at `at` (battlefield pixels).
+/// Draw a scenery piece whose model origin is at `at` (battlefield pixels), its animation
+/// going round and round.
 pub fn draw_part(part: &SceneryPart, at: Vec2, origin: Vec2, scale: f32, elapsed: f32) {
-    let index = (elapsed * part.fps) as usize % part.frames.len();
+    draw_part_frame(part, (elapsed * part.fps) as usize % part.frames.len(), at, origin, scale);
+}
+
+/// Draw one frame of a scenery piece, or its last one.
+pub fn draw_part_frame(part: &SceneryPart, index: usize, at: Vec2, origin: Vec2, scale: f32) {
+    let index = index.min(part.frames.len() - 1); // a part always has a picture
     let pos = origin + (at + part.anchor + part.offset + vec2(part.area.left as f32, part.area.top as f32)) * scale;
     draw_texture_ex(&part.frames[index], pos.x, pos.y, WHITE, DrawTextureParams {
         dest_size: Some(vec2(part.area.width() as f32, part.area.height() as f32) * scale),

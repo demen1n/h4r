@@ -50,7 +50,7 @@ return modify_damage(sum, target, ranged, moved, luck)
    0x1c — `giantslayer`, 0x2b — `melee_giantslayer`, 0x35 — `ranged_giantslayer`.
 3. **Стена замка между бойцами** (раньше здесь ошибочно стояла «удача»): множитель
    `m = {1.0, 1.25, 1.5, 2.0}[obj->[+0x60]]`, `obj = [this+0xa18]` — поле боя (таблица
-   double по VA 0x97cb68, rva 17b8f0; `+0x60` — видимо, уровень замка, #74). Аргумент — ответ
+   double по VA 0x97cb68, rva 17b8f0; `+0x60` — уровень замка, `decomp/siege.md`). Аргумент — ответ
    `1701f0` (центр бьющего → центр цели, `battle::wall_line`, `decomp/melee_attack.md`):
    1 (стена, линия к большим x) — `dmg = trunc(m * dmg)`, 2 (к меньшим x) — `dmg = trunc(dmg / m)`.
    В коде — `damage::AcrossWall`, `WALL_MULTIPLIERS`. Удача — только у цели при приёме урона
@@ -105,8 +105,7 @@ cdecl: (attacker, number, target, already_dealt, dmg).
 ## Что не хватает для полной картины
 
 - Как настоящий удар собирает бросок, модификаторы и `finalize_damage` (`attack.cpp`).
-- Игровые названия слота `+0x40` цели и эффекта 0x8c; кто ставит поле боя `[+0x60]` (сила
-  стены, #74).
+- Игровые названия слота `+0x40` цели и эффекта 0x8c.
 - Структура `t_abstract_creature` (`+0x198`/`+0x408`/`+0x354` — что-то про полученный урон).
 - Сверка с известными формулами сообщества (Equilibris `equilibris.chm`, `Skill_Guide.pdf`).
 

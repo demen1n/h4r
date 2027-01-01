@@ -190,7 +190,7 @@ impl Heights {
 
     /// Bring every corner of a river's tiles to the base height, and what is around down or
     /// up to it (`185fa0`).
-    fn flatten_river(&mut self, ground: &BattleGround) {
+    pub(super) fn flatten_river(&mut self, ground: &BattleGround) {
         for row in 0..ROWS {
             let (start, end) = tile_bounds(row);
             for col in start..end {
@@ -201,6 +201,20 @@ impl Heights {
                     if ground.tile(corner.0, corner.1).is_some() {
                         self.level(ground, corner, BASE);
                     }
+                }
+            }
+        }
+    }
+
+    /// Bring the ground under a castle part to the base height (`1619a0`): `position` and the
+    /// size in cells as [`super::siege::CastlePart`] has them.
+    pub(super) fn flatten_under(&mut self, ground: &BattleGround, position: (i32, i32), size: [u8; 2]) {
+        // Two cells of 16 units to a tile; the last vertex is the one behind the part.
+        let end = |from: i32, cells: u8| (from + i32::from(cells) * 16 + 0x1f) >> 5;
+        for row in position.0 >> 5..=end(position.0, size[0]) {
+            for col in position.1 >> 5..=end(position.1, size[1]) {
+                if ground.tile(row, col).is_some() {
+                    self.level(ground, (row, col), self.base());
                 }
             }
         }

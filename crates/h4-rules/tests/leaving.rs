@@ -15,7 +15,7 @@ use h4_state::map::{AdventureMap, Content, Door, MapObject, ObjectId};
 use h4_state::town::{BuildingSet, Town, DWELLINGS};
 use h4_state::{Color, GameState, Player, Pos};
 
-const BARE: BattleFiles = BattleFiles { scenery: None, spells: None, footprint: &|_| Ok(4) };
+const BARE: BattleFiles = BattleFiles { scenery: None, spells: None, footprint: &|_| Ok(4), castle: None };
 const SHACKLES: usize = 169;
 
 /// 0: a sturdy fighter for 100 gold, 1: a weak one for 10.

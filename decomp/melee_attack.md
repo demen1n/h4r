@@ -185,8 +185,8 @@ strike(retaliator, attacker, true, true)
 закрытых воротах (`+0x340`, `1c0570`) останавливает её: ответ 1, если линия идёт к большим x,
 2 — к меньшим; дошла до конца — 0. В `1edf30` 1 умножает урон на `m`, 2 делит
 (`decomp/damage.md`). `1e4930` проверяет именно 2. Порт — `battle::wall_line::wall_between`,
-выполнен в Unicorn (`tools/testbench/wall_line.py`, 300 полей, 2976 линий). Замков в
-состоянии боя нет (#74), поэтому удар пока передаёт 0.
+выполнен в Unicorn (`tools/testbench/wall_line.py`, 300 полей, 2976 линий). Бой спрашивает
+её при каждом ударе (`BattleState::across_wall`, `decomp/siege.md`).
 
 ## После удара (`16ea60`)
 

@@ -21,6 +21,7 @@ use super::initiative::{
 use super::luck::{apply_target_luck, TargetLuck};
 use super::melee::RetaliationFlag;
 use super::outcome::{BattleResult, Left};
+use super::siege::Siege;
 use super::summoning::Summon;
 use super::unit_effects::{stays_on_dead, UnitEffect};
 use super::wounds;
@@ -38,7 +39,7 @@ use crate::random::{CombatDice, CombatRandom};
 use crate::spells::SpellTable;
 
 /// Version of our JSON fixture, not the original game's saved-battle format.
-pub const SNAPSHOT_VERSION: u32 = 19;
+pub const SNAPSHOT_VERSION: u32 = 20;
 
 /// Stable within one battle. Also the occupant ID in the collision grid and the
 /// ID passed to combat dice. IDs are never vector indices or adventure army IDs.
@@ -502,6 +503,14 @@ pub enum CombatEvent {
     Vanished {
         unit: UnitId,
     },
+    /// The castle gate opens for a defender, and closes behind the last one.
+    GateOpened,
+    GateClosed,
+    /// A blow took so many hits from the gate.
+    GateStruck {
+        unit: UnitId,
+        damage: i32,
+    },
 }
 
 /// What `apply_damage` or `kill` did to a stack.
@@ -535,6 +544,8 @@ struct BattleData {
     sanctuary_pauses: [Option<SanctuaryPause>; 2],
     /// What angels and martyrs did and no report has yet; empty between actions.
     asides: VecDeque<Aside>,
+    /// The castle that is stormed (v20).
+    siege: Option<Siege>,
 }
 
 /// What the battlefield keeps for the morale of the two sides (index 0 attacker).
@@ -749,6 +760,7 @@ impl BattleState {
                 summons: Vec::new(),
                 sanctuary_pauses: [None; 2],
                 asides: VecDeque::new(),
+                siege: None,
             },
         };
         for unit in &mut state.data.units {
@@ -764,7 +776,7 @@ impl BattleState {
     /// empty log, as no rule reads it, so it can't be saved.
     pub(crate) fn with_other_dice(&self, trial: u32) -> BattleState {
         // Every field by name: `clone()` would copy the log and the old dice for nothing.
-        let BattleData { version, field, armies, units, turns, random, events: _, morale, spells, summons, sanctuary_pauses, asides } =
+        let BattleData { version, field, armies, units, turns, random, events: _, morale, spells, summons, sanctuary_pauses, asides, siege } =
             &self.data;
         BattleState {
             data: BattleData {
@@ -781,6 +793,7 @@ impl BattleState {
                 summons: summons.clone(),
                 sanctuary_pauses: *sanctuary_pauses,
                 asides: asides.clone(),
+                siege: siege.clone(),
             },
         }
     }
@@ -862,6 +875,13 @@ impl BattleState {
     /// For the other modules of the battle rules: they keep what `validate` checks.
     pub(super) fn unit_mut(&mut self, id: UnitId) -> Result<&mut BattleUnit, String> {
         self.data.units.iter_mut().find(|u| u.id == id).ok_or_else(|| "unknown battle unit".into())
+    }
+    /// The castle, for [`super::siege`].
+    pub(super) fn siege_state(&self) -> &Option<Siege> {
+        &self.data.siege
+    }
+    pub(super) fn siege_state_mut(&mut self) -> &mut Option<Siege> {
+        &mut self.data.siege
     }
     pub(super) fn sanctuary_pauses(&self) -> &[Option<SanctuaryPause>; 2] {
         &self.data.sanctuary_pauses
@@ -1811,6 +1831,13 @@ impl BattleState {
         {
             return Err("battle field does not have the standard geometry".into());
         }
+        let sound = |siege: &Siege| {
+            let gate = siege.gate.as_ref();
+            (1..=3).contains(&siege.level) && gate.is_none_or(|g| g.hits > 0 && (0..=g.hits).contains(&g.lost))
+        };
+        if !data.siege.as_ref().is_none_or(sound) {
+            return Err("invalid castle".into());
+        }
         if !data.field.object_flags_match_occupants() {
             return Err("battle field cell flags disagree with the objects in the cells".into());
         }
@@ -2172,6 +2199,7 @@ impl BattleState {
                 | CombatEvent::Reinforced { unit, .. }
                 | CombatEvent::Rose { unit }
                 | CombatEvent::BodiesUsed { unit, .. }
+                | CombatEvent::GateStruck { unit, .. }
                 | CombatEvent::Vanished { unit } => ids.contains(unit),
                 CombatEvent::DamagePassed { unit, martyr, .. } => ids.contains(unit) && ids.contains(martyr),
                 CombatEvent::JoinedRound { entry } => ids.contains(&entry.unit),
@@ -2182,7 +2210,7 @@ impl BattleState {
                 CombatEvent::InitiativeStarted { state } => {
                     state.entries.iter().all(|entry| ids.contains(&entry.unit))
                 }
-                CombatEvent::Rolled { .. } => true,
+                CombatEvent::Rolled { .. } | CombatEvent::GateOpened | CombatEvent::GateClosed => true,
                 CombatEvent::Created { seed } => *seed == random.seed,
                 CombatEvent::MoraleStrength { .. } | CombatEvent::LossPenalty { .. } => true,
             };

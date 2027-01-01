@@ -100,7 +100,7 @@ fn fight(known: &[&str], summoners: bool) -> Option<([usize; 256], usize, usize)
         let data = res.read(&format!("combat_actor.{name}.h4d")).map_err(|e| e.to_string())?;
         CombatActorModel::read(&data).map(|m| m.footprint_size()).map_err(|e| e.to_string())
     };
-    let files = BattleFiles { spells: Some(&spells), scenery: None, footprint: &footprint };
+    let files = BattleFiles { spells: Some(&spells), scenery: None, footprint: &footprint, castle: None };
 
     // Every spell that summons creatures knows which; the boat is not one of them.
     let summons: Vec<u8> = (0..spells::KEYWORDS.len() as u8)

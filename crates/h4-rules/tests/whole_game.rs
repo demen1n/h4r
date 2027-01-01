@@ -27,6 +27,7 @@ use h4_rules::random::GlobalRandom;
 use h4_rules::save::SavedGame;
 use h4_rules::skills;
 use h4_rules::spells::SpellTable;
+use h4_rules::battle::siege::read_parts;
 use h4_rules::standing;
 use h4_rules::tables::Tables;
 use h4_rules::turns;
@@ -63,6 +64,8 @@ struct Game<'a> {
     assaults: u32,
     /// How many times a hero won creatures over before a battle.
     persuaded: u32,
+    /// How many battles were for a castle.
+    sieges: u32,
 }
 
 impl Files {
@@ -78,7 +81,7 @@ impl Files {
         let setup = GameSetup { difficulty: 1, humans: Some(&[]), guards_stay: false };
         let mut state = new_game::from_map(map, &placements, &setup, &self.tables, &mut rng, footprint).unwrap();
         turns::begin_game(&mut state, &self.tables.creatures);
-        Game { files: self, state, rng, done: [0; 5], journeys: 0, ambushes: 0, assaults: 0, persuaded: 0 }
+        Game { files: self, state, rng, done: [0; 5], journeys: 0, ambushes: 0, assaults: 0, persuaded: 0, sieges: 0 }
     }
 }
 
@@ -101,11 +104,13 @@ impl Game<'_> {
             CombatActorModel::read(&data).map(|m| m.footprint_size()).map_err(|e| e.to_string())
         };
         let scenery = Some(SceneryFiles { models, weights, segments: &segments });
-        let files = BattleFiles { spells: Some(spells), scenery, footprint: &footprint };
+        let castle = |name: &str| read_parts(name, &|resource| res.read(resource).map_err(|e| e.to_string()));
+        let files = BattleFiles { spells: Some(spells), scenery, footprint: &footprint, castle: Some(&castle) };
         let mut battle = MapBattle::begin(&self.state, attacker, defender, tables, &files, &mut self.rng).unwrap();
         while !battle.is_over() {
             battle.play_turn().unwrap();
         }
+        self.sieges += u32::from(battle.battle.siege().is_some());
         self.done[0] += 1;
         battle.finish(&mut self.state, tables).unwrap().winner == Some(attacker)
     }
@@ -245,11 +250,11 @@ fn beyond_the_lake_from_the_first_day_to_the_victory() {
             panic!("seed {seed}: nobody has won by day {}: {:?}", game.state.day, game.state.standing);
         };
         let [battles, built, hired, visits, heroes] = game.done;
-        println!("seed {seed}: team {team} wins on day {}: {battles} battles, {built} built, {hired} hired, {visits} visits, {heroes} heroes, {} journeys, {} attacked on the way, {} by neutral armies in their turn, creatures won over {} times", game.state.day, game.journeys, game.ambushes, game.assaults, game.persuaded);
+        println!("seed {seed}: team {team} wins on day {}: {battles} battles, {built} built, {hired} hired, {visits} visits, {heroes} heroes, {} journeys, {} attacked on the way, {} by neutral armies in their turn, creatures won over {} times, {} sieges", game.state.day, game.journeys, game.ambushes, game.assaults, game.persuaded, game.sieges);
         assert!(battles > 0 && hired > 0 && visits > 0);
 
         // the loaded game comes to the very same end
-        let mut again = Game { files: &files, rng: saved.rng(), state: saved.state, done: [0; 5], journeys: 0, ambushes: 0, assaults: 0, persuaded: 0 };
+        let mut again = Game { files: &files, rng: saved.rng(), state: saved.state, done: [0; 5], journeys: 0, ambushes: 0, assaults: 0, persuaded: 0, sieges: 0 };
         again.play_to(200);
         assert!(again.state == game.state, "seed {seed}: the loaded game went another way");
     }

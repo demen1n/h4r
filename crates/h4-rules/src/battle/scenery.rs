@@ -39,6 +39,9 @@ pub struct Scenery {
     /// Segments the obstruction pass took off the field to open the way to cut-off
     /// places (empty on a bridge, where the exe skips that pass).
     pub removed: Vec<u32>,
+    /// The parts of a castle, in the order of its file: models and places as in
+    /// [`super::siege::CastlePart`].
+    pub castle: Vec<(String, (i32, i32))>,
 }
 
 impl Scenery {
