@@ -231,6 +231,42 @@ fn a_town_grows_and_hires() {
     assert_eq!(gold(&g, 1), 1000);
 }
 
+/// The best creatures come first, and the money that is left goes to the simpler ones.
+#[test]
+fn all_dwellings_are_emptied_from_the_best_one() {
+    let tables = tables();
+    let last = building::DWELLING + 2;
+    let mut g = game();
+    let mut t = town(&[0, building::DWELLING, last]);
+    (t.population[0], t.population[2]) = (14 * POPULATION_UNIT, 3 * POPULATION_UNIT);
+    let id = put(&mut g, Some(0), Content::Town(t));
+    let best = towns::hire_price(&g, id, towns::resident(HAVEN, 2).unwrap(), &tables);
+    let squire = towns::hire_price(&g, id, SQUIRE, &tables);
+
+    // nothing can be paid for
+    g.player_mut(0).unwrap().resources = [0; 7];
+    assert_eq!(towns::hire_most(&mut g, id, &tables), Err(TownError::TooExpensive));
+    // enough for all of the best and for 4 squires
+    g.player_mut(0).unwrap().resources = [1000; 7];
+    g.player_mut(0).unwrap().resources[0] = 3 * best[0] + 4 * squire[0];
+    assert_eq!(towns::hire_most(&mut g, id, &tables), Ok([4, 0, 3, 0, 0, 0, 0, 0]));
+    assert_eq!(gold(&g, 0), 0);
+
+    // no slot for squires, but for the best there is: they stand there already
+    let mut full = g.garrison(id).unwrap().army.clone();
+    for slot in full.slots.iter_mut() {
+        if !matches!(slot, Some(Slot::Creatures(s)) if s.creature != SQUIRE) {
+            *slot = Some(Slot::Hero(Hero::new(0, true)));
+        }
+    }
+    towns::set_garrison(&mut g, id, full);
+    g.player_mut(0).unwrap().resources[0] = 9000;
+    assert_eq!(towns::hire_most(&mut g, id, &tables), Err(TownError::NoRoom));
+    towns::set_garrison(&mut g, id, Army::default());
+    assert_eq!(towns::hire_most(&mut g, id, &tables), Ok([10, 0, 0, 0, 0, 0, 0, 0]));
+    assert_eq!(towns::hire_most(&mut g, id, &tables), Err(TownError::NotEnoughCreatures));
+}
+
 /// Hired creatures join the garrison, walk out the same day and meet a tired army.
 #[test]
 fn troops_pass_between_garrison_and_army() {

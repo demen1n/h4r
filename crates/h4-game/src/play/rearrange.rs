@@ -1,5 +1,5 @@
 //! Rearranging armies in the open window: the army window, the garrison of a mine and the
-//! troops of a town or a dwelling. The rules are [`h4_rules::exchange`]; here the window follows
+//! troops of a town. The rules are [`h4_rules::exchange`]; here the window follows
 //! what has happened, and the map hears of it.
 
 use h4_rules::exchange::{leave_homeless, Exchange, Place, Row};
@@ -66,15 +66,13 @@ impl Play {
             (Some(Content::Mine { .. }), _) => {
                 Exchange::of_object(&self.state, object, army).map(|e| Window::Garrison { object, rows: Rows::new(e, (0, 0)) })
             }
-            // nobody guards a dwelling: the recruits join the army, or make room first
-            (Some(Content::Dwelling { .. }), Some(army)) => {
-                Exchange::of_army(&self.state, army).map(|e| Window::Troops { object, rows: Rows::new(e, (0, 0)) })
+            (Some(Content::Dwelling { .. }), _) => {
+                if let Err(e) = self.open_dwelling(object, 0, army) {
+                    self.message = e;
+                }
+                return;
             }
-            (Some(Content::Town(_)), _) => {
-                let exchange = Exchange::of_object(&self.state, object, army);
-                exchange.map(|e| Window::Town { town: object, rows: Rows::new(e, (0, 0)), described: None })
-            }
-            _ => Exchange::of_object(&self.state, object, army).map(|e| Window::Troops { object, rows: Rows::new(e, (0, 0)) }),
+            _ => Exchange::of_object(&self.state, object, army).map(|e| Window::Town { town: object, rows: Rows::new(e, (0, 0)), told: None }),
         };
         self.show_rows(window);
     }
@@ -111,9 +109,9 @@ impl Play {
         }
     }
 
-    /// The hero that the army window shows.
+    /// The hero that the army window or the one of a town's troops shows.
     pub(super) fn hero_shown(&self) -> Option<(ArmyId, usize)> {
-        let Some(Window::Army(rows)) = &self.window else { return None };
+        let Some(Window::Army(rows) | Window::Troops { rows, .. }) = &self.window else { return None };
         let (row, slot) = rows.shown;
         let army = rows.exchange.army(&self.state, row)?;
         matches!(army.army.slots.get(slot)?, Some(Slot::Hero(_))).then_some((army.id, slot))
@@ -342,7 +340,8 @@ mod tests {
     use h4_rules::random::GlobalRandom;
     use h4_rules::tables::Tables;
     use h4_state::army::{Army, Hero};
-    use h4_rules::towns::building;
+    use h4_rules::objects::STOCK_UNIT;
+    use h4_rules::towns::{self, building, TownError, POPULATION_UNIT};
     use h4_state::map::{AdventureMap, Door, MapObject};
     use h4_state::town::{BuildingSet, Town};
     use h4_state::{GameState, Player, Pos};
@@ -350,6 +349,7 @@ mod tests {
     use super::*;
     use crate::actor_view::Actors;
     use crate::armies::ArmyLooks;
+    use crate::hire_window::{Offer, Told};
 
     /// The windows of a small game without objects: a hero, 20 pikemen and 5 crossbowmen at
     /// (4, 4) and 10 pikemen beside them. Needs the game's files for the figures.
@@ -376,6 +376,38 @@ mod tests {
     fn creatures(res: &Resources) -> Vec<h4_rules::creatures::CreatureStats> {
         let data = res.read("table.creatures.h4d").unwrap();
         h4_rules::creatures::from_table(&h4_formats::table::Table::read(&data, "creatures").unwrap()).unwrap()
+    }
+
+    fn town_with(built: &[usize]) -> Town {
+        Town {
+            name: String::new(),
+            town_type: 0,
+            built: BuildingSet::of(built),
+            forbidden: BuildingSet::default(),
+            built_today: false,
+            days_to_hero: 0,
+            days_to_vortex: 0,
+            population: Default::default(),
+            guild: Vec::new(),
+        }
+    }
+
+    /// A building of the player at (4, 3), with the first army at its door.
+    fn put(play: &mut Play, content: Content) -> ObjectId {
+        let tile = |col| Pos { level: 0, row: 4, col };
+        play.state.add_object(MapObject {
+            id: ObjectId(0), // given when it is added
+            model: String::new(),
+            type_name: String::new(),
+            at: tile(3),
+            size: (1, 1),
+            owner: Some(0),
+            map_index: None,
+            blocks: Vec::new(),
+            doors: vec![Door { outside: tile(4), inside: tile(3) }],
+            sworn: false,
+            content,
+        })
     }
 
     fn rows(play: &Play) -> Rows {
@@ -415,40 +447,16 @@ mod tests {
     #[test]
     fn the_windows_of_a_town_lead_back_to_it() {
         with_play(|mut play, [first, _]| {
-            let town = Town {
-                name: String::new(),
-                town_type: 0,
-                built: BuildingSet::of(&[building::TAVERN]),
-                forbidden: BuildingSet::default(),
-                built_today: false,
-                days_to_hero: 0,
-                days_to_vortex: 0,
-                population: Default::default(),
-                guild: Vec::new(),
-            };
-            let tile = |col| Pos { level: 0, row: 4, col };
-            let town = play.state.add_object(MapObject {
-                id: ObjectId(0), // given when it is added
-                model: String::new(),
-                type_name: "town".into(),
-                at: tile(3),
-                size: (1, 1),
-                owner: Some(0),
-                map_index: None,
-                blocks: Vec::new(),
-                doors: vec![Door { outside: tile(4), inside: tile(3) }],
-                sworn: false,
-                content: Content::Town(town),
-            });
+            let town = put(&mut play, Content::Town(town_with(&[building::TAVERN, building::DWELLING])));
             play.open_object(town, Some(first));
             assert!(matches!(play.window, Some(Window::Town { .. })));
             // what a building is for is told over the town
             play.window_order(WindowOrder::Describe(building::TAVERN));
-            assert!(matches!(play.window, Some(Window::Town { described: Some(building::TAVERN), .. })));
+            assert!(matches!(play.window, Some(Window::Town { told: Some(Told::Building(building::TAVERN)), .. })));
             play.step_back();
-            assert!(matches!(play.window, Some(Window::Town { described: None, .. })));
+            assert!(matches!(play.window, Some(Window::Town { told: None, .. })));
             // each window goes back to the town, and the town to the map
-            for order in [WindowOrder::Buildings, WindowOrder::Troops, WindowOrder::Tavern] {
+            for order in [WindowOrder::Buildings, WindowOrder::Troops, WindowOrder::HireAll, WindowOrder::OpenDwelling(0), WindowOrder::Tavern] {
                 play.window_order(order);
                 let window = play.window.expect("it is open");
                 assert_eq!(window.within_town(&play.state), Some(town), "{order:?}");
@@ -462,6 +470,134 @@ mod tests {
             play.window_order(WindowOrder::Troops);
             play.window_order(WindowOrder::Close);
             assert!(play.window.is_none());
+        });
+    }
+
+    fn gold(play: &Play) -> i32 {
+        play.state.players[0].resources[0]
+    }
+
+    #[test]
+    fn creatures_are_hired_in_the_fort_and_in_a_dwelling() {
+        with_play(|mut play, [first, _]| {
+            play.tables.creature_costs = vec![[100, 0, 0, 0, 0, 0, 0]; h4_rules::creatures::KEYWORDS.len()];
+            let mut town = town_with(&[building::DWELLING, building::DWELLING + 2]);
+            (town.population[0], town.population[2]) = (20 * POPULATION_UNIT, 4 * POPULATION_UNIT);
+            let town = put(&mut play, Content::Town(town));
+            let garrison = |play: &Play| play.state.garrison(town).map(|a| a.id).expect("somebody is hired");
+            play.open_object(town, Some(first));
+
+            // from the town to one dwelling: as many are offered as can be paid for
+            play.window_order(WindowOrder::OpenDwelling(0));
+            let count_offered = |play: &Play| match play.window {
+                Some(Window::Hire(offer)) => offer.count,
+                other => panic!("{other:?}"),
+            };
+            assert_eq!(count_offered(&play), 10);
+            play.window_order(WindowOrder::Amount(50));
+            assert_eq!(count_offered(&play), 10);
+            play.window_order(WindowOrder::Amount(3));
+            play.window_order(WindowOrder::Agree);
+            assert_eq!((count(&play, garrison(&play), 0), gold(&play)), (3, 700));
+            // back in the town, where they are shown
+            assert!(matches!(play.window, Some(Window::Town { told: None, .. })));
+            assert_eq!(rows(&play).shown, (0, 0));
+
+            // from the fort, and back to it
+            play.window_order(WindowOrder::HireAll);
+            play.window_order(WindowOrder::OpenDwelling(2));
+            play.step_back();
+            assert!(matches!(play.window, Some(Window::HireAll { told: None, .. })));
+            play.window_order(WindowOrder::OpenDwelling(2));
+            play.window_order(WindowOrder::Amount(1));
+            play.window_order(WindowOrder::Agree);
+            assert!(matches!(play.window, Some(Window::HireAll { told: None, .. })));
+            // all the others: first the better ones
+            play.window_order(WindowOrder::HireMost);
+            assert!(matches!(play.window, Some(Window::HireAll { told: Some(Told::Hired([3, 0, 3, 0, 0, 0, 0, 0])), .. })));
+            assert_eq!(gold(&play), 0);
+            play.step_back();
+            play.window_order(WindowOrder::HireMost);
+            assert!(matches!(play.window, Some(Window::HireAll { told: Some(Told::NobodyHired(TownError::TooExpensive)), .. })));
+            play.step_back();
+            // nobody can be paid: the window opens, but there is nothing to agree to
+            play.window_order(WindowOrder::OpenDwelling(0));
+            assert_eq!(count_offered(&play), 0);
+            play.window_order(WindowOrder::Agree);
+            assert_eq!(count_offered(&play), 0);
+            play.step_back();
+            play.step_back();
+            assert!(matches!(play.window, Some(Window::Town { .. })));
+
+            // a double click on a member shows all about it, and closing leads back
+            play.window_order(WindowOrder::ShowMember((1, 6)));
+            assert!(matches!(play.window, Some(Window::Troops { .. })));
+            assert_eq!(play.hero_shown(), Some((first, 6)));
+            play.window_order(WindowOrder::Spells);
+            assert!(matches!(play.window, Some(Window::Book { .. })));
+            play.window_order(WindowOrder::OtherPage);
+            assert!(matches!(play.window, Some(Window::Troops { .. })));
+            play.step_back();
+            assert!(matches!(play.window, Some(Window::Town { .. })));
+        });
+    }
+
+    #[test]
+    fn a_town_tells_why_nobody_can_be_hired() {
+        with_play(|mut play, _| {
+            let town = put(&mut play, Content::Town(town_with(&[])));
+            play.open_object(town, None);
+            play.window_order(WindowOrder::HireAll);
+            assert!(matches!(play.window, Some(Window::Town { told: Some(Told::NoDwellings), .. })));
+            play.step_back();
+
+            // seven heroes leave no room
+            let hero = || Some(Slot::Hero(Hero::new(0, true)));
+            towns::set_garrison(&mut play.state, town, Army { slots: std::array::from_fn(|_| hero()), ..Army::default() });
+            if let Some(Content::Town(t)) = play.state.object_mut(town).map(|o| &mut o.content) {
+                t.built = BuildingSet::of(&[building::DWELLING]);
+                t.population[0] = POPULATION_UNIT;
+            }
+            play.window_order(WindowOrder::OpenDwelling(0));
+            assert!(matches!(play.window, Some(Window::Town { told: Some(Told::NoRoom(_)), .. })));
+            play.step_back();
+            play.window_order(WindowOrder::HireAll);
+            play.window_order(WindowOrder::OpenDwelling(0));
+            assert!(matches!(play.window, Some(Window::HireAll { told: Some(Told::NoRoom(_)), .. })));
+            play.step_back();
+            play.window_order(WindowOrder::HireMost);
+            assert!(matches!(play.window, Some(Window::HireAll { told: Some(Told::NobodyHired(TownError::NoRoom)), .. })));
+        });
+    }
+
+    #[test]
+    fn a_dwelling_of_the_map_has_the_same_window() {
+        with_play(|mut play, [first, _]| {
+            let pikeman = h4_rules::creatures::KEYWORDS.iter().position(|k| *k == "pikeman").unwrap();
+            let dwelling = put(&mut play, Content::Dwelling { creature: pikeman, stock: 12 * STOCK_UNIT });
+            play.open_object(dwelling, Some(first));
+            assert!(matches!(play.window, Some(Window::Hire(Offer { count: 12, .. }))));
+            // scripts hire without the buttons, and the window stays
+            play.window_order(WindowOrder::Hire { dwelling: 0, count: Some(5) });
+            assert!(matches!(play.window, Some(Window::Hire(Offer { count: 7, .. }))));
+            play.window_order(WindowOrder::Agree);
+            assert_eq!((play.window, count(&play, first, 0)), (None, 32));
+            // nobody is left
+            play.open_object(dwelling, Some(first));
+            assert!(matches!(play.window, Some(Window::Notice { told: Told::Empty(_), .. })));
+            play.step_back();
+            assert_eq!(play.window, None);
+
+            // a full army without pikemen
+            if let Some(Content::Dwelling { stock, .. }) = play.state.object_mut(dwelling).map(|o| &mut o.content) {
+                *stock = STOCK_UNIT;
+            }
+            let army = &mut play.state.army_mut(first).unwrap().army;
+            army.slots = std::array::from_fn(|i| Some(Slot::Creatures(Stack { creature: pikeman + 1 + i, count: 1 })));
+            play.open_object(dwelling, Some(first));
+            assert!(matches!(play.window, Some(Window::Notice { told: Told::NoRoom(_), .. })));
+            play.window_order(WindowOrder::Troops);
+            assert!(matches!(play.window, Some(Window::Army(_))));
         });
     }
 
