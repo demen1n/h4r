@@ -181,7 +181,8 @@ pub struct Bonus {
 pub struct Bonuses {
     /// In the order they came.
     pub list: Vec<Bonus>,
-    /// Spells that will be on it when the next battle begins (row of `table.Spells`).
+    /// Spells that lie on it (row of `table.Spells`): those of fountains work in the next
+    /// battle, and some work on the map (`h4_rules::map_magic::ON_THE_MAP`).
     pub spells: BTreeSet<u8>,
 }
 

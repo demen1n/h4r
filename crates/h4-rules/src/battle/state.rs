@@ -33,6 +33,7 @@ use crate::effects::effect;
 use crate::artifact_effects::{self, Does};
 use crate::hero_stats::{stats_of_hero, HeroStats};
 use crate::heroes::combat_model_name;
+use crate::map_magic;
 use crate::random::{CombatDice, CombatRandom};
 use crate::spells::SpellTable;
 
@@ -835,7 +836,7 @@ impl BattleState {
                 let Some(id) = self.units().iter().find(|u| (u.side, u.slot) == (side, Some(slot))).map(|u| u.id) else {
                     continue; // a dead hero
                 };
-                for &spell in &bonuses.spells {
+                for &spell in bonuses.spells.iter().filter(|s| !map_magic::ON_THE_MAP.contains(s)) {
                     // None of the spells that come this way depends on its strength.
                     self.add_effect(id, spell, 0)?;
                 }
