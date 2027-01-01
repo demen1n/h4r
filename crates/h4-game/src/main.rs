@@ -10,8 +10,11 @@
 //! mouse: left click — show the way there with arrows (green as far as the army gets today, red
 //! from there on), a second click on the same tile — walk there / attack / enter; right drag —
 //! scroll; wheel — zoom. `H4_SHOW_PATH=0`: one click sends the army, and there are no arrows
+//! the frame: a click on the minimap shows that place; one on an army or a town of the lists
+//! selects it, a second one opens its hero or the town; the buttons do what the keys do
 //! keys: arrows/WASD — scroll, -/= — zoom, Space — centre on the army, Tab — next army, U — surface/underground,
-//! Enter — the army goes on to where it was told to go, E — end turn, T — next town, F5 — save, F9 — load
+//! Enter — the army goes on to where it was told to go, E — end turn, T — next town, F5 — save, F9 — load,
+//! F1 — the keys on screen
 //! in a town: click a building to build it, a creature's +1 or +all to hire, a member to move it
 //! between the garrison and the army at the door (with Shift half of it); B — the other page,
 //! O — the garrison marches out, Esc — close
@@ -34,6 +37,8 @@ mod fonts;
 mod hero_window;
 mod leave_window;
 mod magic_window;
+mod map_panel;
+mod minimap;
 mod mover;
 mod object_view;
 mod path_arrows;
@@ -60,6 +65,7 @@ use h4_formats::archive::{data_dir, Resources};
 use h4_formats::adv_object::ObjectModel;
 use h4_formats::map::MapFile;
 use h4_formats::table::Table;
+use h4_formats::terrain::{TILE_HEIGHT, TILE_WIDTH};
 use h4_rules::encounter::Approach;
 use h4_rules::leaving::Leaving;
 use h4_rules::new_game::{self, Footprint, GameSetup};
@@ -67,7 +73,7 @@ use h4_rules::placement::{place_random_objects, Setup};
 use h4_rules::random::GlobalRandom;
 use h4_rules::tables::Tables;
 use h4_state::army::{Army, Hero, Slot, Stack, Errand, Patrol};
-use h4_state::map::{Content, ObjectId};
+use h4_state::map::ObjectId;
 use h4_state::{GameState, Player};
 use h4_ui::{Align, Ink, Input, Screen, Ui};
 use macroquad::prelude::*;
@@ -78,7 +84,9 @@ use battle_screen::BattleOrder;
 use h4_rules::spells::KEYWORDS;
 use flags::Flags;
 use fog_view::FogView;
-use fonts::{Fonts, BAND, MARGIN};
+use fonts::{Fonts, BAND};
+use map_panel::{MapPanel, PanelOrder, PanelView};
+use minimap::{Land, Minimap};
 use mover::Mover;
 use object_view::{ObjectKind, Placed, Strip};
 use path_arrows::PathArrows;
@@ -91,15 +99,16 @@ use world::{Pos, Terrain, World};
 /// Until there is a menu to choose it: "intermediate" (see `GameState::difficulty`).
 const DIFFICULTY: usize = 1;
 
-/// Heights of the bands with text over the map, in interface units. The lower one has room
-/// for two lines, for narrow windows.
-const TOP: f32 = 108.;
-const BOTTOM: f32 = 40.;
+/// Space at both ends of the text over the map, in interface units: the dragons of the frame
+/// reach so far into it.
+const DRAGONS: f32 = 84.;
 
 /// What part of the map is on screen: `pos` is the map pixel at the window's top-left.
 pub struct Camera {
     pub pos: Vec2,
     pub zoom: f32,
+    /// The part of the window where the map is seen, within the frame.
+    pub view: Rect,
 }
 
 impl Camera {
@@ -111,8 +120,15 @@ impl Camera {
         s / self.zoom + self.pos
     }
 
+    /// The part of the map that is seen (map pixels).
+    fn seen(&self) -> Rect {
+        let corner = self.to_map(self.view.point());
+        let size = self.view.size() / self.zoom;
+        Rect::new(corner.x, corner.y, size.x, size.y)
+    }
+
     fn center_on(&mut self, p: Vec2) {
-        self.pos = p - vec2(screen_width(), screen_height()) / (2.0 * self.zoom);
+        self.pos = p - self.view.center() / self.zoom;
     }
 }
 
@@ -139,6 +155,11 @@ enum Order {
     NextArmy,
     NextLevel,
     NextTown,
+    /// A click on an army or a town of the lists, counted from 0.
+    ListArmy(usize),
+    ListTown(usize),
+    /// A click on the minimap where this tile is (column, row).
+    LookAt(i32, i32),
     ShowHero,
     Save,
     Load,
@@ -149,7 +170,8 @@ enum Order {
 }
 
 impl Order {
-    /// `col,row` (go there), `click COL ROW`, `send`, `end`, `tab`, `town`, `inspect` (a hero), `save`, `load` or `level`; in a battle `x,y`,
+    /// `col,row` (go there), `click COL ROW`, `send`, `end`, `tab`, `town`, `inspect` (a hero), `save`, `load` or `level`;
+    /// in the frame `army N`, `townlist N` (from 0) and `look COL ROW`; in a battle `x,y`,
     /// `x,y,melee`, `w`, `d`, `melee`, `auto`, `book` or `cast SPELL` (its keyword; a click then aims it),
     /// `retreat` or `surrender`, then `yes` or `no`; in a window `build N`, `hire DWELLING [COUNT]`,
     /// `give SLOT`, `take SLOT`, `out`, `page`, `gold`, `learn`, `hero SLOT`,
@@ -194,6 +216,12 @@ impl Order {
         if words[0] == "click" {
             let number = |i: usize| words.get(i)?.parse().ok();
             return Some(Order::ClickAt(number(1)?, number(2)?));
+        }
+        match words[0] {
+            "army" => return Some(Order::ListArmy(number(1)?)),
+            "townlist" => return Some(Order::ListTown(number(1)?)),
+            "look" => return Some(Order::LookAt(number(1)?.try_into().ok()?, number(2)?.try_into().ok()?)),
+            _ => {}
         }
         match s.trim() {
             "town" => Some(Order::NextTown),
@@ -298,6 +326,15 @@ impl MapView {
         self.objects.retain(|o| o.id.is_none_or(|id| state.object(id).is_some()));
     }
 
+    /// The rectangle that the diamond of tiles fills (map pixels, on flat ground). The minimap
+    /// shows just that.
+    fn land(&self, size: i32) -> Rect {
+        let (x, y) = self.iso.tile_corner(Pos { col: 0, row: 0 });
+        // the corners of the diamond are the middles of the edges of the square
+        let (w, h) = (size * TILE_WIDTH as i32 / 2, size * TILE_HEIGHT as i32 / 2);
+        Rect::new((x + (TILE_WIDTH as i32 - w) / 2) as f32, (y + h / 2) as f32, w as f32, h as f32)
+    }
+
     /// Where a figure shows (map pixels): its feet on the raised ground.
     fn feet(&self, f: &Mover) -> Vec2 {
         let feet = f.feet(&self.iso);
@@ -338,9 +375,7 @@ fn human_colors(map: &MapFile) -> Result<Option<Vec<h4_state::Color>>, String> {
 /// Whose flag an object shows: `None` if it isn't something to own, `Some(None)` if nobody
 /// owns it yet.
 fn flag_color(state: &GameState, id: ObjectId) -> Option<Option<h4_state::Color>> {
-    let o = state.object(id)?;
-    matches!(o.content, Content::Town(_) | Content::Mine { .. } | Content::Weekly { .. } | Content::Dwelling { .. })
-        .then_some(o.owner)
+    minimap::owner_shown(state.object(id)?)
 }
 
 /// A hero of the current player for trying things out, with some troops: a hero of the
@@ -491,11 +526,63 @@ fn log_new_message(play: &Play, last: &mut String) {
     }
 }
 
+/// What is written over the map: what has just happened, and what is under the mouse or, on
+/// demand, the keys.
+fn screen_text(play: &Play, level: u8, hover: Pos, in_map: bool, hint: Option<String>, show_keys: bool, zoom: f32) -> Vec<(String, Color)> {
+    let standing = windows::standing_line(&play.state);
+    let message = if standing.is_empty() || play.message.contains(&standing) {
+        play.message.clone()
+    } else {
+        format!("{}   [{standing}]", play.message)
+    };
+    let mut lines = vec![(message, YELLOW)];
+    if let Some(hint) = hint {
+        lines.push((hint, WHITE));
+    } else if in_map {
+        let under = play.what_is_at(hover).unwrap_or_default();
+        lines.push((format!("{},{}   {under}", hover.col, hover.row), LIGHTGRAY));
+    }
+    if show_keys {
+        let clicks = if play.two_clicks { "click: show the way, again: go there" } else { "click: go there" };
+        let keys = format!(
+            "{clicks}   enter: go on   tab: next army   T: town   H: hero   E: end turn   F5: save   F9: load   \
+             U: level   space: centre   right drag / arrows: scroll   wheel / - =: zoom"
+        );
+        lines.push((keys, LIGHTGRAY));
+        lines.push((format!("{}   level {level}   zoom x{zoom:.2}   {} fps", play.status(), get_fps()), LIGHTGRAY));
+    }
+    lines.retain(|(text, _)| !text.trim().is_empty());
+    lines
+}
+
+/// Write lines over the upper edge of the map, on a dark band so they read over trees and snow.
+fn draw_lines(screen: &Screen, fonts: &Fonts, map: Rect, lines: &[(String, Color)]) {
+    let width = (map.w - 2. * DRAGONS).max(1.);
+    let heights = lines.iter().map(|(text, _)| fonts.text.lines(text, width) as f32 * fonts.text.line_height());
+    let heights: Vec<f32> = heights.collect();
+    if lines.is_empty() {
+        return;
+    }
+    screen.fill(Rect::new(map.x, map.y, map.w, heights.iter().sum::<f32>() + 18.), BAND);
+    // below the tails of the dragons
+    let mut y = map.y + 14.;
+    for ((text, color), height) in lines.iter().zip(heights) {
+        fonts.text.draw_in(screen, text, Rect::new(map.x + DRAGONS, y, width, height), Align::Left, Ink::light(*color));
+        y += height;
+    }
+}
+
 fn window_conf() -> Conf {
+    // H4_WINDOW=1024x768: another size of the window, in points
+    let size = std::env::var("H4_WINDOW").ok().and_then(|s| {
+        let (width, height) = s.split_once('x')?;
+        Some((width.trim().parse().ok()?, height.trim().parse().ok()?))
+    });
+    let (window_width, window_height) = size.unwrap_or((1280, 800));
     Conf {
         window_title: "Heroes IV — adventure map prototype".into(),
-        window_width: 1280,
-        window_height: 800,
+        window_width,
+        window_height,
         high_dpi: true,
         ..Default::default()
     }
@@ -503,7 +590,7 @@ fn window_conf() -> Conf {
 
 /// The tile in the middle of the screen, for what is heard there.
 fn middle(view: &MapView, camera: &Camera) -> Pos {
-    view.relief.pick(&view.iso, camera.to_map(vec2(screen_width(), screen_height()) / 2.))
+    view.relief.pick(&view.iso, camera.to_map(camera.view.center()))
 }
 
 #[macroquad::main(window_conf)]
@@ -580,6 +667,12 @@ async fn main() {
         }
     }
 
+    let lands = |map: Option<&MapFile>, state: &GameState| match map {
+        Some(map) => Land::of_map(map, state),
+        None => Land::flat(state),
+    };
+    let mut minimap = Minimap::new(lands(real_map.as_ref().map(|(map, _)| map), &state));
+    let mut panel = MapPanel::load(&res).unwrap_or_else(give_up("the frame of the map"));
     let battle_data = BattleData::load(&res).unwrap_or_else(give_up("battle data"));
     // H4_SOUND_VOLUME, H4_MUSIC_VOLUME=0..100, H4_MUTE=1; silent with H4_SCREENSHOT
     let mut audio = Audio::start(&dir, Settings::from_env());
@@ -612,13 +705,14 @@ async fn main() {
 
     // Start zoom picked by eye against the original running under Wine on a Retina Mac:
     // 1.28 looks closest; zoom 1 is too small, 2 too coarse.
-    let mut camera = Camera { pos: Vec2::ZERO, zoom: 1.28 };
+    let map_view = |panel: &MapPanel, screen: &Screen| screen.to_window(panel.map_area(screen));
+    let mut camera = Camera { pos: Vec2::ZERO, zoom: 1.28, view: map_view(&panel, &ui.screen) };
     let map_center = vec2(view.iso.width as f32, view.iso.height as f32) / 2.0;
     camera.center_on(play.selected_figure().map_or(map_center, |f| view.feet(f)));
     play.wants_focus = false;
     // H4_OVERVIEW=1: start zoomed out over the whole map (handy with H4_SCREENSHOT)
     if std::env::var("H4_OVERVIEW").is_ok() {
-        camera.zoom = (screen_width() / view.iso.width as f32).min(screen_height() / view.iso.height as f32);
+        camera.zoom = (camera.view.w / view.iso.width as f32).min(camera.view.h / view.iso.height as f32);
         camera.center_on(map_center);
     }
     let mut drag_from: Option<Vec2> = None;
@@ -633,12 +727,16 @@ async fn main() {
     let mut orders: Vec<Order> = std::env::var("H4_ORDERS").map_or(Vec::new(), |s| s.split(';').filter_map(Order::parse).collect());
     orders.reverse(); // taken from the back
     let mut last_message = String::new();
+    // a town the camera goes to, once its level is on screen
+    let mut town_to_show: Option<h4_state::Pos> = None;
+    let mut show_keys = false;
 
     loop {
         let dt = get_frame_time();
         time += dt;
         let mouse = Vec2::from(mouse_position());
         ui.begin(Screen::current(), Input::read());
+        camera.view = map_view(&panel, &ui.screen);
 
         // an army of the player has gone to another level
         if let Some(level) = play.level_wanted {
@@ -686,11 +784,28 @@ async fn main() {
 
         show_mouse(true); // a battle has its own
 
-        // the text lies over the map: a click on it is not a click on the map
+        // the frame lies over the map: a click on it is not a click on the map
         let window_open = play.window.is_some();
-        if !window_open {
-            ui.cover(ui.screen.top_band(TOP));
-            ui.cover(ui.screen.bottom_band(BOTTOM));
+        let land = view.land(play.state.map.size);
+        let seen = camera.seen();
+        let (corner, size) = ((seen.point() - land.point()) / land.size(), seen.size() / land.size());
+        let person = eyes::person(&play.state).filter(|_| !play.changes_seats());
+        // in a computer's turn the selected army may be the computer's
+        let own = |id: &h4_state::army::ArmyId| person.is_some() && play.state.army(*id).is_some_and(|a| a.owner == person);
+        let panel_view = PanelView {
+            person,
+            selected: play.selected().filter(own),
+            level: view.level,
+            on_screen: Rect::new(corner.x, corner.y, size.x, size.y),
+            can_order: !play.busy() && !play.is_over(),
+        };
+        let wheel = mouse_wheel().1;
+        let in_map = camera.view.contains(mouse);
+        let mut panel_order = None;
+        if window_open {
+            panel.rest();
+        } else {
+            panel_order = panel.input(&mut ui, &play.state, &panel_view, wheel);
         }
 
         // scrolling and zoom
@@ -709,7 +824,7 @@ async fn main() {
         }
         camera.pos += scroll * 700.0 * dt / camera.zoom;
         if is_mouse_button_pressed(MouseButton::Right) {
-            drag_from = Some(mouse);
+            drag_from = in_map.then_some(mouse);
         }
         if is_mouse_button_down(MouseButton::Right) {
             if let Some(from) = drag_from {
@@ -717,7 +832,8 @@ async fn main() {
                 drag_from = Some(mouse);
             }
         }
-        let wheel = mouse_wheel().1;
+        // beside the map the wheel scrolls the lists
+        let wheel = if in_map { wheel } else { 0. };
         let zoom_by = if is_key_pressed(KeyCode::Equal) || wheel > 0.0 {
             1.25
         } else if is_key_pressed(KeyCode::Minus) || wheel < 0.0 {
@@ -762,7 +878,8 @@ async fn main() {
                 play.window_order(order);
             }
         }
-        if (!window_open && key(KeyCode::U) || order == Some(Order::NextLevel)) && !play.busy() {
+        let other_level = panel_order == Some(PanelOrder::OtherLevel);
+        if (!window_open && key(KeyCode::U) || other_level || order == Some(Order::NextLevel)) && !play.busy() {
             if let Some((map, _)) = real_map.as_ref().filter(|(map, _)| map.header.levels > 1) {
                 match MapView::of_map(&res, map, &play.state, (view.level + 1) % map.header.levels) {
                     Ok(next) => {
@@ -801,6 +918,7 @@ async fn main() {
                     real_map = Some((map, saved.map));
                     view = loaded_view;
                     play.load(saved.state, rng, view.level, &actors, &looks);
+                    minimap.restart(lands(real_map.as_ref().map(|(map, _)| map), &play.state));
                 }
                 Err(e) => play.message = format!("not loaded: {e}"),
             }
@@ -812,10 +930,35 @@ async fn main() {
             Some(Order::EndTurn) => play.end_turn(),
             Some(Order::NextArmy) => play.select_next_anywhere(),
             Some(Order::NextTown) => play.open_town(),
+            Some(Order::ListArmy(n)) => panel_order = play.own_armies_anywhere().nth(n).map(|id| panel.click_army(id)),
+            Some(Order::ListTown(n)) => panel_order = play.own_towns().nth(n).map(|id| panel.click_town(id)),
+            Some(Order::LookAt(col, row)) => {
+                let at = h4_state::Pos { level: view.level, row, col };
+                panel_order = Some(PanelOrder::LookAt(minimap::place_of(at, &play.state.map)));
+            }
             Some(Order::ShowHero) => play.open_hero(),
             Some(Order::Window(order)) => play.window_order(order),
             Some(Order::Battle(_)) => log::warn!("order {order:?} skipped: there is no battle"),
             Some(Order::NextLevel | Order::Save | Order::Load) | None => {}
+        }
+        match panel_order {
+            Some(PanelOrder::LookAt(place)) => camera.center_on(land.point() + place * land.size()),
+            Some(PanelOrder::SelectArmy(id)) => play.select(id),
+            Some(PanelOrder::OpenArmy(_)) => play.open_hero(),
+            Some(PanelOrder::OpenHero { army, slot }) => play.open_hero_in(army, slot),
+            Some(PanelOrder::ShowTown(id)) => {
+                town_to_show = play.state.object(id).map(|o| h4_state::Pos { row: o.at.row + o.size.0 / 2, col: o.at.col + o.size.1 / 2, ..o.at });
+                play.level_wanted = town_to_show.map(|at| at.level).filter(|&level| level != view.level);
+            }
+            Some(PanelOrder::OpenTown(id)) => play.open_this_town(id),
+            Some(PanelOrder::Spells) => play.open_spells(),
+            Some(PanelOrder::SendOn) => play.send_on(),
+            Some(PanelOrder::EndTurn) => play.end_turn(),
+            // done above, where the key for it is
+            Some(PanelOrder::OtherLevel) | None => {}
+        }
+        if key(KeyCode::F1) {
+            show_keys = !show_keys;
         }
         let hover = view.relief.pick(&view.iso, camera.to_map(mouse));
         if key(KeyCode::T) {
@@ -854,7 +997,8 @@ async fn main() {
             }
         }
         // a script's camera follows the army it orders
-        if order.is_some_and(|o| o != Order::NextLevel) {
+        let looks_elsewhere = |o: &Order| matches!(o, Order::NextLevel | Order::LookAt(..) | Order::ListTown(_));
+        if order.is_some_and(|o| !looks_elsewhere(&o)) {
             play.wants_focus = true;
         }
         play.update(&res, &actors, &looks, dt);
@@ -865,6 +1009,9 @@ async fn main() {
             if let Some(f) = play.selected_figure() {
                 camera.center_on(view.feet(f));
             }
+        }
+        if let Some(at) = town_to_show.take_if(|at| at.level == view.level) {
+            camera.center_on(view.iso.tile_center(view_pos(at)));
         }
 
         // drawing: ground, object shadows, then everything upright from back to front
@@ -942,47 +1089,24 @@ async fn main() {
             Hover::Attack => Color::new(1.0, 0.6, 0.1, 0.9),
             Hover::Blocked => Color::new(1.0, 0.3, 0.3, 0.6),
         };
-        draw_diamond(&camera, iso, relief, hover, color);
-
-        // a dark band under the text, so it reads over trees and snow
-        let screen = &ui.screen;
-        let (top, bottom) = (screen.top_band(TOP), screen.bottom_band(BOTTOM));
-        screen.fill(top, BAND);
-        screen.fill(bottom, BAND);
-        fonts.title.draw(screen, &play.status(), vec2(MARGIN, 5.), Ink::light(WHITE));
-        let under = play.what_is_at(hover).unwrap_or_default();
-        let place = format!(
-            "level {level} (U: switch)   tile {},{}   zoom x{:.2}   {} fps   {under}",
-            hover.col,
-            hover.row,
-            camera.zoom,
-            get_fps()
-        );
-        fonts.text.draw(screen, &place, vec2(MARGIN, 30.), Ink::light(LIGHTGRAY));
-        let standing = windows::standing_line(&play.state);
-        let message = if standing.is_empty() || play.message.contains(&standing) {
-            play.message.clone()
-        } else {
-            format!("{}   [{standing}]", play.message)
-        };
-        fonts.text.draw(screen, &message, vec2(MARGIN, 50.), Ink::light(YELLOW));
-        let scene = Scene { res: &res, fonts: &fonts, state: &play.state, tables: &play.tables };
-        // the purse of whoever sits here: the computer's is its secret
-        let person = eyes::person(&play.state).filter(|_| !play.changes_seats());
-        if let Some(player) = person.and_then(|color| play.state.player(color)) {
-            window_art.draw_cost(&scene, screen, &player.resources, vec2(MARGIN, 72.));
+        if in_map {
+            draw_diamond(&camera, iso, relief, hover, color);
         }
-        let clicks = if play.two_clicks { "click: show the way, again: go there" } else { "click: go there" };
-        let keys = format!(
-            "{clicks}   enter: go on   tab: next army   T: town   H: hero   E: end turn   F5: save   F9: load   \
-             U: level   space: centre   right drag / arrows: scroll   wheel / - =: zoom"
-        );
-        let area = Rect::new(MARGIN, bottom.y + 4., bottom.w - 2. * MARGIN, bottom.h - 4.);
-        fonts.text.draw_in(screen, &keys, area, Align::Left, Ink::light(LIGHTGRAY));
+
+        // the frame, and over the upper edge of the map what has just happened
+        let screen = &ui.screen;
+        let scene = Scene { res: &res, fonts: &fonts, state: &play.state, tables: &play.tables };
+        let map_area = panel.map_area(screen);
+        let lines = screen_text(&play, *level, hover, in_map, panel.hint(), show_keys, camera.zoom);
+        draw_lines(screen, &fonts, map_area, &lines);
+        let mut marks = minimap::marks_of_objects(&play.state);
+        marks.extend(play.seen_armies());
+        minimap.update(play.eyes.sight(), marks);
+        panel.draw(screen, &scene, &panel_view, &mut minimap);
 
         if play.changes_seats() {
             let text = format!("{}, it is your turn: click or press Enter", play.whose_turn());
-            let middle = Rect::new(0., screen.size.y / 2. - 20., screen.size.x, 40.);
+            let middle = Rect::new(map_area.x, screen.size.y / 2. - 20., map_area.w, 40.);
             screen.fill(middle, BAND);
             fonts.title.draw_in(screen, &text, middle, Align::Center, Ink::light(WHITE));
         }

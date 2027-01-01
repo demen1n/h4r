@@ -145,8 +145,10 @@ The prototype can add a test army if the current player has none. One person pla
 | Control | Action |
 | --- | --- |
 | Left click | Show the selected army's way with arrows: green for today, red beyond. A second click on the same tile sends it there, to attack an enemy or enter a building too. On another army of yours, select it or exchange troops if it stands beside |
+| The frame | A click or a drag on the minimap shows that place. A click on an army or a town in the lists shows it, a second one opens its hero or the town. The buttons: the other level, spells, go on, end the turn; gray ones don't work yet |
 | Right drag; arrows / WASD | Pan the map |
-| Mouse wheel; `-` / `=` | Zoom |
+| Mouse wheel; `-` / `=` | Zoom; over a list the wheel scrolls it |
+| `F1` | Show the keys |
 | `Tab` | Select the next army |
 | `U` | Switch surface / underground (after movement finishes) |
 | `Space` | Center on the selected army |
@@ -185,9 +187,10 @@ Optional environment variables:
 | `H4_HUMANS=0,1` | Colors played by people, in turn at this computer; `all` for every color they may play. By default the first one |
 | `H4_START=col,row` | Place a test army near the given tile |
 | `H4_FOOTPRINTS=1` | Outline object footprints |
+| `H4_WINDOW=1024x768` | Size of the window, in points; the default is `1280x800` |
 | `H4_OVERVIEW=1` | Start with an overview of the map |
 | `H4_SCREENSHOT=out.png` | Capture a rendered frame and exit; requires a graphics environment |
-| `H4_ORDERS="10,30;end;tab;level"` | Execute scripted movement and turn commands; useful with screenshots. `10,30` sends the army there at once, `click 10 30` is one click of the mouse, `send` is `Enter`. Also `town`, `build N`, `hire DWELLING [COUNT]`, `give SLOT`, `take SLOT`, `exit N` (of a passage), `charm`, `diplomacy` or `close` (creatures want to change sides), `run`, `fight` or `quick` (an enemy wants to run), `out`, `page`, `gold`, `learn`, `hero SLOT`, `skill N`, `inspect`, `spells`, `bookmark N`, `turn PAGE`, `tavern`, `class N`, `gender`, `recruit`, `vortex`, `close`, `save`, `load`. In a battle: `x,y` (a cell), `w`, `d`, `auto`, `book`, `cast SPELL` (a click then aims it) |
+| `H4_ORDERS="10,30;end;tab;level"` | Execute scripted movement and turn commands; useful with screenshots. `10,30` sends the army there at once, `click 10 30` is one click of the mouse, `send` is `Enter`, `army N` and `townlist N` click in the lists (from 0), `look 10 30` on the minimap. Also `town`, `build N`, `hire DWELLING [COUNT]`, `give SLOT`, `take SLOT`, `exit N` (of a passage), `charm`, `diplomacy` or `close` (creatures want to change sides), `run`, `fight` or `quick` (an enemy wants to run), `out`, `page`, `gold`, `learn`, `hero SLOT`, `skill N`, `inspect`, `spells`, `bookmark N`, `turn PAGE`, `tavern`, `class N`, `gender`, `recruit`, `vortex`, `close`, `save`, `load`. In a battle: `x,y` (a cell), `w`, `d`, `auto`, `book`, `cast SPELL` (a click then aims it) |
 | `H4_SOUND_VOLUME=0..100` | Volume of sound effects in percent; the default is `100` |
 | `H4_MUSIC_VOLUME=0..100` | Volume of music in percent; the default is `100` |
 | `H4_MUTE=1` | No sound at all; `H4_SCREENSHOT` silences the program too |

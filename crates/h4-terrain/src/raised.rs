@@ -61,7 +61,7 @@ pub fn vertex_light(before: Option<i32>, here: i32, after: Option<i32>) -> i32 {
 /// Brightness of a pixel lit by `light` (1/32768), in sixteenths (rva `309520`):
 /// `(light + 256) >> 11`, plus a quarter step spread over a 2×2
 /// checkerboard by the parity of the pixel's x and y, so the steps don't show as bands.
-fn light_level(light: i32, x: i32, y: i32) -> i32 {
+pub fn light_level(light: i32, x: i32, y: i32) -> i32 {
     let rounded = light + 256;
     let (odd_x, odd_y) = (x & 1 == 1, y & 1 == 1);
     let extra = match (rounded >> 9) & 3 {

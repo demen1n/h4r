@@ -79,6 +79,11 @@ pub(crate) const TERRAIN_CLASSES: usize = 9;
 /// counts as water, lava as volcanic, ice as snow, magic grounds as grass or volcanic.
 pub(crate) const TERRAIN_CLASS: [usize; 19] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 0, 4, 5, 1, 1, 1, 4, 4, 1, 1];
 
+/// The ground 0..=8 a terrain id counts as, also for the pictures of towns in lists.
+pub fn terrain_class(terrain: u8) -> usize {
+    TERRAIN_CLASS.get(usize::from(terrain)).copied().unwrap_or(1)
+}
+
 /// Terrain id the placer refuses outright (RVA 209900). In the map enum this is
 /// "river"; whether combat cells use it the same way is not checked yet.
 const REJECTED_TERRAIN: u8 = 9;

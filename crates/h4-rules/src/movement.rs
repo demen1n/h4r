@@ -231,6 +231,15 @@ pub fn movement_left(army: &MapArmy, creatures: &[CreatureStats]) -> i32 {
         .unwrap_or(0)
 }
 
+/// What one member could still go today and could go in a whole day, as the frame of the map
+/// shows it (rva `24c810`; there divided by 100). A dead hero can't go anywhere.
+pub fn member_movement(army: &MapArmy, slot: usize, creatures: &[CreatureStats]) -> (i32, i32) {
+    let Some((i, member)) = living(&army.army).find(|&(i, _)| i == slot) else { return (0, 0) };
+    let k = modifier(&army.army, member, creatures);
+    let whole_day = f64::from(daily_movement(&army.army, i, member, creatures));
+    ((f64::from(army.movement_left[i]) * k) as i32, (whole_day * k) as i32)
+}
+
 /// Take `cost` points from every member (rva `241870`): each loses
 /// `cost / k` of its own movement, but not below 0.
 pub fn spend_movement(army: &mut MapArmy, creatures: &[CreatureStats], cost: i32) {

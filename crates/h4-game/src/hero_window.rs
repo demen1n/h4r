@@ -331,7 +331,7 @@ fn figure_name(hero: &Hero) -> Option<String> {
 
 /// The morale of a hero before a battle: what its army and its own artifacts give. Artifacts
 /// of other heroes, which may add to it, are counted when a battle starts.
-fn morale(hero: &Hero, army: &Army, tables: &Tables) -> i32 {
+pub fn morale(hero: &Hero, army: &Army, tables: &Tables) -> i32 {
     let own = |hero: &Hero| BASE_CLASSES.get(hero.class).map_or(0, |c| c.alignment);
     let members = army.slots.iter().flatten().filter_map(|member| {
         Some(match member {
