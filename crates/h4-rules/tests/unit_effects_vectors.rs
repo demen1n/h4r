@@ -13,18 +13,18 @@ fn effects_change_a_unit_as_in_the_exe() {
     for line in include_str!("unit_effects_vectors.tsv").lines().filter(|l| !l.starts_with('#')) {
         let (input, answer) = line.split_once(" -> ").unwrap();
         let input: Vec<&str> = input.split(' ').collect();
-        let n: Vec<i32> = input[..15].iter().map(|f| f.parse().unwrap()).collect();
+        let n: Vec<i32> = input[..16].iter().map(|f| f.parse().unwrap()).collect();
         let ids = |field: &str| -> Vec<u8> {
             field.split(',').filter(|id| *id != "-").map(|id| u8::from_str_radix(id, 16).unwrap()).collect()
         };
-        let (abilities, effects) = (ids(input[15]), ids(input[16]));
+        let (abilities, effects) = (ids(input[16]), ids(input[17]));
         let tenth = |n: i32| (f64::from(n) * 0.1) as f32;
 
         let around = Surroundings {
             attack: n[8],
             defense: n[9],
             footing: Footing { cover: n[12] == 1, mired: n[13] == 1 },
-            in_tower: false,
+            in_tower: n[15] == 1,
             at_sea: n[14] == 1,
         };
         let at_sea_speed = if n[14] == 1 { 2 } else { 0 };

@@ -935,12 +935,10 @@ impl BattleState {
     }
 
     pub(crate) fn can_deploy(&self, id: UnitId, position: UnitPosition) -> bool {
-        let free_tower = !self.tower_taken(id, position);
-        let position = self.in_tower(position);
         let Ok(obstacle) = unit_obstacle(id, position, true) else {
             return false;
         };
-        free_tower && obstacle.footprint.cells().all(|(dx, dy)| {
+        obstacle.footprint.cells().all(|(dx, dy)| {
             match (position.at.0.checked_add(dx), position.at.1.checked_add(dy)) {
                 (Some(x), Some(y)) => !self.data.field.is_blocked(x, y, Some(id.0)),
                 _ => false,
@@ -948,9 +946,33 @@ impl BattleState {
         })
     }
 
+    /// Put a unit into the cells it takes at a place. In a tower nobody looks who else stands on
+    /// the edge of it (`1f6670`).
+    fn occupy(&self, field: &mut BattlefieldGrid, id: UnitId, position: UnitPosition, blocks: bool) -> Result<(), String> {
+        if self.tower_at(position).is_some() {
+            return field.add_obstacle(unit_obstacle(id, self.space_of(position), blocks)?).map_err(str::to_owned);
+        }
+        place_unit(field, id, position, blocks)
+    }
+
+    /// The same on the field of this battle, instead of what the unit took before.
+    fn reoccupy(&mut self, id: UnitId, position: UnitPosition, blocks: bool) -> Result<(), String> {
+        let mut field = self.data.field.clone();
+        field.remove_object(id.0);
+        self.occupy(&mut field, id, position, blocks)?;
+        self.data.field = field;
+        Ok(())
+    }
+
     /// Deployment can be revised before round one. Rejected placements leave
     /// both the old occupancy and the log untouched.
     pub fn deploy(&mut self, id: UnitId, position: UnitPosition) -> Result<(), String> {
+        // The game doesn't look who else starts in that tower.
+        self.deploy_beside(id, self.in_tower(position))
+    }
+
+    /// The same, but nobody gets into a tower who stands over the edge of it.
+    pub(super) fn deploy_beside(&mut self, id: UnitId, position: UnitPosition) -> Result<(), String> {
         if self.data.turns.round != 0 {
             return Err("deployment is closed after round one starts".into());
         }
@@ -960,13 +982,9 @@ impl BattleState {
             .iter()
             .position(|u| u.id == id)
             .ok_or("unknown battle unit")?;
-        if self.tower_taken(id, position) {
-            return Err("somebody is in this tower".into());
-        }
-        let position = self.in_tower(position);
         let mut field = self.data.field.clone();
         field.remove_object(id.0);
-        place_unit(&mut field, id, position, self.data.units[index].alive())?;
+        self.occupy(&mut field, id, position, self.data.units[index].alive())?;
         self.data.field = field;
         self.data.units[index].position = Some(position);
         // Whoever walks lets go of the one it holds (`16bad0`).
@@ -1002,14 +1020,16 @@ impl BattleState {
     pub(super) fn put(&mut self, id: UnitId, to: (i32, i32)) -> Result<(i32, i32), String> {
         let unit = self.unit(id).ok_or("unknown battle unit")?;
         let old = unit.position.ok_or("the unit is not on the field")?;
-        let position = UnitPosition { at: to, size: old.size };
-        if self.tower_taken(id, position) {
-            return Err("somebody is in this tower".into());
+        let door = UnitPosition { at: to, size: old.size };
+        // A wall beside a tower is in the way even of somebody who would then get into the
+        // tower (`1651e0`).
+        if !self.can_deploy(id, door) {
+            return Err("the place is taken or outside the field".into());
         }
-        let position = self.in_tower(position);
+        let position = self.in_tower(door);
         let mut field = self.data.field.clone();
         field.remove_object(id.0);
-        place_unit(&mut field, id, position, unit.alive())?;
+        self.occupy(&mut field, id, position, unit.alive())?;
         self.data.field = field;
         self.unit_mut(id)?.position = Some(position);
         Ok(old.at)
@@ -1151,11 +1171,11 @@ impl BattleState {
         let own = match mover {
             Some(id) => {
                 let at = self.unit(id).and_then(|u| u.position).ok_or("the mover is not on the field")?;
-                Some(at)
+                Some(self.space_of(at))
             }
             None => None,
         };
-        // A cell is the mover's when its footprint covers it.
+        // A cell is the mover's when it stands on it (all the cells of its tower are).
         let is_own = |cell: (i32, i32)| {
             own.is_some_and(|p| {
                 crate::battlefield::CombatFootprint { size: p.size }.contains(cell.0 - p.at.0, cell.1 - p.at.1)
@@ -1700,8 +1720,7 @@ impl BattleState {
         let position = self.unit(id).ok_or("unknown battle unit")?.position;
         if let Some(position) = position {
             // The same cells, now as a body that blocks nothing.
-            self.data.field.remove_object(id.0);
-            place_unit(&mut self.data.field, id, position, false)?;
+            self.reoccupy(id, position, false)?;
         }
         self.data.events.push(CombatEvent::Died { unit: id });
         self.clear_effects(id)?;
@@ -1735,8 +1754,7 @@ impl BattleState {
     /// hasn't acted in this round, it still can.
     pub(super) fn stand_up(&mut self, id: UnitId) -> Result<(), String> {
         let position = self.unit(id).and_then(|u| u.position).ok_or("nothing is left to raise")?;
-        self.data.field.remove_object(id.0);
-        place_unit(&mut self.data.field, id, position, true)?;
+        self.reoccupy(id, position, true)?;
         self.data.events.push(CombatEvent::Rose { unit: id });
         // If it is a hero, it helps the others again; and everybody's heroes help it.
         self.refresh_influence()?;
@@ -1763,15 +1781,12 @@ impl BattleState {
         stats: impl Fn(&BattleState, UnitId) -> Result<InitiativeStats, String>,
     ) -> Result<(), String> {
         let (id, position) = (unit.id, unit.position.ok_or("a new unit needs a place")?);
-        if self.tower_taken(id, position) {
-            return Err("somebody is in this tower".into());
-        }
         let position = self.in_tower(position);
         let unit = BattleUnit { position: Some(position), ..unit };
         if self.data.turns.round == 0 || self.unit(id).is_some() || !unit.summoned() {
             return Err("this unit can't join the battle now".into());
         }
-        place_unit(&mut self.data.field, id, position, unit.alive())?;
+        self.reoccupy(id, position, unit.alive())?;
         self.data.units.push(unit);
         self.unit_mut(id)?.update_abilities();
         self.log(CombatEvent::Appeared { unit: id, spell, position });
@@ -1935,11 +1950,14 @@ impl BattleState {
                     let id = UnitId(occupant.id);
                     if let Some(unit) = data.units.iter().find(|u| u.id == id) {
                         // The living block their cells and stand on free ones;
-                        // a body blocks nothing and others may stand over it.
+                        // a body blocks nothing and others may stand over it. Two can
+                        // share cells of a tower.
                         let alive = unit.alive();
                         if occupant.skip_blocking
                             || occupant.blocks != alive
-                            || (alive && data.field.is_blocked(x as i32, y as i32, Some(id.0)))
+                            || (alive
+                                && data.field.is_blocked(x as i32, y as i32, Some(id.0))
+                                && !self.is_in_a_tower(x as i32, y as i32))
                         {
                             return Err("battle unit occupies a blocked cell".into());
                         }
@@ -1954,6 +1972,7 @@ impl BattleState {
         for unit in &data.units {
             let expected = match unit.position {
                 Some(position) => {
+                    let position = self.space_of(position);
                     let obstacle = unit_obstacle(unit.id, position, unit.alive())?;
                     obstacle
                         .footprint

@@ -9,7 +9,7 @@
 use h4_formats::combat_object::{CombatHeaderEntry, CombatObjectHeader, OBSTACLE_TYPE_NAMES};
 use h4_formats::table::Table;
 use h4_rules::battlefield::{BattlefieldGrid, CellOccupant, CellSurface, CombatFootprint, PlacedObstacle};
-use h4_rules::obstacle_placement::{ObstaclePlacement, PlacerContext};
+use h4_rules::obstacle_placement::{ObstaclePlacement, PlacerContext, SiegeLayout};
 use h4_rules::obstruction::open_cut_off_areas;
 
 /// A small integer hash (xorshift-multiply). Any fixed formula would do; this
@@ -136,16 +136,21 @@ pub struct Scenario {
     pub context: PlacerContext,
 }
 
-/// `count` scenarios cycling through six kinds of fields (see `surface`).
+/// `count` scenarios cycling through six kinds of fields (see `surface`). From the 25th on
+/// there is a castle.
 pub fn scenarios(count: u32) -> Vec<Scenario> {
+    let castle = |index: u32| {
+        let castle_x = 48 + (pick(5, index, 0) % 6) as i32;
+        SiegeLayout { castle_x, gate: (castle_x - 2, 30 + (pick(5, index, 1) % 36) as i32) }
+    };
     (0..count)
         .map(|index| Scenario {
             index,
             seed: pick(3, index, 0) % 32768,
             context: PlacerContext {
                 all_water: index % 6 == 5,
-                on_bridge: index % 6 == 3,
-                siege: None,
+                on_bridge: index % 6 == 3 && index < 24,
+                siege: (index >= 24).then(|| castle(index)),
             },
         })
         .collect()

@@ -66,12 +66,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         for s in &scenarios {
             let c = s.context;
+            // Is there a castle, the row after its front wall, and the corner of its gate.
+            let castle = c.siege.map_or([0; 4], |s| [1, s.castle_x, s.gate.0, s.gate.1]);
             writeln!(
                 out,
-                "scenario {} {} {}",
+                "scenario {} {} {} {}",
                 s.seed,
                 u8::from(c.all_water),
-                u8::from(c.on_bridge)
+                u8::from(c.on_bridge),
+                castle.map(|n| n.to_string()).join(" ")
             )?;
             let grid = obstacle_case::field(s);
             for x in 0..grid.row_count() as i32 {

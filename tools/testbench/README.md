@@ -248,16 +248,19 @@ object creation (1772e0) is replaced by fixture objects, one per square segment
 of side gcd(w, h) of a blocking model, linked into the field's list +0x44c and
 the cells of their round footprints; removal (164080) unlinks and records them.
 The bench records the corner of every cleared 7x7 square, the path ends and
-the removed segments (24 synthetic scenarios: 99 paths, 361 segments).
+the removed segments (36 synthetic scenarios: 133 paths, 567 segments). The last 12
+are sieges: the placer gets the row after the wall and the gate (the real 177bc0 reads
+its corner); the walls themselves aren't on the field.
 Inputs come from
 `crates/h4-rules/examples/support/obstacle_case.rs` (synthetic) or the game.
-About two minutes for 24 scenarios. See `decomp/obstacle_placement.md`.
+About three minutes for 36 scenarios. See `decomp/obstacle_placement.md`.
 
 Open-field army deployment (#57): `deployment.py --exe bin/heroes4.exe --out PATH`
 records 156 fixtures from initializer `224270`, coordinate block `22dbb6..22dc07`
 native compaction dispatch `22dfbc..22e0cb` and pull helper `22e3b0`. Collision masks execute `1fc340`; occupancy, model sizes,
 height and move bookkeeping are fixture inputs. The full creature constructor,
-AI rearrangement, siege/tower and bridge contexts are outside this fixture.
+AI rearrangement and bridge contexts are outside this fixture; sieges are in
+`castle_deployment.py`.
 See `decomp/deployment.md` and `cargo test -p h4-rules --test deployment`.
 
 Combat morale (#61): `morale.py --exe bin/heroes4.exe --out
@@ -695,3 +698,31 @@ of the stacks are supplied values; who listens at all and the price aren't execu
 `tunnel_pairs.py`: which tunnels between the surface and the underground belong together
 (`6e790`, `decomp/passages.md`), 300 maps of 1 to 14 of them, many at equal distances. The list of
 the map's tunnels and their places are supplied values.
+
+## Sieges
+
+```sh
+for bench in castle_field castle_gate castle_towers castle_strikes castle_shelter castle_deployment; do
+  .venv/bin/python -I tools/testbench/$bench.py --exe bin/heroes4.exe \
+    --out crates/h4-rules/tests/${bench}_vectors.tsv
+done
+cargo test -p h4-rules --lib siege::vectors --locked
+```
+
+The rules of a siege (`decomp/siege.md` has a table of what confirms each). `siege_field.py` is
+the common part: a battlefield with the original geometry, cells, lists and round footprints, and
+fixture objects on it. The text of each bench lists what is supplied or replaced.
+
+- `castle_field.py`: 60 made-up castles put on the field by `1615a0` up to the obstacles (heights,
+  moat, rows, every cell); the level of a castle (`15af0`) and the name of its layout (`1605b0`).
+- `castle_gate.py`: 200 gates struck blow after blow, 300 damages, 14 widths, 500 scenes of opening
+  and closing, 300 lines of a blow through the gate.
+- `castle_towers.py`: 400 scenes of getting into a tower, the cells taken, leaving it; the
+  abilities it gives.
+- `castle_strikes.py`: places for a blow (`10c870`) from and at towers and at the gate, 400 cases.
+- `castle_shelter.py`: 400 area shots at units behind the wall or outside.
+- `castle_deployment.py`: where both armies start, 200 battles (`22d4b0`, `22da90`); about four
+  minutes.
+
+`castle_field.py` and `castle_deployment.py` take `--inputs FILE` with other castles, for example
+the game's own; such answers aren't stored.

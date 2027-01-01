@@ -13,8 +13,8 @@
 //! (spells, #8). The threat count of the shooter comes from
 //! [`BattleState::threats_against`] (`battle::threats`).
 
-use crate::abilities;
 use super::shooting::{shot_range_penalty, FireCell, FireField, FireStack, ShotInput};
+use super::siege::ABILITIES_IN_TOWER;
 use super::state::{BattleState, UnitId, UnitPosition};
 use super::Side;
 use crate::battlefield::FLAG_OBSTRUCTS_SHOTS;
@@ -109,7 +109,7 @@ impl BattleState {
         let field = BattleFire { state: self, effects: rules.effects };
         let mut abilities = (rules.abilities)(shooter);
         if self.tower_at(from).is_some() {
-            abilities.extend([abilities::LONG_RANGE, abilities::SIEGE_MACHINE]); // `1ed870`
+            abilities.extend(ABILITIES_IN_TOWER);
         }
         let threats = self.threats_against(shooter, rules.abilities, rules.effects)?.len();
         let input = ShotInput {

@@ -48,13 +48,16 @@ struct Part {
 
 impl Heights {
     pub fn flat(height: i32) -> Heights {
-        let rows = (0..VERTEX_ROWS)
-            .map(|row| {
-                let (start, end) = vertex_bounds(row);
-                vec![height; (end - start) as usize]
-            })
-            .collect();
-        Heights { rows }
+        Heights::formed(|_, _| height)
+    }
+
+    /// Every vertex as high as `height(row, column)` says.
+    pub(super) fn formed(height: impl Fn(i32, i32) -> i32) -> Heights {
+        let of_row = |row| {
+            let (start, end) = vertex_bounds(row);
+            (start..end).map(|col| height(row, col)).collect()
+        };
+        Heights { rows: (0..VERTEX_ROWS).map(of_row).collect() }
     }
 
     /// Height of the vertex at the upper corner of tile (`row`, `col`).

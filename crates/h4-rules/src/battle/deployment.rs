@@ -5,7 +5,6 @@ use super::state::{BattleState, UnitId, UnitPosition};
 use super::Side;
 use crate::abilities;
 use crate::effects::flag;
-use crate::spells::spells_of_creature;
 
 /// The three army formations stored at creature_array + 0x2c, and the one of defenders of a
 /// castle (`22d4b0`).
@@ -128,6 +127,11 @@ const STARTS: [[[(i32, i32); 7]; 2]; 5] = [
 const BACK_FROM_WALL: i32 = 4;
 
 impl Formation {
+    /// How defenders stand behind the walls of a castle of this level (`22d4b0`).
+    pub fn behind_walls_of(level: u8) -> Formation {
+        if level >= 3 { Self::InTowers } else { Self::BehindWalls }
+    }
+
     pub(crate) fn index(self) -> usize {
         match self {
             Self::Loose => 0,
@@ -219,14 +223,14 @@ impl BattleState {
     fn line_up_at_wall(&mut self, id: UnitId) -> Result<(), String> {
         let unit = self.unit(id).ok_or("unknown battle unit")?;
         let start = unit.position.ok_or("unit is not deployed")?;
-        // Shooters, heroes and creatures with spells that hurt (`22da90` asks for the flag).
-        let hurts = |&spell: &u8| self.spells().has(spell, flag::DAMAGE);
+        // Shooters, heroes and creatures known for a spell that hurts (`256d40`, `464ec0`).
+        let spells = self.spells();
+        let hurts = |creature| spells.usual_spell_of(creature).is_some_and(|spell| spells.has(spell, flag::DAMAGE));
         let shoots = unit.abilities().contains(&abilities::RANGED)
-            || unit.creature().is_none_or(|creature| spells_of_creature(creature).iter().any(hurts));
+            || unit.creature().is_none_or(hurts);
         let forward = |x: i32| UnitPosition { at: (start.at.0 + x, start.at.1), ..start };
-        // Towers don't block in the game, but only who starts in one or walks there gets in:
-        // here whoever is over a tower is in it, so the others stay beside it.
-        let fits = |x: i32| self.can_deploy(id, forward(x)) && self.tower_at(forward(x)).is_none();
+        // An empty tower isn't in the way, and who stops over its edge now doesn't get into it.
+        let fits = |x: i32| self.can_deploy(id, forward(x));
         // The field ends somewhere, so this does.
         let to_wall = (1..).take_while(|&x| fits(x)).last().unwrap_or(0);
         let place = if shoots {
@@ -235,7 +239,7 @@ impl BattleState {
             (to_wall - BACK_FROM_WALL..to_wall).find(|&x| fits(x)).unwrap_or(to_wall)
         };
         if place != 0 {
-            self.deploy(id, forward(place))?;
+            self.deploy_beside(id, forward(place))?;
         }
         Ok(())
     }
@@ -313,7 +317,7 @@ impl BattleState {
         if probe == old {
             return Ok(false);
         }
-        self.deploy(from, probe)?;
+        self.deploy_beside(from, probe)?;
         Ok(true)
     }
 }

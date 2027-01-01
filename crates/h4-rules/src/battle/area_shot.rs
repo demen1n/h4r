@@ -119,15 +119,15 @@ impl BattleState {
     }
 
     /// Everybody a shot falling on a point (1/16 of a cell) hits, in the order the damage is
-    /// rolled (`176870`). The front wall of a castle
-    /// shelters whoever is behind it from a shot that falls outside.
+    /// rolled (`176870`). The front wall of a castle shelters whoever is behind it from a shot
+    /// that falls outside.
     pub fn caught_in(&self, blast: Blast, point: (i32, i32)) -> Vec<UnitId> {
         let caught = |unit: &&BattleUnit| {
             let (Some(center), Some(position)) = (center_of(unit), unit.position) else { return false };
             let distance = distance_to_edge(center, i32::from(position.size), point);
             let spared = blast.fiery && distance > 0 && unit.abilities().contains(&abilities::FIRE_RESISTANCE);
             unit.alive() && !spared && !unit.has_effect(effect::SANCTUARY) && distance < blast.radius
-                && !self.is_sheltered(center, point)
+                && !self.is_sheltered(position, point)
         };
         self.units().iter().filter(caught).map(|u| u.id).collect()
     }

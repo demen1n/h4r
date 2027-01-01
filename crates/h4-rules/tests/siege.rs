@@ -234,7 +234,7 @@ fn a_tower_is_a_good_place_for_one_shooter() {
         let other = battle.units()[1].id;
         turn_of(&mut battle, other);
         let now = options(&battle).unwrap();
-        assert!(now.place_covering((35, 37)).is_none_or(|at| battle.tower_at(UnitPosition { at, size: 4 }).is_none()));
+        assert!(now.place_covering((35, 37)).is_none_or(|at| battle.tower_under(UnitPosition { at, size: 4 }).is_none()));
         perform(&mut battle, &now, Action::Defend).unwrap();
         // And out again, onto the ground.
         turn_of(&mut battle, them);

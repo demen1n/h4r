@@ -3,7 +3,8 @@
 
 Executes the real getters of a combat unit whole: attack (1edd20), defense (1f1a80),
 highest and lowest damage (1edcc0, 1edb70), speed (1ed620), luck (1efb00) and resistance
-to a school of magic (40c8c0), with the influence of heroes and the ground under the unit. Fixture boundaries: the numbers of the army member (its
+to a school of magic (40c8c0), with the influence of heroes, the ground under the unit and
+a tower of a castle around it. Fixture boundaries: the numbers of the army member (its
 virtual slots), "has this effect" (virtual +8 of the virtual base) and "has this ability"
 (+0x68) answer from the fixture; the school of a spell (465030) is the fixture's.
 See decomp/after_hit.md.
@@ -53,7 +54,7 @@ class Bench:
         return struct.unpack('<I', bytes.fromhex(self.o.call(rva, args, this=this, floating=True)))[0]
 
     def run(self, attack, defense, low, high, speed, own, school, stance, around, wards, effects):
-        aura_attack, aura_defense, aura_speed, aura_luck, cover, mired, at_sea = around
+        aura_attack, aura_defense, aura_speed, aura_luck, cover, mired, at_sea, in_tower = around
         o, uc = self.o, self.o.uc
         uc.mem_write(HEAP, bytes(0x5000))
         self.school = school
@@ -81,6 +82,7 @@ class Bench:
             o.word(UNIT + field, value)
         uc.mem_write(UNIT + 0xa4e, bytes([mired]))
         uc.mem_write(FIELD + 0x36c, bytes([at_sea]))
+        uc.mem_write(UNIT + 0x9bc, bytes([in_tower]))
         numbers = [self.bits(0x1edd20, (r,), STATS) for r in (0, 1)]
         numbers += [self.bits(0x1f1a80, (r,), UNIT + 0xc20) for r in (0, 1)]
         ints = [signed(int(o.call(rva, args, this=STATS))) for rva, args in (
@@ -97,7 +99,7 @@ def main():
     rng = random.Random(221)
     lines = ['# Buka 3.0 SHA-256 ' + reference.SHA256,
              '# attack defense (table) low high speed resistance school stance '
-             'aura(attack% defense% speed luck) cover mired sea abilities effects (hex) ->',
+             'aura(attack% defense% speed luck) cover mired sea tower abilities effects (hex) ->',
              '# attack melee, shot; defense melee, shot (f32 bits); low high speed luck resistance']
     sets = [[]] + [[e] for e in EFFECTS] + [rng.sample(EFFECTS, rng.randint(2, 9)) for _ in range(500)]
     for effects in sets:
@@ -106,10 +108,11 @@ def main():
         own, school, stance = rng.choice([0, 30, 50, 75, 100]), rng.randint(0, 5), rng.randint(0, 1)
         wards = [w for w in WARDS if rng.random() < (0.05 if w == 0x3f else 0.3)]
         # Every other case has heroes and special ground around the unit.
-        around = (0,) * 7
+        around = (0,) * 8
         if len(lines) % 2:
+            # Every third of those is in a tower: no more random numbers, the rest stays as it was.
             around = (rng.randint(0, 5) * 10, rng.randint(0, 5) * 10, rng.randint(0, 5), rng.randint(0, 5),
-                      rng.randint(0, 1), rng.randint(0, 1), rng.randint(0, 1))
+                      rng.randint(0, 1), rng.randint(0, 1), rng.randint(0, 1), int(len(lines) % 3 == 0))
             wards += [SEA_BONUS] * around[6]
         answer = bench.run(attack * 0.1, defense * 0.1, low, high, speed, own, school, stance, around, wards, effects)
         ids = [','.join('{:x}'.format(e) for e in group) or '-' for group in (wards, effects)]

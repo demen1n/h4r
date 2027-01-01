@@ -7,8 +7,8 @@
 Состояние: **перенесено и сверено** — `h4_rules::battle::attack_angles` (стенд
 `tools/testbench/attack_angles.py`, 400 случаев, `10c870` целиком). Подключено к
 `move_command::approach_and_attack` (клетка подхода должна быть в списке) и
-`attack_positions_against`. Ворота (цель из нескольких частей) и башни подключены, но с exe
-не сверены (`decomp/siege.md`).
+`attack_positions_against`. Ворота (цель из нескольких частей) и башни сверены отдельно:
+`castle_strikes.py`, 400 случаев (`decomp/siege.md`).
 
 ## Входы
 

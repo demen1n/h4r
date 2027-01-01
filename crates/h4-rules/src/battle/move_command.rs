@@ -227,7 +227,7 @@ pub fn search_for(
     if let Some(own) = state.tower_at(position) {
         let cells: Vec<_> = search.map.cells().map(|(at, _)| at).collect();
         for at in cells.into_iter().filter(|&at| at != position.at) {
-            if state.tower_at(UnitPosition { at, ..position }) == Some(own) {
+            if state.tower_under(UnitPosition { at, ..position }) == Some(own) {
                 if let Some(cell) = search.map.cell_mut(at) {
                     cell.flags &= !flags::REACHED;
                 }
@@ -407,6 +407,13 @@ pub(super) fn walk_toward(state: &mut BattleState, id: UnitId, search: &PathSear
     walk_to(state, id, search, to, rules)
 }
 
+/// The places of a path that the gate must be open at: who flies over it doesn't need that,
+/// only who lands in it (`16bad0`).
+pub(super) fn needs_open<'a>(path: &'a [(i32, i32)], rules: &MoveRules) -> &'a [(i32, i32)] {
+    let flies = rules.flies || rules.teleports;
+    path.last_chunk::<1>().filter(|_| flies).map_or(path, |last| last)
+}
+
 /// Move to a reached cell of a finished search (`16c300`). The unit ends up facing the
 /// way it went: a walker the direction of its last step (the walk animation turns it
 /// at every step to the direction in the path point, `3def70`); a flier or a teleporter
@@ -416,21 +423,19 @@ pub(super) fn walk_toward(state: &mut BattleState, id: UnitId, search: &PathSear
 /// point `16bad0` builds as cell · 16. A landing in a castle tower (`1f6610`) shifts the point.
 pub(super) fn walk_to(state: &mut BattleState, id: UnitId, search: &PathSearch, to: (i32, i32), rules: &MoveRules) -> Result<MoveReport, String> {
     let UnitPosition { at: from, size } = state.unit(id).and_then(|u| u.position).ok_or("the unit is not on the field")?;
-    if state.tower_of(id).is_some_and(|own| state.tower_at(UnitPosition { at: to, size }) == Some(own)) {
+    if state.tower_of(id).is_some_and(|own| state.tower_under(UnitPosition { at: to, size }) == Some(own)) {
         return Err("it is in this tower already".into());
     }
     let cost = search.map.cell(to).ok_or("the target is off the field")?.cost;
     let mut path = search.path_to(to).ok_or("the target cannot be reached")?;
     path.reverse();
     let facing = if rules.flies || rules.teleports {
-        let corner = |at| state.exact_corner(UnitPosition { at, size });
-        facing::straight(corner(from), corner(to))
+        let (from, to) = (UnitPosition { at: from, size }, UnitPosition { at: to, size });
+        facing::straight(state.exact_corner(from), state.exact_corner(state.in_tower(to)))
     } else {
         search.map.cell(to).expect("checked above").direction() as u8
     };
-    // Who flies over the gate doesn't need it open, only who lands in it.
-    let through = if rules.flies || rules.teleports { &path[path.len() - 1..] } else { &path[..] };
-    let opened_gate = state.open_gate_for(id, through);
+    let opened_gate = state.open_gate_for(id, needs_open(&path, rules));
     state.relocate(id, to, cost, facing)?;
     state.close_empty_gate();
     // In a tower it goes on to the middle.
@@ -467,11 +472,21 @@ pub(super) fn attack_positions_on(
     if state.is_cowed_by(attacker, target) {
         return Ok(Vec::new());
     }
+    let (attacker, target) = sides_of_a_strike(state, attacker, target, rules)?;
+    Ok(attack_positions(&search.map, attacker, target))
+}
+
+/// Two units as the list of places to strike from asks about them.
+pub(super) fn sides_of_a_strike(
+    state: &BattleState,
+    attacker: UnitId,
+    target: UnitId,
+    rules: &MoveRules,
+) -> Result<(AngleAttacker, AngleTarget), String> {
     let size = |id: UnitId| state.unit(id).and_then(|u| u.position).ok_or("the unit is not on the field");
     let has = |id: UnitId, effect| state.unit(id).is_some_and(|u| u.has_effect(effect));
     let (own, other) = (size(attacker)?, size(target)?);
-    Ok(attack_positions(
-        &search.map,
+    Ok((
         AngleAttacker {
             size: i32::from(own.size),
             movement: rules.movement,
