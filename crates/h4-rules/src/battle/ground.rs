@@ -12,10 +12,12 @@
 //! the rolls of the battle. Checked against the exe in Unicorn
 //! (`tools/testbench/battle_ground.py`). The hills are in [`super::ground_heights`], what is seen
 //! beside the field in a wide window in [`super::ground_beyond`]. Not here:
-//! the ready-made backdrops of sieges and bridges.
+//! the ready-made backdrops of bridges and ships. A siege has none: a castle stands on this
+//! same ground ([`BattleGround::make_room_for`]).
 
 use super::ground_beyond::Beyond;
 use super::ground_heights::{Heights, BASE};
+use super::siege::Castle;
 use h4_state::map::{terrain, AdventureMap};
 use h4_state::Pos;
 
@@ -29,6 +31,9 @@ pub const ROWS: i32 = 51;
 const GRASS: u8 = 1;
 pub const RIVER: u8 = 9;
 const ICE: u8 = 11;
+
+/// Rows of tiles of a moat.
+const MOAT_ROWS: i32 = 2;
 
 /// The bit of a cell's terrain byte that says "second kind" (`183780`). It only changes the
 /// picture; the rules look at the terrain id in the low five bits.
@@ -81,7 +86,7 @@ pub struct BattlePlace {
     pub at: Pos,
     /// The armies meet on a bridge.
     pub on_bridge: bool,
-    /// A town is attacked: no river crosses the field.
+    /// A castle is attacked: no river crosses the field.
     pub siege: bool,
 }
 
@@ -150,6 +155,23 @@ impl BattleGround {
         }
         ground.beyond = Beyond::from_map(map, place.at, center, &river, seed);
         ground
+    }
+
+    /// Level the ground for a castle and dig the moat of the better ones (`1615a0`): two rows
+    /// of tiles of river in front of the walls. The castle itself comes with
+    /// [`super::state::BattleState::place_castle`].
+    pub fn make_room_for(&mut self, castle: &Castle) {
+        // Taken out while the tiles are looked at, and put back.
+        let mut heights = std::mem::replace(&mut self.heights, Heights::flat(BASE));
+        for part in &castle.parts {
+            heights.flatten_under(self, part.position, part.size);
+        }
+        if castle.level > 1 {
+            let first = (castle.outer_row() + 1) >> 1;
+            self.fill((first, 0), (MOAT_ROWS, ROWS), GroundTile { terrain: RIVER, second_kind: false });
+            heights.flatten_river(self);
+        }
+        self.heights = heights;
     }
 
     /// Set the tiles of a rectangle that are on the field (`22c240`).

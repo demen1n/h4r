@@ -95,7 +95,7 @@ pub enum AcrossWall {
 }
 
 /// How much a wall changes the damage: the battlefield's field `+0x60` picks one of these
-/// (`17b8f0`, doubles at VA `0x97cb68`). Probably the castle's level; not traced yet (#74).
+/// (`17b8f0`, doubles at VA `0x97cb68`). It is the level of the castle ([`crate::battle::siege`]).
 pub const WALL_MULTIPLIERS: [f64; 4] = [1.0, 1.25, 1.5, 2.0];
 
 /// What the damage code needs to know about the attacking stack.

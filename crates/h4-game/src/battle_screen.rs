@@ -581,7 +581,7 @@ fn action_text(report: &ActionReport) -> Option<&'static str> {
         ActionReport::Waited => Some("combat_action.wait"),
         ActionReport::Defended => Some("combat_action.defend"),
         ActionReport::Moved(_) => None,
-        ActionReport::Struck(_) => Some("combat_action.melee_attack"),
+        ActionReport::Struck(_) | ActionReport::Gate(_) => Some("combat_action.melee_attack"),
         ActionReport::Shot(_) => Some("combat_action.ranged_attack"),
         ActionReport::Cast(_) => Some("combat_action.cast_spell"),
     }

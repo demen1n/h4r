@@ -13,6 +13,8 @@
 //! - `H4_GROUND=grass` — the ground under the field: grass, rough, swamp, volcanic, snow,
 //!   sand, dirt, subterranean. Several joined by `+` make a small map with a battle where
 //!   they meet, also with a river: `grass+snow`, `sand+river+dirt`;
+//! - `H4_CASTLE=life.castle` — the defender is in a castle: life, order, death, chaos, nature or
+//!   might, with a fort, citadel or castle;
 //! - `H4_AI=defender` (or `attacker`, `both`) — the sides the computer plays; a simple AI
 //!   of ours (`h4_rules::combat_ai`), not the game's. `H4_AI_LOG=1` prints its choices;
 //! - `H4_OBSTACLES=0` — no automatic obstacles;
@@ -36,7 +38,7 @@
 //! lists them (`h4_rules::abilities`), wherever the ported rules ask: flying, teleport,
 //! long weapon and hydra strike for moves, zones and threats; ranged for shooting; the
 //! retaliation and damage abilities; undead and mechanical for morale.
-//! What is not: no backdrop (#202), no sieges or bridges; abilities whose rules aren't
+//! What is not: no backdrop (#202), no bridges; abilities whose rules aren't
 //! ported do nothing; heroes have no artifacts; the
 //! draw order of units and scenery is our own (by the near corner), not the game's.
 
@@ -52,6 +54,7 @@ use h4_rules::battle::action::{next_turn, options, perform, ActionReport, Perfor
 use h4_rules::battle::berserk;
 use h4_rules::battle::ground::{BattleGround, BattlePlace, RIVER};
 use h4_rules::battle::scenery::Scenery;
+use h4_rules::battle::siege::Castle;
 use h4_rules::battle::start::{start, BattleFiles};
 use h4_rules::battle::state::{BattleState, CombatEvent};
 use h4_rules::battle::Side;
@@ -149,6 +152,15 @@ fn map_army(id: u32, owner: u8, stacks: &[Slot]) -> MapArmy {
     }
 }
 
+/// `H4_CASTLE`: the castle of this name from the game's files.
+fn parse_castle(files: &BattleFiles) -> Result<Option<Castle>, String> {
+    let Ok(name) = std::env::var("H4_CASTLE") else { return Ok(None) };
+    let level = ["fort", "citadel", "castle"].iter().zip(1..).find(|(kind, _)| name.ends_with(*kind));
+    let (_, level) = level.ok_or("H4_CASTLE: expected a name like life.fort, life.citadel or life.castle")?;
+    let read = files.castle.ok_or("no castles in the files")?;
+    Ok(Some(Castle { level, parts: read(&name)? }))
+}
+
 /// The ground of `H4_GROUND`: one name for the whole field, or several joined by `+` for a
 /// battle at a place of the map where they meet (`grass+snow`, `sand+river+dirt`).
 fn parse_ground(names: &str, seed: u32) -> Result<BattleGround, String> {
@@ -175,7 +187,7 @@ fn parse_ground(names: &str, seed: u32) -> Result<BattleGround, String> {
         }
     }
     let at = Pos { level: 0, row: MIDDLE, col: MIDDLE };
-    Ok(BattleGround::from_map(&map, BattlePlace { at, on_bridge: false, siege: false }, seed))
+    Ok(BattleGround::from_map(&map, BattlePlace { at, on_bridge: false, siege: std::env::var("H4_CASTLE").is_ok() }, seed))
 }
 
 /// The battle with its scenery placed and its stacks deployed as in a normal battle.
@@ -187,12 +199,13 @@ fn new_battle(res: &Resources, files: &BattleData, seed: u32) -> Result<(BattleS
     let (a, d) = spec.split_once(" vs ").ok_or("H4_ARMIES: expected \"<army> vs <army>\"")?;
     let (a, d) = (parse_army(a, &creatures)?, parse_army(d, &creatures)?);
 
-    let ground = parse_ground(&std::env::var("H4_GROUND").unwrap_or_else(|_| "grass".into()), seed)?;
+    let mut ground = parse_ground(&std::env::var("H4_GROUND").unwrap_or_else(|_| "grass".into()), seed)?;
 
     let with_scenery = std::env::var("H4_OBSTACLES").map_or(true, |v| v != "0");
     files.with_files(res, |files| {
         let files = BattleFiles { scenery: files.scenery.clone().filter(|_| with_scenery), ..*files };
-        start(&map_army(1, 0, &a), &map_army(2, 1, &d), &creatures, &ground, seed, &files)
+        let castle = parse_castle(&files)?;
+        start(&map_army(1, 0, &a), &map_army(2, 1, &d), &creatures, &mut ground, castle.as_ref(), seed, &files)
     })
     .map(|(battle, scenery)| (battle, scenery, ground))
 }
@@ -463,7 +476,7 @@ async fn main() {
                 break;
             }
         }
-        if orders.is_empty() && !ai_acts && !playing {
+        if orders.is_empty() && !ai_acts && !playing && !view.gate_moves() {
             frames_after_orders += 1;
             if frames_after_orders == 5 {
                 if let Some(path) = &screenshot {

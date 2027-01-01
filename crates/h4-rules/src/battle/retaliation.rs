@@ -44,6 +44,12 @@ pub struct Footprint {
     pub size: i32,
 }
 
+impl Footprint {
+    pub(super) fn center(&self) -> (i32, i32) {
+        super::shooting::footprint_center(self.position, self.size)
+    }
+}
+
 /// Can the stack shoot (rva `170780`): it has the `ranged` ability,
 /// no effect 0x2f, shots left, and nothing in the battlefield's threat map
 /// (`threats` is the number stored there for this stack; it seems to count

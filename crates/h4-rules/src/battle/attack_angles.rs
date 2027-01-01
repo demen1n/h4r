@@ -14,9 +14,8 @@
 //! 5. of two neighbours in the list (the last and the first are neighbours too) whose
 //!    angles differ by less than 12°, the one nearer to the target is dropped.
 //!
-//! Not supported yet: a target made of several parts (castle walls and gates: their
-//! candidates may coincide, and the order of equal entries depends on the exe's sort),
-//! and an attacker or a target standing in a castle tower (the exe then uses the tower's
+//! A gate is made of several parts ([`attack_positions_at`]); only the candidates of one part
+//! are verified. Not supported yet: an attacker or a target standing in a castle tower (the exe then uses the tower's
 //! footprint).
 
 use crate::battle::path::{flags, PathMap};
@@ -56,8 +55,8 @@ pub struct AngleTarget {
     pub position: (i32, i32),
     /// Footprint side in cells.
     pub size: i32,
-    /// Its virtual `+0x3c`: when true the reach is 0 (only touching positions). What the
-    /// slot means isn't known.
+    /// Its virtual `+0x3c`: when true the reach is 0 (only touching positions). Only a castle
+    /// gate says so.
     pub slot_3c: bool,
     /// Effect 0x89: the list is empty.
     pub effect_89: bool,
@@ -68,8 +67,23 @@ const NEAR_ANGLE: i32 = 12;
 
 /// Build the attack position list (`10c870`) from the attacker's searched path map.
 pub fn attack_positions(map: &PathMap, attacker: AngleAttacker, target: AngleTarget) -> Vec<AttackPosition> {
+    attack_positions_at(map, attacker, &[target])
+}
+
+/// The same for a target of several parts: a castle gate. The list may have a corner twice,
+/// with the angles to two parts.
+pub fn attack_positions_at(map: &PathMap, attacker: AngleAttacker, parts: &[AngleTarget]) -> Vec<AttackPosition> {
+    let mut list = Vec::new();
+    for part in parts {
+        add_candidates(&mut list, map, attacker, *part);
+    }
+    thin_out(list, attacker.movement)
+}
+
+/// Steps 1 and 2 of the list.
+fn add_candidates(list: &mut Vec<AttackPosition>, map: &PathMap, attacker: AngleAttacker, target: AngleTarget) {
     if attacker.effect_90 || target.effect_89 {
-        return Vec::new();
+        return;
     }
     let reach = if target.slot_3c {
         0
@@ -85,7 +99,6 @@ pub fn attack_positions(map: &PathMap, attacker: AngleAttacker, target: AngleTar
     let limit = target.size + 1 + 2 * reach;
     let farthest = reach * 16 + 8 + half + target.size * 8;
 
-    let mut list = Vec::new();
     for i in -attacker.size..limit {
         let x = corner.0 - reach + i;
         for j in -attacker.size..limit {
@@ -101,8 +114,12 @@ pub fn attack_positions(map: &PathMap, attacker: AngleAttacker, target: AngleTar
             }
         }
     }
-    // The exe's std::sort by (angle, row, column). Every corner appears once, so the
-    // keys are distinct and any sort gives the same order.
+}
+
+/// Steps 3 to 5 of the list.
+fn thin_out(mut list: Vec<AttackPosition>, movement: i32) -> Vec<AttackPosition> {
+    // The exe's std::sort by (angle, row, column). Every corner appears once for a part, so
+    // for one part the keys are distinct and any sort gives the same order.
     list.sort_by_key(|p| (p.angle, p.at.0, p.at.1));
     if list.len() < 2 {
         return list;
@@ -110,7 +127,7 @@ pub fn attack_positions(map: &PathMap, attacker: AngleAttacker, target: AngleTar
 
     // Keep only the positions reachable in the fewest turns. A movement of 0 would make
     // the exe divide by zero; here nothing is dropped then.
-    let turns = |p: &AttackPosition| (p.cost as i32).wrapping_sub(1).checked_div(attacker.movement);
+    let turns = |p: &AttackPosition| (p.cost as i32).wrapping_sub(1).checked_div(movement);
     let fewest = list.iter().filter_map(turns).fold(100, i32::min);
     list.retain(|p| turns(p).is_none_or(|t| t <= fewest));
 

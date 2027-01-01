@@ -119,6 +119,8 @@ pub mod obstacle_types {
     pub const WALL: i32 = 0x24;
     /// A castle gate: stops the line while it is closed.
     pub const GATE: i32 = 0x22;
+    /// A tower an archer can stand in.
+    pub const TOWER: i32 = 0x23;
 }
 
 /// A stack as the trace sees it. `Ref` is whatever the caller uses to name stacks.

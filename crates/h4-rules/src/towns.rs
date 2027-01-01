@@ -1,7 +1,7 @@
 //! Towns: what can be built, what it costs and needs, what a town earns, and hiring the
 //! creatures that live in it. From the exe, see `decomp/economy.md`.
 //!
-//! Not modelled: sieges (the garrison fights in the open field), caravans, taverns, mage
+//! Not modelled: caravans, taverns, mage
 //! guilds' spells and what the special buildings do.
 
 use h4_formats::map_body::TownBuildings;

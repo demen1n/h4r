@@ -11,6 +11,7 @@
 //! - the creature abilities and effects of each stack: the table has no ability
 //!   lists in `CreatureStats`, so the caller passes them in [`StackRules`].
 
+use crate::abilities;
 use crate::battle::after_hit::{poison_from_hit, resolve_hits, AfterHit, Hit};
 use crate::battle::area_strike::{others_struck, spread, Spread};
 use crate::battle::fire_field::{position_in_sixteenths, ShotRules};
@@ -209,10 +210,37 @@ fn fighter(state: &BattleState, id: UnitId, rules: &StackRules, ranged: bool) ->
 ///
 /// The exe passes the damage roll whether a castle wall stands between the two
 /// (`1701f0` from the striker's center to the victim's, [`crate::battle::wall_line`]).
-/// Castles aren't in the battle state yet (#74), so here it is always
-/// [`crate::damage::AcrossWall::No`], the default of [`HitOptions`].
-fn roll_strike(state: &mut BattleState, from: &Fighter, to: &Fighter, moved: i32) -> i32 {
-    roll_hit(state, from, to, HitOptions { moved, ..HitOptions::default() })
+fn roll_strike(state: &mut BattleState, from: &Fighter, to: &Fighter, moved: i32) -> Result<i32, String> {
+    let (start, end) = (footprint(state, from.id)?.center(), footprint(state, to.id)?.center());
+    let (across_wall, wall_multiplier) = state.across_wall(start, end);
+    Ok(roll_hit(state, from, to, HitOptions { moved, across_wall, wall_multiplier, ..HitOptions::default() }))
+}
+
+/// The damage of a blow on a castle gate with this ID, its middle (in 1/16 of a cell) and the
+/// hits it has left. The closed gate itself is a wall in the way.
+pub(super) fn roll_gate_blow(
+    state: &mut BattleState,
+    striker: UnitId,
+    (id, middle, left): (u32, (i32, i32), i32),
+    moved: i32,
+) -> Result<i32, String> {
+    let from = fighter(state, striker, &StackRules::of_unit(state, striker), false)?;
+    let (across_wall, wall_multiplier) = state.across_wall(footprint(state, striker)?.center(), middle);
+    let gate = Fighter {
+        id: UnitId(id),
+        attacker: from.attacker.clone(), // it never strikes
+        defender: Defender {
+            id,
+            // `23d420`
+            defense_basic: 1.,
+            defense_bonus: 1.,
+            abilities: vec![abilities::MECHANICAL],
+            warded_against: Vec::new(),
+            giant: false,
+            total_hit_points: left,
+        },
+    };
+    Ok(roll_hit(state, &from, &gate, HitOptions { moved, across_wall, wall_multiplier, ..HitOptions::default() }))
 }
 
 /// One blow up to the pending damage: the victim, then everybody else it reaches
@@ -229,12 +257,12 @@ fn blow(
 ) -> Result<Vec<Hit>, String> {
     let blocked = if matches!(spread(&from_rules.abilities), Some(Spread::Arc { .. })) { state.roll_block(to.id) } else { blocked };
     let others = others_struck(state, from.id, to.id, &from_rules.abilities);
-    let damage = roll_strike(state, from, to, moved);
+    let damage = roll_strike(state, from, to, moved)?;
     let mut hits = vec![melee_hit(state, from, to.id, damage, blocked)?];
     for id in others {
         let other = fighter(state, id, &StackRules::of_unit(state, id), false)?;
         let blocked = state.roll_block(id);
-        let damage = roll_strike(state, from, &other, moved);
+        let damage = roll_strike(state, from, &other, moved)?;
         hits.push(melee_hit(state, from, id, damage, blocked)?);
     }
     Ok(hits)
@@ -428,7 +456,7 @@ pub fn melee_attack(
 }
 
 /// "Can act" without the alive part (rva `155ea0`): none of the effects 0x0b, 0xba, 0x9a.
-fn can_act(state: &BattleState, id: UnitId, rules: &StackRules) -> bool {
+pub(super) fn can_act(state: &BattleState, id: UnitId, rules: &StackRules) -> bool {
     !with_effects(state, id, rules).effects.iter().any(|e| {
         *e == 0x0b || *e == retaliation_effects::INCAPACITATING_BA || *e == retaliation_effects::INCAPACITATING_9A
     })
@@ -518,7 +546,7 @@ pub struct ShotContext {
     pub target: StackRules,
     /// The distance penalty from [`crate::battle::shooting::shot_range_penalty`];
     /// 0 means the shot cannot be made. The caller supplies the battlefield view
-    /// that function needs (a field of the siege rules is not ported, #74).
+    /// that function needs.
     pub penalty: i32,
     /// The target's luck number for its luck roll (#66).
     pub target_luck: i32,
