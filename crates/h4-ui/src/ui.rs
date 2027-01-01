@@ -73,6 +73,21 @@ pub struct Response {
     pub focused: bool,
 }
 
+/// What happens at a place where things can be taken and dropped: [`Ui::drag_place`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DragResponse {
+    /// As of any other element. Dragging isn't a click.
+    pub response: Response,
+    /// What is being dragged from another place is over this one now.
+    pub over: Option<WidgetId>,
+    /// It was let go here in this frame.
+    pub dropped: Option<WidgetId>,
+}
+
+/// How far the mouse has to go with the button down before it drags, in units: a hand isn't
+/// quite still in a click.
+const DRAG_BEGINS: f32 = 5.;
+
 #[derive(Debug)]
 pub struct Ui {
     pub screen: Screen,
@@ -81,6 +96,10 @@ pub struct Ui {
     pointer_taken: bool,
     /// The element the mouse button went down on.
     held: Option<WidgetId>,
+    /// Where the button went down, in units.
+    pressed_at: Vec2,
+    /// The mouse has gone far enough since then.
+    dragging: bool,
     focus: Option<WidgetId>,
     /// Clickable elements in the order they were named: in this frame, and in the last one.
     named: Vec<WidgetId>,
@@ -94,6 +113,8 @@ impl Ui {
             input: Input::default(),
             pointer_taken: false,
             held: None,
+            pressed_at: Vec2::ZERO,
+            dragging: false,
             focus: None,
             named: Vec::new(),
             named_before: Vec::new(),
@@ -109,6 +130,11 @@ impl Ui {
         self.screen = screen;
         self.input = input;
         self.pointer_taken = false;
+        if self.input.pressed {
+            self.pressed_at = self.pointer();
+            self.dragging = false;
+        }
+        self.dragging |= self.held.is_some() && self.pointer().distance(self.pressed_at) >= DRAG_BEGINS;
         self.named_before = std::mem::take(&mut self.named);
         // an element that is gone from the screen can't keep the focus
         self.focus = self.focus.filter(|id| self.named_before.contains(id));
@@ -149,9 +175,14 @@ impl Ui {
 
     /// Something to click on: a button, a line of a list.
     pub fn clickable(&mut self, id: impl Into<WidgetId>, area: Rect) -> Response {
-        let id = id.into();
+        let inside = self.take_pointer(area);
+        self.element(id.into(), inside)
+    }
+
+    /// The same, if it is known already whether the mouse is on it.
+    fn element(&mut self, id: WidgetId, inside: bool) -> Response {
         self.named.push(id);
-        let hovered = self.take_pointer(area) && self.held.is_none_or(|held| held == id);
+        let hovered = inside && self.held.is_none_or(|held| held == id);
         if hovered && self.input.pressed {
             self.held = Some(id);
         }
@@ -159,6 +190,26 @@ impl Ui {
         let focused = self.focus == Some(id);
         let clicked = held && hovered && self.input.released || focused && self.input.activate;
         Response { hovered, held, clicked, focused }
+    }
+
+    /// An element that the mouse can drag something from and to, such as a place in an army.
+    /// What is there, and whether it may go, is the caller's business.
+    pub fn drag_place(&mut self, id: impl Into<WidgetId>, area: Rect) -> DragResponse {
+        let id = id.into();
+        let inside = self.take_pointer(area);
+        let mut response = self.element(id, inside);
+        let dragged = self.dragged();
+        if dragged == Some(id) {
+            response.clicked = false;
+        }
+        let over = dragged.filter(|&from| inside && from != id);
+        DragResponse { response, over, dropped: over.filter(|_| self.input.released) }
+    }
+
+    /// The element that the mouse drags something from now, also in the frame in which the
+    /// button is released.
+    pub fn dragged(&self) -> Option<WidgetId> {
+        self.held.filter(|_| self.dragging)
     }
 
     /// A button: how it looks now and whether it was clicked. A disabled one only hides what
@@ -263,6 +314,45 @@ mod tests {
         // pressed on the map, let go over a button: not a click on the button
         frame(&mut ui, press(ON_MAP));
         assert!(!frame(&mut ui, release(ON_OK)).0.clicked);
+    }
+
+    #[test]
+    fn things_are_dragged_from_place_to_place() {
+        let places = |ui: &mut Ui, input| {
+            ui.begin(screen(), input);
+            let places = (ui.drag_place("from", OK), ui.drag_place("to", CANCEL));
+            (places, ui.dragged())
+        };
+        let (from, to) = (WidgetId("from", 0), WidgetId("to", 0));
+        let mut ui = Ui::new(screen());
+        // a hand that trembles still clicks
+        places(&mut ui, press(ON_OK));
+        let ((first, _), dragged) = places(&mut ui, release(ON_OK + vec2(2., 1.)));
+        assert!(first.response.clicked && dragged.is_none());
+
+        places(&mut ui, press(ON_OK));
+        let ((first, second), dragged) = places(&mut ui, at(ON_MAP));
+        assert!(first.response.held && !first.response.hovered && second.over.is_none());
+        assert_eq!(dragged, Some(from));
+        let ((_, second), _) = places(&mut ui, at(ON_CANCEL));
+        assert_eq!((second.over, second.dropped), (Some(from), None));
+        assert!(!second.response.hovered);
+        let ((first, second), dragged) = places(&mut ui, release(ON_CANCEL));
+        assert_eq!((second.dropped, dragged), (Some(from), Some(from)));
+        assert!(!first.response.clicked && !second.response.clicked);
+        assert_eq!(places(&mut ui, at(ON_CANCEL)).1, None);
+
+        // brought back to where it was: neither dropped nor clicked
+        places(&mut ui, press(ON_CANCEL));
+        places(&mut ui, at(ON_OK));
+        let ((first, second), dragged) = places(&mut ui, release(ON_CANCEL));
+        assert!(!second.response.clicked && second.dropped.is_none() && first.dropped.is_none());
+        assert_eq!(dragged, Some(to));
+        // let go beside everything
+        places(&mut ui, press(ON_OK));
+        places(&mut ui, at(ON_MAP));
+        let ((first, second), _) = places(&mut ui, release(ON_MAP));
+        assert!(!first.response.clicked && second.dropped.is_none());
     }
 
     #[test]
