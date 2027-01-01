@@ -204,7 +204,7 @@ The foundation is done (#108): the `h4-ui` crate has interface units (a whole nu
 1. Window system: buttons are done (#110), next are scrolling, lists, right-click tooltips.
 2. The original's fonts and cp1251 text output: done (#24, #109).
 3. The adventure map frame: heroes and towns panel, resources, date, minimap: done (#114, #37, `decomp/map_window.md`).
-4. Screens: town, hero, spellbook, army exchange, kingdom overview, object dialogs.
+4. Screens: hero, spellbook and army exchange are done (#119, `decomp/army_exchange.md`); next are town, kingdom overview, object dialogs.
 5. Combat interface: panel, log, surrender/retreat, results.
 6. Main menu, map selection, settings.
 7. Screen resolutions: the original targets 800×600–1280×1024; we need scaling for modern and Retina displays without blur.
@@ -346,6 +346,7 @@ Real maps, the state model, the vertical slice and the minimal testbench already
 - [x] The interface foundation and fonts (#108, #109, #24): `h4-ui`, `h4_formats::font`, `decomp/font.md`
 - [x] Buttons, window layouts from the data, the battle panel and the results window (#110, #113, #115): `decomp/battle_window.md`
 - [x] The frame of the adventure map (#114) with the minimap (#37): the game's three frames, fitted to windows of any size; lists of armies and towns, the purse, the date, the selected army. Left: the menus, the kingdom overview and the marketplace behind the gray buttons (`decomp/map_window.md`)
+- [x] The army window (#119) and its rules (#87): one or two armies and garrisons are rearranged in the game's windows by dragging or clicking; stacks are divided by a number, a part of an army goes to a free tile beside it, heroes hand artifacts over (`h4_rules::exchange`, `decomp/army_exchange.md`; read in the exe, not executed). Left: the window in which a full army is sorted out (#400), the order of battle, artifacts left behind and carried by creatures
 - [x] Battle in a wide window: the land goes on beside the field instead of black bands (#378); ours, the original has no wide screens
 - [x] CI for macOS, Linux and Windows: build of all targets and tests without game data
 - [x] English and Russian READMEs, status table, map screenshots and a CI badge
