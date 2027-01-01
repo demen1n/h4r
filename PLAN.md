@@ -156,7 +156,7 @@ The result: a battle between two armies by the original rules, human against hum
 6. Creature abilities: 86 of them (the enum is already known), taken one at a time from `attack.cpp`, `combat_creature.cpp` and others. Which creature has which is known: no game table lists it, the exe builds the lists in a static initializer (`2545f0`, copied into the creature traits by `255d60`); `h4_rules::abilities::of_creature` holds them, read from the exe by `tools/testbench/creature_abilities.py` and checked in CI.
 7. Spells: numbers and flags from `table.Spells`, special ones as separate classes (`fireball.cpp`, `mass_spell.cpp`, `chain_lightning.cpp`…). A long tail that runs in parallel with the other stages.
 8. Heroes in combat: in Heroes IV they are regular combat participants with their own attacks.
-9. Siege: walls, gates, towers (#74). Battles for fortified towns are sieges: walls, moat, the gate that opens and breaks, defenders at the wall (#431), shooters in the towers (#223, `decomp/siege.md`). Walls and towers that hide the active unit or a target are translucent (#433). Not yet: garrisons with walls (#437).
+9. Siege: walls, gates, towers (#74). Battles for fortified towns are sieges: walls, moat, the gate that opens and breaks, defenders at the wall (#431), shooters in the towers (#223, `decomp/siege.md`). Its rules are checked by running the exe's code (#70). Walls and towers that hide the active unit or a target are translucent (#433). Not yet: garrisons with walls (#437).
 10. Battle outcome: losses, experience, resurrection, surrender and retreat.
 
 The combat rules live in the rules crate without graphics, so they can be run by the thousands in tests and compared with the original.

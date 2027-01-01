@@ -16,7 +16,7 @@
 //!
 //! A gate is made of several parts ([`attack_positions_at`]); only the candidates of one part
 //! are verified. A target in a castle tower is as big as the tower, and an attacker in one
-//! can also strike from there without leaving it; neither was executed.
+//! can also strike from there without leaving it (`castle_strikes.py`, 400 more cases).
 
 use crate::battle::path::{flags, PathMap};
 use crate::battle::path_prepare::angle;

@@ -52,7 +52,7 @@ pub struct Opening {
 /// `grid`. Run it after the placed obstacles are on the grid (as segments); the exe
 /// skips it in a battle on a bridge (the caller checks that).
 ///
-/// `siege` keeps the search out of the castle rows (siege fields aren't verified).
+/// `siege` keeps the search out of the castle rows (`tests/obstruction_vectors.rs` has sieges too).
 /// `removable` answers whether a blocking occupant may be removed: in the exe, objects
 /// of an ordinary obstacle type (below `castle_gate`, 0x22); non-blocking occupants are
 /// never removed.

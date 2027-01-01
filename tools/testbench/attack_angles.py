@@ -13,8 +13,8 @@ Fixture boundaries, each a plain lookup in supplied data:
 - the battlefield's row bounds (+0x68: count, then the row table);
 - virtual accessors of the creature (footprint size, movement, long_weapon 0x25,
   effect 0x90) and of the target (its list of parts, slot 0x28; slot 0x3c; effect 0x89).
-Neither the mover nor the target stands in a castle tower (the tower branches are not
-exercised). See decomp/attack_angles.md.
+Neither the mover nor the target stands in a castle tower here; castle_strikes.py has towers
+and the gate. See decomp/attack_angles.md.
 """
 import argparse
 import importlib.util

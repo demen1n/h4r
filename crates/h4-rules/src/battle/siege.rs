@@ -3,10 +3,10 @@
 //!
 //! The battle starts as in the open field; the castle is put on the ground around
 //! ([`super::ground::BattleGround::make_room_for`]) before the obstacles and the armies.
-//! Read from the disassembly, not executed.
+//! Checked against the exe's own code in `siege/vectors.rs`.
 //!
 //! Three towers of the best castles can be entered: whoever stops over one gets to its top,
-//! strikes and shoots twice as hard from there, and no enemy below keeps it from shooting.
+//! strikes, shoots and defends itself twice as well from there, and no enemy below keeps it from shooting.
 
 use h4_formats::castle::CastleLayout;
 use h4_formats::combat_object::CombatObject;

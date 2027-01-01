@@ -1,7 +1,7 @@
 //! Breaking the gate of a castle: only blows do it, shots and spells can't be aimed at it
 //! (`226ed0`, `227280`). The gate is struck like a unit that never answers, blocks or has
-//! luck (`16ede0`, `155e90`); what it takes is in [`super::siege`]. Read from the disassembly,
-//! not executed.
+//! luck (`16ede0`, `155e90`; this order is only read from the disassembly). What it takes is in
+//! [`super::siege`]. The numbers and the places to strike from are checked against the exe.
 
 use super::attack_angles::{attack_positions_at, AngleAttacker, AngleTarget, AttackPosition};
 use super::melee::{number_of_attacks, AttackCount};
