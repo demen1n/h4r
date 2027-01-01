@@ -59,6 +59,7 @@ mod saves;
 mod skill_icons;
 mod skill_window;
 mod sounds;
+mod stretch;
 mod tavern_window;
 mod terrain_view;
 mod texts;
