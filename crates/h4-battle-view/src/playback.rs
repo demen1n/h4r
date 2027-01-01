@@ -28,6 +28,7 @@ use h4_rules::battle::luck::TargetLuck;
 use h4_rules::battle::melee_command::StrikeReport;
 use h4_rules::battle::move_command::{AttackOrder, MoveReport};
 use h4_rules::battle::path::DIRECTIONS;
+use h4_rules::battle::siege::{GateBlow, GateLook};
 use h4_rules::battle::state::{BattleState, BattleUnit, CombatEvent, Losses, UnitId, UnitKind, UnitPosition};
 use h4_rules::effects::effect;
 use h4_rules::missiles::{self, Missile};
@@ -224,6 +225,8 @@ enum Step {
     /// The picture of a spell on a unit; if it takes something from the unit, that is seen
     /// at the end.
     Spell { unit: UnitId, spell: u8, losses: Option<Losses> },
+    /// A blow on the gate of a castle.
+    GateBlow(UnitId, GateBlow),
     /// A dead unit comes back to life by itself.
     Rebirth { unit: UnitId, spell: u8, revived: i32, healed: i32 },
 }
@@ -373,6 +376,8 @@ struct Scene {
     /// The spell being cast, until it works, if it has a sound even without a picture over
     /// a unit.
     spell: Option<u8>,
+    /// How the gate looks afterwards.
+    gate: Option<GateLook>,
 }
 
 impl Scene {
@@ -400,6 +405,8 @@ pub struct Playback {
     running: Option<Running>,
     /// Cells with quicksand that is already there to be seen.
     sand: Vec<(i32, i32)>,
+    /// The gate of the castle: how it looks and whether it stands open.
+    gate: Option<(GateLook, bool)>,
     /// Not yet taken by the view.
     messages: Vec<Message>,
     cues: Vec<Cue>,
@@ -437,6 +444,11 @@ impl Playback {
         &self.sand
     }
 
+    /// The gate of the castle as it looks now, and whether it stands open.
+    pub fn gate(&self) -> Option<(GateLook, bool)> {
+        self.gate
+    }
+
     /// What there is to tell since the last call.
     pub fn take_messages(&mut self) -> Vec<Message> {
         std::mem::take(&mut self.messages)
@@ -466,6 +478,7 @@ impl Playback {
         }
         self.shown = battle.units().iter().filter_map(|u| Some((u.id, standing(u)?))).collect();
         self.sand = battle.quicksand();
+        self.gate = battle.siege().and_then(|s| s.gate.as_ref()).map(|gate| (gate.look(), gate.open));
     }
 
     /// Play what an action did.
@@ -478,6 +491,10 @@ impl Playback {
             ActionReport::Struck(AttackOrder::Attacked { walked, melee }) => {
                 self.steps.extend(walked.clone().map(Step::Walk));
                 self.push_blows(melee.strikes.iter(), "melee");
+            }
+            ActionReport::Gate(report) => {
+                self.steps.extend(report.walked.clone().map(Step::Walk));
+                self.steps.extend(report.blows.iter().map(|&blow| Step::GateBlow(report.unit, blow)));
             }
             ActionReport::Cast(report) => {
                 // The price of a shackle comes when the spell is over.
@@ -585,6 +602,9 @@ impl Playback {
             Some(Running::Acts(mut scene)) => {
                 self.update_scene(battle, clips, &mut scene, dt);
                 let finished = scene.is_over();
+                if let (true, Some(look), Some(gate)) = (finished, scene.gate, &mut self.gate) {
+                    gate.0 = look;
+                }
                 if !finished {
                     self.running = Some(Running::Acts(scene));
                 }
@@ -601,6 +621,9 @@ impl Playback {
     fn start(&mut self, battle: &BattleState, clips: &mut dyn Clips, step: Step) -> Running {
         match step {
             Step::Walk(report) => {
+                if let Some(gate) = self.gate.as_mut().filter(|_| report.opened_gate) {
+                    gate.1 = true;
+                }
                 let mover = battle.unit(report.unit);
                 let has = |ability| mover.is_some_and(|u| u.abilities().contains(&ability));
                 let (teleports, flies) = (has(abilities::TELEPORT), has(abilities::FLYING));
@@ -643,6 +666,13 @@ impl Playback {
                     acts.push(Act { missile, fell_on: blow.fell_on, ..self.act(battle, clips, blow.striker, action, hits) });
                 }
                 Running::Acts(Scene { acts, after, ..Default::default() })
+            }
+            Step::GateBlow(unit, blow) => {
+                if let Some(shown) = self.shown.get_mut(&unit) {
+                    shown.facing = blow.facing;
+                }
+                let acts = vec![self.act(battle, clips, unit, "melee", Vec::new())];
+                Running::Acts(Scene { acts, gate: Some(blow.look), ..Default::default() })
             }
             Step::Cast { caster, spell, after, impacts } => {
                 if let (Some(shown), Some(unit)) = (self.shown.get_mut(&caster), battle.unit(caster)) {
@@ -771,7 +801,7 @@ impl Playback {
     }
 
     fn update_scene(&mut self, battle: &BattleState, clips: &mut dyn Clips, scene: &mut Scene, dt: f32) {
-        let Scene { acts, flights, impacts, flashes, fades, slides, after, die_later, rising, spell } = scene;
+        let Scene { acts, flights, impacts, flashes, fades, slides, after, die_later, rising, spell, gate: _ } = scene;
         call_for_sounds(&mut self.cues, acts, flashes);
         let mut landed = Vec::new();
         let mut cast = None;

@@ -11,6 +11,7 @@ use super::area_shot::cell_center;
 use super::area_spells::SpellTarget;
 use super::casting::{Aim, CastReport, SpellOption};
 use super::fire_field::ShotRules;
+use super::gate_strike::{gate_positions, strike_gate};
 use super::initiative::InitiativeStats;
 use super::melee_command::{area_attack, effects_of, ranged_attack, MeleeContext, RangedContext, RangedReport, StackRules};
 use super::move_command::{
@@ -19,6 +20,7 @@ use super::move_command::{
 use super::move_points::MoveModifiers;
 use super::path::{flags, PathSearch};
 use super::retaliation::can_shoot;
+use super::siege::GateReport;
 use super::state::{BattleState, MoraleSources, UnitId, UnitKind, UnitPosition};
 use super::terrain_costs::{as_entry_costs, terrain_costs, TerrainCostInput};
 use super::zone_of_control::{zones_for, ZoneTraits};
@@ -37,6 +39,9 @@ pub enum Action {
     /// Walk to `stand_at` (one of the target's attack positions) and strike; if it's too
     /// far for this turn, only walk toward it.
     Strike { target: UnitId, stand_at: (i32, i32) },
+    /// Walk to one of [`Options::gate`] and strike the gate of the castle; if it's too far for
+    /// this turn, only walk toward it.
+    StrikeGate { stand_at: (i32, i32) },
     /// Shoot at an enemy; a unit that hits areas aims at its middle.
     Shoot { target: UnitId },
     /// Shoot at the area around a cell ([`Options::shoots_areas`]).
@@ -52,6 +57,7 @@ pub enum ActionReport {
     Defended,
     Moved(MoveReport),
     Struck(AttackOrder),
+    Gate(GateReport),
     Shot(RangedReport),
     Cast(CastReport),
 }
@@ -77,6 +83,15 @@ pub struct StrikeOption {
     pub now: bool,
 }
 
+/// A place to strike the gate of a castle from; the fields are those of [`StrikeOption`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GateOption {
+    pub stand_at: (i32, i32),
+    pub angle: i32,
+    pub cost: u32,
+    pub now: bool,
+}
+
 /// An enemy that can be shot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ShotOption {
@@ -98,6 +113,8 @@ pub struct Options {
     pub spells: Vec<SpellOption>,
     /// Every reachable place next to every enemy, near and far.
     pub strikes: Vec<StrikeOption>,
+    /// Every reachable place at the closed gate, for who can break it.
+    pub gate: Vec<GateOption>,
     /// The finished path search: which corners can be reached and at what cost.
     pub paths: PathSearch,
     mover: PreparedMover,
@@ -148,6 +165,9 @@ impl PreparedMover {
         let unit = battle.unit(id).ok_or("unknown battle unit")?;
         let movement = movement_of(battle, id)?;
         let size = battle.unit(id).and_then(|u| u.position).ok_or("the unit is not on the field")?.size;
+        // Defenders see the ground as it is with their gate open.
+        let opened = battle.with_gate_opened_for(id);
+        let battle = opened.as_ref().unwrap_or(battle);
         let mut bits = HashMap::new();
         for x in 0..battle.field().row_count() as i32 {
             let Some((start, end)) = battle.field().row_bounds(x) else { continue };
@@ -318,6 +338,11 @@ pub fn options(battle: &BattleState) -> Result<Options, String> {
             strikes.push(StrikeOption { target, stand_at: place.at, angle: place.angle, cost: place.cost, now });
         }
     }
+    let within = |cost: u32| i64::from(cost) <= i64::from(mover.movement);
+    let gate = gate_positions(battle, &paths, unit, &rules)
+        .into_iter()
+        .map(|p| GateOption { stand_at: p.at, angle: p.angle, cost: p.cost, now: within(p.cost) })
+        .collect();
     let can_wait = battle
         .turns()
         .initiative
@@ -330,7 +355,7 @@ pub fn options(battle: &BattleState) -> Result<Options, String> {
         spell.targets.retain(|&id| strikes.iter().any(|s| s.target == id && s.now));
     }
     spells.retain(|s| !s.targets.is_empty());
-    Ok(Options { unit, movement, can_wait, shots, shoots_areas, spells, strikes, paths, mover })
+    Ok(Options { unit, movement, can_wait, shots, shoots_areas, spells, strikes, gate, paths, mover })
 }
 
 /// Where a unit can be teleported to (`47f0d0`): the path search as if it could teleport by
@@ -419,7 +444,7 @@ fn perform_unchecked(battle: &mut BattleState, options: &Options, action: Action
         return Err("these options belong to another turn".into());
     }
     let rules = options.mover.rules();
-    if matches!(action, Action::Strike { .. } | Action::Shoot { .. } | Action::ShootArea { .. } | Action::Cast { .. }) {
+    if matches!(action, Action::Strike { .. } | Action::StrikeGate { .. } | Action::Shoot { .. } | Action::ShootArea { .. } | Action::Cast { .. }) {
         battle.leave_sanctuary(unit)?;
     }
     let report = match action {
@@ -437,6 +462,9 @@ fn perform_unchecked(battle: &mut BattleState, options: &Options, action: Action
             };
             let paths = &options.paths;
             ActionReport::Struck(approach_and_attack_on(battle, paths, unit, target, stand_at, &rules, &context)?)
+        }
+        Action::StrikeGate { stand_at } => {
+            ActionReport::Gate(strike_gate(battle, &options.paths, unit, stand_at, &rules)?)
         }
         Action::ShootArea { at } => {
             if !options.shoots_areas {

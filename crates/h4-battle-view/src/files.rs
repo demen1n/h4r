@@ -5,6 +5,7 @@ use h4_formats::archive::Resources;
 use h4_formats::combat_actor::CombatActorModel;
 use h4_formats::combat_object::{CombatHeaderEntry, CombatHeaderTable, CombatObject};
 use h4_formats::table::Table;
+use h4_rules::battle::siege::read_parts;
 use h4_rules::battle::start::{BattleFiles, SceneryFiles};
 use h4_rules::battlefield::PlacedObstacle;
 use h4_rules::obstacle_placement::ObstacleWeights;
@@ -46,7 +47,9 @@ impl BattleData {
             let model = res.read(&format!("combat_actor.{name}.h4d")).and_then(|b| CombatActorModel::read(&b));
             model.map(|m| m.footprint_size()).map_err(|e| format!("{name}: {e}"))
         };
+        let castle = |name: &str| read_parts(name, &|resource| res.read(resource).map_err(|e| e.to_string()));
         f(&BattleFiles {
+            castle: Some(&castle),
             scenery: Some(SceneryFiles { models: &self.models, weights: &self.weights, segments: &segments }),
             spells: Some(&self.spells),
             footprint: &footprint,

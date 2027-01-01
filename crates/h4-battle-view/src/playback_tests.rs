@@ -163,7 +163,7 @@ fn a_walk_goes_along_its_path_without_going_back() {
     let path: Vec<_> = (1..=9).map(|i| (48, 48 - i)).chain((1..=4).map(|i| (48 - i, 39 - i))).collect();
     let end = *path.last().unwrap();
     let mut playback = Playback::new(&state);
-    playback.play(&ActionReport::Moved(MoveReport { unit: a, from: (48, 48), to: end, path, cost: 0 }));
+    playback.play(&ActionReport::Moved(MoveReport { unit: a, from: (48, 48), to: end, path, cost: 0, opened_gate: false }));
     let (mut last, mut nearest_end) = (48., f32::MAX);
     let seconds = watch(&mut playback, &state, |p| {
         let shown = p.shown(a).unwrap();
@@ -632,7 +632,7 @@ fn a_blow_is_heard_as_it_begins() {
 fn a_walk_is_heard_all_the_way() {
     let (state, a, _) = battle(5, 5);
     let path: Vec<_> = (1..=9).map(|i| (48, 48 - i)).collect();
-    let walk = ActionReport::Moved(MoveReport { unit: a, from: (48, 48), to: path[8], path, cost: 0 });
+    let walk = ActionReport::Moved(MoveReport { unit: a, from: (48, 48), to: path[8], path, cost: 0, opened_gate: false });
     let mut playback = Playback::new(&state);
     playback.play(&walk);
     playback.update(&state, &mut Fixture, 0.1);

@@ -3,7 +3,7 @@
 
 use h4_rules::battle::after_hit::AfterHit;
 use h4_rules::battle::action::{
-    place_covering, teleport_paths, Action, ActionReport, Options, Performed, StrikeOption,
+    place_covering, teleport_paths, Action, ActionReport, GateOption, Options, Performed, StrikeOption,
 };
 use h4_rules::battle::area_shot::cell_center;
 use h4_rules::battle::area_spells::SpellTarget;
@@ -14,6 +14,7 @@ use h4_rules::battle::melee_command::StrikeReport;
 use h4_rules::battle::move_command::AttackOrder;
 use h4_rules::battle::moving_spells::push_direction;
 use h4_rules::battle::path::PathSearch;
+use h4_rules::battle::siege::{GateLook, GateReport};
 use h4_rules::battle::state::{BattleState, BattleUnit, CombatEvent, UnitId, UnitKind, UnitPosition};
 use h4_rules::battlefield::CombatFootprint;
 use h4_rules::effects::effect;
@@ -80,6 +81,18 @@ fn strike_place<'a>(battle: &BattleState, options: &'a Options, target: UnitId, 
     places.min_by_key(|place| angle_difference(wanted, place.angle))
 }
 
+/// The place to strike the gate from: of those a blow at the cell under the mouse comes from,
+/// as nearly as one can get, the cheapest.
+fn gate_place<'a>(battle: &BattleState, options: &'a Options, click: Click) -> Option<&'a GateOption> {
+    let size = i32::from(battle.unit(options.unit)?.position?.size);
+    // Twice the distance from the middle of the unit to that of the cell, squared.
+    let distance = |place: &GateOption| {
+        let (x, y) = place.stand_at;
+        (2 * x + size - 2 * click.cell.0 - 1).pow(2) + (2 * y + size - 2 * click.cell.1 - 1).pow(2)
+    };
+    options.gate.iter().min_by_key(|place| (distance(place), place.cost))
+}
+
 /// How far right of and below the middle of a unit a click is.
 fn from_middle(battle: &BattleState, unit: UnitId, click: Click) -> Option<(i32, i32)> {
     if click.from_middle.is_some() {
@@ -121,6 +134,10 @@ pub fn action_at(battle: &BattleState, options: &Options, click: Click) -> Resul
         Some(target) => {
             let place = strike_place(battle, options, target, click).ok_or("no place to strike from")?;
             Ok(Action::Strike { target, stand_at: place.stand_at })
+        }
+        None if !options.gate.is_empty() && battle.closed_gate().is_some_and(|gate| gate.covers(cell)) => {
+            let place = gate_place(battle, options, click).ok_or("no place to strike from")?;
+            Ok(Action::StrikeGate { stand_at: place.stand_at })
         }
         None => {
             let at = options.place_covering(cell).ok_or("the unit can't get there")?;
@@ -189,6 +206,14 @@ pub fn preview(battle: &BattleState, options: &Options, click: Click) -> Option<
             let text = format!("{verb} {}", name(battle, target));
             let pointer = Pointer::Strike { angle: place.angle, turns: options.turns_to(battle, stand_at) };
             Some(Preview { place: Some((stand_at, size)), targets: vec![target], stroke: Vec::new(), pointer, text })
+        }
+        Action::StrikeGate { stand_at } => {
+            let place = options.gate.iter().find(|place| place.stand_at == stand_at)?;
+            let gate = battle.closed_gate()?;
+            let verb = if place.now { "strike" } else { "come closer to" };
+            let text = format!("{verb} the gate ({}/{})", gate.hits - gate.lost, gate.hits);
+            let pointer = Pointer::Strike { angle: place.angle, turns: options.turns_to(battle, stand_at) };
+            Some(Preview { place: Some((stand_at, size)), targets: Vec::new(), stroke: Vec::new(), pointer, text })
         }
         Action::ShootArea { at } => {
             let hit = battle.caught_in(battle.blast(options.unit)?, cell_center(at));
@@ -455,6 +480,15 @@ fn what_happened(battle: &BattleState, report: &ActionReport) -> String {
         ActionReport::Struck(AttackOrder::Attacked { melee, .. }) => {
             melee.strikes.iter().map(|s| strike(s, "strikes")).collect::<Vec<_>>().join("; ")
         }
+        ActionReport::Gate(GateReport { blows, walked, .. }) if blows.is_empty() => {
+            let to = walked.as_ref().map(|walk| walk.to);
+            format!("comes closer to the gate{}", to.map_or(String::new(), |to| format!(", to {to:?}")))
+        }
+        ActionReport::Gate(report) => {
+            let damage: i32 = report.blows.iter().map(|blow| blow.damage).sum();
+            let broken = report.blows.last().is_some_and(|blow| blow.look == GateLook::Destroyed);
+            format!("strikes the gate for {damage}{}", if broken { " and breaks it" } else { "" })
+        }
         ActionReport::Cast(report) => {
             let what: Vec<_> = report.after.iter().map(|a| spell_result(battle, a)).collect();
             let comes = if report.walked.is_some() { "comes closer and " } else { "" };
@@ -589,9 +623,9 @@ mod tests {
             movement_left: [0.; SLOTS],
             growth_remainder: [0; SLOTS], garrison_of: None, goal: None,
         };
-        let files = BattleFiles { scenery: None, spells: None, footprint: &|_| Ok(4) };
+        let files = BattleFiles { scenery: None, spells: None, footprint: &|_| Ok(4), castle: None };
         let (a, d) = (army(1, creature), army(2, creature));
-        let mut battle = start(&a, &d, &stats, &BattleGround::plain(1), 1, &files).unwrap().0;
+        let mut battle = start(&a, &d, &stats, &mut BattleGround::plain(1), None, 1, &files).unwrap().0;
         next_turn(&mut battle).unwrap();
         battle
     }

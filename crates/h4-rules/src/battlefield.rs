@@ -363,11 +363,15 @@ impl BattlefieldGrid {
             .get(usize::try_from(y).ok()?.checked_sub(row.start)?)
     }
 
-    /// Change the terrain and flags of one cell (for building fields in code).
-    pub fn surface_mut(&mut self, x: i32, y: i32) -> Option<&mut CellSurface> {
+    fn cell_mut(&mut self, x: i32, y: i32) -> Option<&mut BattlefieldCell> {
         let row = self.rows.get_mut(usize::try_from(x).ok()?)?;
         let index = usize::try_from(y).ok()?.checked_sub(row.start)?;
-        Some(&mut row.cells.get_mut(index)?.surface)
+        row.cells.get_mut(index)
+    }
+
+    /// Change the terrain and flags of one cell (for building fields in code).
+    pub fn surface_mut(&mut self, x: i32, y: i32) -> Option<&mut CellSurface> {
+        self.cell_mut(x, y).map(|cell| &mut cell.surface)
     }
 
     /// Outside the stored field cannot be entered.
@@ -413,6 +417,27 @@ impl BattlefieldGrid {
             update_object_flags(cell);
         }
         Ok(())
+    }
+
+    /// Like [`Self::add_obstacle`] for a castle part, which may stick out of the field: only
+    /// its cells that exist get the occupant. The ID must be a new one.
+    pub(crate) fn add_castle_piece(&mut self, piece: PlacedObstacle) {
+        for (dx, dy) in piece.footprint.cells() {
+            let (x, y) = (piece.at.0 + dx, piece.at.1 + dy);
+            if let Some(cell) = self.cell_mut(x, y) {
+                cell.occupants.push(piece.occupant);
+                update_object_flags(cell);
+            }
+        }
+    }
+
+    /// Whether an object, a castle gate, stands in the way from now on.
+    pub(crate) fn set_blocks(&mut self, id: u32, blocks: bool) {
+        for cell in self.rows.iter_mut().flat_map(|row| &mut row.cells) {
+            for occupant in cell.occupants.iter_mut().filter(|o| o.id == id) {
+                occupant.blocks = blocks;
+            }
+        }
     }
 
     /// Whether every cell's object flags are what its occupants make them

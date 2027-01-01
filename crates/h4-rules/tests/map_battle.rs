@@ -51,7 +51,7 @@ fn tables(creatures: &[CreatureStats]) -> Tables {
     Tables { creatures: creatures.to_vec(), ..Tables::default() }
 }
 
-const BARE: BattleFiles = BattleFiles { scenery: None, spells: None, footprint: &|_| Ok(4) };
+const BARE: BattleFiles = BattleFiles { scenery: None, spells: None, footprint: &|_| Ok(4), castle: None };
 
 fn at(row: i32, col: i32) -> Pos {
     Pos { level: 0, row, col }
@@ -232,6 +232,7 @@ fn play_game_battle(res: &Resources, n: usize, longest: &mut Longest) {
         spells: Some(&spells),
         scenery: Some(SceneryFiles { models: &models, weights: &weights, segments: &segments }),
         footprint: &footprint,
+        castle: None,
     };
 
     // Three neighbours of the list a side, so that together the battles have them all.

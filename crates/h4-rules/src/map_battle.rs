@@ -12,7 +12,8 @@
 //!
 //! The turns are played one at a time so that a program can keep drawing in between.
 
-use h4_state::army::{ArmyId, SLOTS};
+use h4_state::army::{ArmyId, MapArmy, SLOTS};
+use h4_state::map::Content;
 use h4_state::GameState;
 
 use crate::battle::action::{next_turn, options, perform, Performed};
@@ -21,6 +22,7 @@ use crate::battle::ground::{BattleGround, BattlePlace};
 use crate::battle::ground_beyond::Beyond;
 use crate::battle::ground_heights::Heights;
 use crate::battle::scenery::Scenery;
+use crate::battle::siege::{self, Castle};
 use crate::battle::start::{start, BattleFiles};
 use crate::battle::state::UnitId;
 use crate::battle::{settle, Aftermath, BattleResult, BattleState, Side};
@@ -85,9 +87,10 @@ impl MapBattle {
         // The battle is on the defender's tile (`122500`, `1473e0`); for a garrison that is our
         // reading. On a bridge the game fights on a deck over a river from a backdrop we don't use yet
         // (#222), so for now it's the ground of the banks.
-        let place = BattlePlace { at: d.at, on_bridge: false, siege: false };
-        let ground = BattleGround::from_map(&state.map, place, seed);
-        let (mut battle, scenery) = start(a, d, &tables.creatures, &ground, seed, files)?;
+        let castle = castle_of(state, d, files)?;
+        let place = BattlePlace { at: d.at, on_bridge: false, siege: castle.is_some() };
+        let mut ground = BattleGround::from_map(&state.map, place, seed);
+        let (mut battle, scenery) = start(a, d, &tables.creatures, &mut ground, castle.as_ref(), seed, files)?;
         battle.set_dampening([a, d].map(|army| special_buildings::dampening(state, army)));
         // The easiest computer fights to the end (`1e1bc0`), and nobody leaves for a person.
         let led_by_computer =
@@ -235,6 +238,17 @@ impl MapBattle {
         vision::refresh(state, &tables.creatures);
         Ok(after)
     }
+}
+
+/// The castle an army defends: that of the town whose garrison it is.
+fn castle_of(state: &GameState, defender: &MapArmy, files: &BattleFiles) -> Result<Option<Castle>, String> {
+    let Some(read) = files.castle else { return Ok(None) };
+    let town = match defender.garrison_of.and_then(|id| state.object(id)).map(|object| &object.content) {
+        Some(Content::Town(town)) => town,
+        _ => return Ok(None),
+    };
+    let Some(name) = siege::castle_name(town) else { return Ok(None) };
+    Ok(Some(Castle { level: siege::level_of(town), parts: read(&name)? }))
 }
 
 fn index(side: Side) -> usize {

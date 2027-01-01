@@ -27,6 +27,7 @@ use h4_rules::spells;
 use h4_ui::Screen;
 use macroquad::prelude::*;
 
+use crate::castle::CastleView;
 use crate::files::BattleData;
 use crate::ground;
 use crate::labels::{Content, Label, Labels};
@@ -36,7 +37,7 @@ use crate::playback::{Clip, Clips, Effect, Playback, Shown, SpellClip, Tint, Wal
 use crate::orders::{unit_at, Click};
 use crate::shading::{grid_colors, GridColors, REACH};
 use crate::surroundings::{draw_shade, scatter};
-use crate::scenery::{cell_corner, draw_part, load_scenery, texture, Scenery, SceneryPart};
+use crate::scenery::{cell_corner, draw_part, draw_part_frame, load_scenery, texture, Scenery, SceneryPart};
 
 /// Size of the battlefield picture in its own pixels.
 const FIELD: Vec2 = vec2(ground::WIDTH as f32, ground::HEIGHT as f32);
@@ -332,6 +333,7 @@ pub struct Marks {
 
 /// Everything needed to draw one battle.
 pub struct BattleView {
+    castle: Option<CastleView>,
     ground: Texture2D,
     relief: Relief,
     scenery: PlacedScenery,
@@ -418,6 +420,8 @@ impl Silhouette {
 enum Upright<'a> {
     Unit(&'a UnitPicture<'a>),
     Part(&'a SceneryPart, Vec2),
+    /// A part of a castle, its place and the frame.
+    Wall(&'a SceneryPart, Vec2, usize),
     Effect(&'a Effect),
 }
 
@@ -445,10 +449,12 @@ impl BattleView {
             Some(CombatEvent::Created { seed }) => *seed,
             _ => 0,
         };
+        let castle = CastleView::load(res, battle, &scenery.castle)?;
         let ground = ground::paint(res, battle.field(), beyond, &heights, seed)?;
         let mut around = scatter(&scenery.placed, &pictures, battle.field(), beyond, seed);
         around.sort_by_key(|p| p.at.0 + p.at.1);
         Ok(BattleView {
+            castle,
             ground: texture(ground::WIDE as i32, (ground.len() / (4 * ground::WIDE)) as i32, &ground)?,
             relief: Relief { heights },
             scenery,
@@ -516,6 +522,11 @@ impl BattleView {
         self.sounds.play(self.playback.take_cues(), battle, audio);
     }
 
+    /// Whether the gate of a castle is still opening, closing or falling.
+    pub fn gate_moves(&self) -> bool {
+        self.castle.as_ref().is_some_and(CastleView::moves)
+    }
+
     /// Fill the window with the battle: the field where `layout` says, the land around it beside. `clock` is the time in seconds, for animations.
     pub fn draw(&mut self, res: &Resources, battle: &BattleState, layout: &Layout, marks: &Marks, clock: f32) {
         clear_background(BLACK);
@@ -529,6 +540,12 @@ impl BattleView {
         for placed in &self.around {
             let at = cell_corner(placed.at.0, placed.at.1);
             for part in self.pictures.get(&placed.model).iter().flat_map(|model| &model.parts) {
+                draw_part(part, at, layout.origin, layout.scale, clock);
+            }
+        }
+        if let Some(castle) = &mut self.castle {
+            castle.update(self.playback.gate(), clock);
+            for (at, part) in castle.pavement() {
                 draw_part(part, at, layout.origin, layout.scale, clock);
             }
         }
@@ -623,6 +640,9 @@ impl BattleView {
                 upright.push((at.y + part.depth, Upright::Part(part, at - vec2(0., lift))));
             }
         }
+        for (at, part, frame) in self.castle.iter().flat_map(CastleView::walls) {
+            upright.push((at.y + part.depth, Upright::Wall(part, at, frame)));
+        }
         let effects = self.playback.effects();
         for effect in &effects {
             // Like a unit of size 1; an impact is in front of whoever was hit.
@@ -632,6 +652,7 @@ impl BattleView {
         for (_, picture) in &upright {
             match picture {
                 Upright::Part(part, at) => draw_part(part, *at, layout.origin, layout.scale, clock),
+                Upright::Wall(part, at, frame) => draw_part_frame(part, *frame, *at, layout.origin, layout.scale),
                 Upright::Unit(picture) => {
                     let alpha = if see_through.contains(&picture.unit.id) { SEE_THROUGH } else { 1. };
                     draw_unit(res, &mut self.sprites, picture, &self.relief, layout, clock, alpha);

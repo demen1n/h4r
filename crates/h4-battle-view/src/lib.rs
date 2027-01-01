@@ -11,6 +11,7 @@
 //! - [`cursors`] — the pictures of the mouse;
 //! - [`orders`] — what a click on the field means, and an action's result in words.
 
+pub mod castle;
 pub mod cursors;
 pub mod files;
 pub mod ground;

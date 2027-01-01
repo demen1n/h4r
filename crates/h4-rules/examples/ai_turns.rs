@@ -48,6 +48,7 @@ fn main() -> Result<(), String> {
         spells: Some(&spells),
         scenery: Some(SceneryFiles { models: &models, weights: &weights, segments: &segments }),
         footprint: &footprint,
+        castle: None,
     };
 
     let mut turns: Vec<Duration> = Vec::new();

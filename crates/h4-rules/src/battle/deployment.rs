@@ -1,19 +1,25 @@
-//! Initial deployment for open-field battles (Buka 3.0, RVA 22da90/22e3b0).
+//! Initial deployment (Buka 3.0, RVA 22da90/22e3b0), in the open field and behind walls.
 //! Sizes are collision-cell diameters from combat models, not adventure tiles.
 
 use super::state::{BattleState, UnitId, UnitPosition};
 use super::Side;
+use crate::abilities;
+use crate::effects::flag;
+use crate::spells::spells_of_creature;
 
-/// The three army formations stored at creature_array + 0x2c.
+/// The three army formations stored at creature_array + 0x2c, and the one of defenders of a
+/// castle (`22d4b0`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Formation {
     Loose,
     Tight,
     Square,
+    /// Along the front wall, shooters right at it. Attackers stand as in [`Self::Loose`].
+    BehindWalls,
 }
 
 // Static initializer RVA 224270; [formation][side][original army slot].
-const STARTS: [[[(i32, i32); 7]; 2]; 3] = [
+const STARTS: [[[(i32, i32); 7]; 2]; 4] = [
     [
         [
             (76, 51),
@@ -74,7 +80,30 @@ const STARTS: [[[(i32, i32); 7]; 2]; 3] = [
             (18, 46),
         ],
     ],
+    [
+        [
+            (76, 51),
+            (85, 55),
+            (76, 60),
+            (85, 64),
+            (76, 69),
+            (85, 73),
+            (76, 78),
+        ],
+        [
+            (43, 23),
+            (43, 31),
+            (43, 40),
+            (43, 49),
+            (43, 57),
+            (43, 67),
+            (43, 74),
+        ],
+    ],
 ];
+
+/// Who doesn't shoot stands so many rows back from the wall.
+const BACK_FROM_WALL: i32 = 4;
 
 impl Formation {
     pub(crate) fn index(self) -> usize {
@@ -82,6 +111,7 @@ impl Formation {
             Self::Loose => 0,
             Self::Tight => 1,
             Self::Square => 2,
+            Self::BehindWalls => 3,
         }
     }
 }
@@ -112,7 +142,7 @@ impl BattleState {
     /// Every unit (including heroes) needs its actual model diameter. Missing,
     /// duplicate or unknown IDs fail atomically, as do blocked start positions.
     /// No game RNG, movement, stack counts or adventure armies are changed.
-    /// Siege/tower placement and bridge overrides are separate battle contexts.
+    /// Towers and bridge overrides are separate battle contexts.
     pub fn deploy_initial(
         &mut self,
         formations: [Formation; 2],
@@ -149,11 +179,37 @@ impl BattleState {
                         .ok_or("missing battle unit size")?
                         .1;
                     trial.deploy(*id, starting_position(formation, side, slot, size)?)?;
+                    if formation == Formation::BehindWalls && side == Side::Defender {
+                        trial.line_up_at_wall(*id)?;
+                    }
                 }
             }
             trial.compact_formation(formation, slots)?;
         }
         *self = trial;
+        Ok(())
+    }
+
+    /// A defender goes forward to the front wall; who doesn't shoot then steps back from it
+    /// (the end of `22da90`).
+    fn line_up_at_wall(&mut self, id: UnitId) -> Result<(), String> {
+        let unit = self.unit(id).ok_or("unknown battle unit")?;
+        let start = unit.position.ok_or("unit is not deployed")?;
+        // Shooters, heroes and creatures with spells that hurt (`22da90` asks for the flag).
+        let hurts = |&spell: &u8| self.spells().has(spell, flag::DAMAGE);
+        let shoots = unit.abilities().contains(&abilities::RANGED)
+            || unit.creature().is_none_or(|creature| spells_of_creature(creature).iter().any(hurts));
+        let forward = |x: i32| UnitPosition { at: (start.at.0 + x, start.at.1), ..start };
+        // The field ends somewhere, so this does.
+        let to_wall = (1..).take_while(|&x| self.can_deploy(id, forward(x))).last().unwrap_or(0);
+        let place = if shoots {
+            to_wall
+        } else {
+            (to_wall - BACK_FROM_WALL..to_wall).find(|&x| self.can_deploy(id, forward(x))).unwrap_or(to_wall)
+        };
+        if place != 0 {
+            self.deploy(id, forward(place))?;
+        }
         Ok(())
     }
 
@@ -169,7 +225,7 @@ impl BattleState {
             }
         };
         match formation {
-            Formation::Loose => {}
+            Formation::Loose | Formation::BehindWalls => {}
             Formation::Tight => {
                 // The native short-circuit order matters when a slot is empty.
                 while pull(2, 4, 1)? && pull(4, 2, 1)? {}

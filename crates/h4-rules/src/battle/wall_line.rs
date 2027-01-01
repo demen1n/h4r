@@ -4,8 +4,8 @@
 //! gate on it changes the damage by the castle's multiplier.
 //!
 //! Verified whole against the exe in Unicorn (`tools/testbench/wall_line.py`,
-//! `tests/wall_line_vectors.rs`). Castles aren't in the battle state yet (#74), so an
-//! ordinary battle always answers [`AcrossWall::No`].
+//! `tests/wall_line_vectors.rs`). The battle asks through its own
+//! [`BattleState::across_wall`](super::state::BattleState).
 
 use crate::damage::AcrossWall;
 

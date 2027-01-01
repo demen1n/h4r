@@ -10,8 +10,7 @@
 //! - the creature — the first living unit of the cell (`183870`).
 //!
 //! Not in the state yet, so taken from the caller or left out: the stacks' effects
-//! (spells, #8), the creature byte `+0x9bc` (always false here, #174) and castle gates
-//! (there are no castles, #74). The threat count of the shooter comes from
+//! (spells, #8) and the creature byte `+0x9bc` (always false here, #174). The threat count of the shooter comes from
 //! [`BattleState::threats_against`] (`battle::threats`).
 
 use super::shooting::{shot_range_penalty, FireCell, FireField, FireStack, ShotInput};
@@ -79,7 +78,7 @@ impl FireField for BattleFire<'_> {
     }
 
     fn gate_open(&self) -> Option<bool> {
-        None
+        Some(self.state.siege()?.gate.as_ref()?.lets_through())
     }
 }
 

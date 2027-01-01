@@ -30,15 +30,16 @@
 //! same steps; the cell to strike from must be one of the target's attack positions
 //! ([`attack_positions_against`], `10c870`).
 //!
-//! Not supported yet: castles (gates, walls and towers are not in the state), a start in a
-//! tower.
+//! A castle gate opens for a defender who walks through it and closes behind it
+//! ([`super::siege`]). Not supported yet: a start in a tower.
 
 use crate::battle::attack_angles::{attack_positions, AngleAttacker, AngleTarget, AttackPosition};
 use crate::battle::facing;
 use crate::battle::melee_command::{melee_attack, MeleeContext, MeleeReport};
 use crate::battle::path::{flags, Mover, PathSearch};
-use crate::battle::path_prepare::{prepare, FieldObject, FieldObjectKind, GateState, PrepareInput, PreparedMover};
+use crate::battle::path_prepare::{prepare, FieldObject, FieldObjectKind, PrepareInput, PreparedMover};
 use crate::battle::path_template::{template, BlockageMap, Blocker, BlockerKind};
+use crate::battle::shooting::obstacle_types;
 use crate::battle::state::{BattleState, BattleUnit, UnitId};
 use crate::battlefield::{BattlefieldGrid, FLAG_BLOCKED};
 use crate::effects::effect;
@@ -95,6 +96,8 @@ pub struct MoveReport {
     pub path: Vec<(i32, i32)>,
     /// Path cost of `to`: what the exe keeps as "moved this turn".
     pub cost: u32,
+    /// The gate of the castle was opened for it.
+    pub opened_gate: bool,
 }
 
 /// Columns `start..end` of every row of the field.
@@ -108,23 +111,27 @@ pub fn path_rows(field: &BattlefieldGrid) -> Vec<(i32, i32)> {
 /// per cell, not objects with a footprint, so every scenery cell becomes a blocker of
 /// size 1: the exe marks the same cells (a footprint of scenery always assigns the same
 /// value, so the order doesn't matter). Units are not scenery: they are prepared per
-/// mover. Castle parts are not in the state yet.
+/// mover, and so is a castle gate. Castle walls have a kind of their own and come last, as in the
+/// exe's second list.
 pub fn scenery_blockers(field: &BattlefieldGrid, units: &[BattleUnit]) -> Vec<Blocker> {
     let is_unit = |id: u32| units.iter().any(|u| u.id.0 == id);
     let mut blockers = Vec::new();
+    let mut walls = Vec::new();
     for x in 0..field.row_count() as i32 {
         let (start, end) = field.row_bounds(x).expect("x is a row index");
         for y in start..end {
             let cell = field.cell(x, y).expect("inside the row");
             for occupant in cell.occupants.iter().filter(|o| !is_unit(o.id)) {
-                blockers.push(Blocker {
-                    kind: BlockerKind::Object { blocks: occupant.blocks, fixed: true },
-                    position: (x * 16, y * 16),
-                    size: 1,
-                });
+                let here = |kind| Blocker { kind, position: (x * 16, y * 16), size: 1 };
+                match occupant.obstacle_type.map(i32::from) {
+                    Some(obstacle_types::GATE) => {}
+                    Some(obstacle_types::WALL) => walls.push(here(BlockerKind::Wall)),
+                    _ => blockers.push(here(BlockerKind::Object { blocks: occupant.blocks, fixed: true })),
+                }
             }
         }
     }
+    blockers.extend(walls);
     blockers
 }
 
@@ -148,7 +155,7 @@ pub fn search_for(
 
     // Every unit on the field is an object of the battlefield's list. A dead stack's body
     // answers "no" to the exe's `+0x10` and blocks nothing.
-    let objects: Vec<FieldObject> = state
+    let mut objects: Vec<FieldObject> = state
         .units()
         .iter()
         .filter_map(|other| {
@@ -169,6 +176,17 @@ pub fn search_for(
             })
         })
         .collect();
+    for piece in state.siege().and_then(|siege| siege.gate.as_ref()).iter().flat_map(|gate| &gate.pieces) {
+        objects.push(FieldObject {
+            kind: FieldObjectKind::Gate,
+            is_mover: false,
+            alive: true,
+            fixed: false,
+            skip: false,
+            size: i32::from(piece.size),
+            position: (piece.at.0 * 16, piece.at.1 * 16),
+        });
+    }
 
     let mover = PreparedMover {
         position: (position.at.0 * 16, position.at.1 * 16),
@@ -182,7 +200,7 @@ pub fn search_for(
         template: &base,
         mover,
         objects: &objects,
-        gate: GateState::default(),
+        gate: state.gate_for_paths(),
         attack_mode: false,
         terrain: rules.terrain,
         costs: rules.costs,
@@ -260,7 +278,7 @@ pub fn move_unit(
         return Err("only the unit whose turn it is can move".into());
     }
     let search = search_for(state, id, rules, zone)?;
-    walk(state, id, &search, target, rules)
+    walk_toward(state, id, &search, target, rules)
 }
 
 /// [`move_unit`] on a finished search. The search must be of this unit on this same
@@ -275,7 +293,7 @@ pub(super) fn move_unit_on(
     if state.turns().active != Some(id) {
         return Err("only the unit whose turn it is can move".into());
     }
-    walk(state, id, search, target, rules)
+    walk_toward(state, id, search, target, rules)
 }
 
 /// What [`approach_and_attack`] did.
@@ -346,7 +364,7 @@ pub(super) fn approach_and_attack_on(
         return Ok(AttackOrder::Attacked { walked: None, melee });
     }
     if rules.movement < 0 || cell.cost > rules.movement as u32 {
-        let report = walk(state, attacker, search, stand_at, rules)?;
+        let report = walk_toward(state, attacker, search, stand_at, rules)?;
         return Ok(AttackOrder::Approached(report));
     }
     // Strike only if the walk worked: on a failed attack the walk is undone.
@@ -362,7 +380,7 @@ pub(super) fn approach_and_attack_on(
 }
 
 /// Walk toward `target` on a finished search: the stop of `16c4a0`, then the move.
-fn walk(state: &mut BattleState, id: UnitId, search: &PathSearch, target: (i32, i32), rules: &MoveRules) -> Result<MoveReport, String> {
+pub(super) fn walk_toward(state: &mut BattleState, id: UnitId, search: &PathSearch, target: (i32, i32), rules: &MoveRules) -> Result<MoveReport, String> {
     let movement = rules.movement;
     let to = destination(search, target, movement).ok_or("the target cannot be reached")?;
     let cell = search.map.cell(to).expect("a path point is on the map");
@@ -380,7 +398,7 @@ fn walk(state: &mut BattleState, id: UnitId, search: &PathSearch, target: (i32, 
 /// footprint corners in 1/16 of a cell: the creature's position `+0xc` and the landing
 /// point `16bad0` builds as cell · 16. A landing in a castle tower (`1f6610`) would
 /// shift the point; towers aren't moved into here.
-fn walk_to(state: &mut BattleState, id: UnitId, search: &PathSearch, to: (i32, i32), rules: &MoveRules) -> Result<MoveReport, String> {
+pub(super) fn walk_to(state: &mut BattleState, id: UnitId, search: &PathSearch, to: (i32, i32), rules: &MoveRules) -> Result<MoveReport, String> {
     let from = state
         .unit(id)
         .and_then(|u| u.position)
@@ -394,8 +412,12 @@ fn walk_to(state: &mut BattleState, id: UnitId, search: &PathSearch, to: (i32, i
     } else {
         search.map.cell(to).expect("checked above").direction() as u8
     };
+    // Who flies over the gate doesn't need it open, only who lands in it.
+    let through = if rules.flies || rules.teleports { &path[path.len() - 1..] } else { &path[..] };
+    let opened_gate = state.open_gate_for(id, through);
     state.relocate(id, to, cost, facing)?;
-    Ok(MoveReport { unit: id, from, to, path, cost })
+    state.close_empty_gate();
+    Ok(MoveReport { unit: id, from, to, path, cost, opened_gate })
 }
 
 /// The places the active unit may strike `target` from (`10c870` on the unit's path

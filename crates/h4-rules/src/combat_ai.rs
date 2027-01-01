@@ -19,6 +19,8 @@
 //!   a unit takes nothing at once, it counts as a share of what that unit is worth;
 //! - spells that move units or make quicksand count by the turns both sides lose on the way
 //!   (the module `places`);
+//! - attackers of a castle strike its gate when they can't do anything better; its defenders
+//!   stay behind the closed gate unless they are being shot at;
 //! - otherwise, out of reach, it first waits for the enemy to come closer, then walks to the nearest
 //!   target; it defends only when it can't get anywhere.
 
@@ -28,6 +30,7 @@ use crate::battle::after_hit::AfterHit;
 use crate::battle::area_strike::spread;
 use crate::battle::area_spells::SpellTarget;
 use crate::battle::casting::{Aim, SpellOption};
+use crate::battle::fire_field::ShotRules;
 use crate::battle::path::flags;
 use crate::battle::state::{BattleState, BattleUnit, UnitId, UnitKind};
 use crate::battle::Side;
@@ -93,12 +96,17 @@ pub fn decide_with(battle: &BattleState, options: &Options) -> Result<Decision, 
 
     // The rules also let it attack its own berserk units and those it has hypnotized.
     let foe = |id| battle.unit(id).is_some_and(|u| u.controller() != unit.controller());
+    let holds_castle = holds_castle(battle, unit);
+    let outer_row = battle.siege().map_or(0, |siege| siege.outer_row);
     let mut attacks: Vec<Action> = options.shots.iter().filter(|s| foe(s.target)).map(|s| Action::Shoot { target: s.target }).collect();
     for enemy in battle.units().iter().filter(|u| u.controller() != unit.controller()) {
         // One place per enemy is enough for most: the nearest. They differ only in who can
         // reach us there afterwards, and this AI doesn't look that far. Who hits several
         // units at once hits others from another place.
         let mut places: Vec<_> = options.strikes.iter().filter(|s| s.target == enemy.id).collect();
+        if holds_castle {
+            places.retain(|s| s.stand_at.0 < outer_row);
+        }
         places.sort_by_key(|s| (s.cost, s.stand_at));
         let Some(place) = places.first() else { continue };
         let action = Action::Strike { target: place.target, stand_at: place.stand_at };
@@ -132,10 +140,16 @@ pub fn decide_with(battle: &BattleState, options: &Options) -> Result<Decision, 
             }
         }
     }
-    if let Some(step) = step_closer(battle, options, unit) {
+    // The other places at the gate are as good; they only leave less room for the next one.
+    if let Some(place) = options.gate.iter().min_by_key(|place| (place.cost, place.stand_at)) {
+        let action = Action::StrikeGate { stand_at: place.stand_at };
+        // Better than an attack at a loss, worse than any other.
+        let (rank, score) = if place.now { (Rank::Attack, 0.) } else { (Rank::Approach, -f64::from(place.cost)) };
+        considered.push(Considered { action, rank, score });
+    } else if let Some(step) = step_closer(battle, options, unit) {
         considered.push(step);
     }
-    if shooters_win(battle, unit.controller()) {
+    if holds_castle || shooters_win(battle, unit.controller()) {
         // Holding is all that is left besides attacks.
         considered.retain(|c| c.rank != Rank::Approach);
     }
@@ -224,7 +238,30 @@ fn shooters_win(battle: &BattleState, side: Side) -> bool {
     };
     let mut enemies = battle.units().iter().filter(|u| u.controller() != side);
     let mut ours = battle.units().iter().filter(|u| u.controller() == side);
-    !enemies.any(|u| armed(&u)) && ours.any(|u| armed(&u) && !threatened(u))
+    !enemies.any(|u| armed(&u)) && ours.any(|u| armed(&u) && !threatened(u) && sees_somebody(battle, u))
+}
+
+/// Whether a shooter can shoot at an enemy from where it stands. Asked only at a castle: in
+/// the open field there is always somebody, or soon will be.
+fn sees_somebody(battle: &BattleState, shooter: &BattleUnit) -> bool {
+    if battle.closed_gate().is_none() {
+        return true;
+    }
+    let own = |id| battle.unit(id).map_or(Vec::new(), |u| u.abilities().to_vec());
+    let effects = |id| battle.unit(id).map_or(Vec::new(), |u| u.effect_ids().into_iter().map(u16::from).collect());
+    let rules = ShotRules { abilities: &own, effects: &effects };
+    let mut enemies = battle.units().iter().filter(|u| u.controller() != shooter.controller() && u.alive());
+    enemies.any(|u| battle.shot_penalty(shooter.id, u.id, &rules).is_ok_and(|penalty| penalty > 0))
+}
+
+/// Whether a unit should stay in the castle: the gate is closed and nobody shoots at it from
+/// outside. Going out only opens the way in.
+fn holds_castle(battle: &BattleState, unit: &BattleUnit) -> bool {
+    let Some(siege) = battle.siege().filter(|_| battle.closed_gate().is_some()) else { return false };
+    let armed = |u: &BattleUnit| u.alive() && u.abilities().contains(&abilities::RANGED) && u.body.shots > 0;
+    unit.controller() == Side::Defender
+        && unit.position.is_some_and(|p| p.at.0 < siege.outer_row)
+        && !battle.units().iter().any(|u| u.controller() == Side::Attacker && armed(u))
 }
 
 /// The average gain of an attack over a few trials. The options only offer attacks that
