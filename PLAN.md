@@ -204,7 +204,7 @@ The foundation is done (#108): the `h4-ui` crate has interface units (a whole nu
 1. Window system: buttons are done (#110), next are scrolling, lists, right-click tooltips.
 2. The original's fonts and cp1251 text output: done (#24, #109).
 3. The adventure map frame: heroes and towns panel, resources, date, minimap: done (#114, #37, `decomp/map_window.md`).
-4. Screens: hero, spellbook and army exchange (#119, `decomp/army_exchange.md`) and town (#116, `decomp/town_window.md`) are done; next are kingdom overview, object dialogs.
+4. Screens: hero, spellbook and army exchange (#119, `decomp/army_exchange.md`) town (#116, `decomp/town_window.md`), hiring and the town's troops (#432, `decomp/hire_windows.md`) are done; next are kingdom overview, object dialogs.
 5. Combat interface: panel, log, surrender/retreat, results.
 6. Main menu, map selection, settings.
 7. Screen resolutions: the original targets 800×600–1280×1024; we need scaling for modern and Retina displays without blur.

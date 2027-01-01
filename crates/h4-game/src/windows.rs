@@ -1,5 +1,6 @@
-//! The windows over the adventure map: a town ([`crate::town_window`]), its buildings, troops of a town or a dwelling, one
-//! or two armies and the garrison of a mine ([`crate::army_window`]), a treasure chest, a hero's
+//! The windows over the adventure map: a town ([`crate::town_window`]), its buildings, creatures
+//! for hire ([`crate::hire_window`]), one or two armies, the troops of a town and the garrison of
+//! a mine ([`crate::army_window`]), a treasure chest, a hero's
 //! new skill ([`crate::skill_window`]), the
 //! enemies who would change sides or run ([`crate::encounter_window`]), and the end of the game.
 //!
@@ -15,7 +16,6 @@ use h4_rules::encounter::Approach;
 use h4_rules::exchange::{Place, Thing};
 use h4_rules::heroes::CLASSES;
 use h4_rules::magic::LEVELS;
-use h4_rules::objects::dwelling_stock;
 use h4_rules::passages;
 use h4_rules::special_buildings;
 use h4_rules::teachers::{self, SCHOOL_FEE};
@@ -25,20 +25,21 @@ use h4_state::army::{Army, ArmyId, Hero, Skill, Slot};
 use h4_state::map::{Content, Gem, MapObject, ObjectId};
 use h4_state::town::Town;
 use h4_state::{Color, GameState, Resources as Funds, Standing};
-use h4_ui::{Align, Button, Ink, Layers, Screen, Ui};
-use macroquad::prelude::{vec2, Color as Paint, Rect, Vec2, GRAY, GREEN, LIGHTGRAY, WHITE, YELLOW};
+use h4_ui::{Align, Button, Ink, Layers, Ui};
+use macroquad::prelude::{is_key_pressed, vec2, Color as Paint, KeyCode, Rect, Vec2, GREEN, LIGHTGRAY, WHITE, YELLOW};
 
-use crate::army_rows::{RowButtons, Rows, RowsView};
+use crate::army_rows::{Rows, RowsView};
 use crate::army_window::ArmyWindow;
 use crate::encounter_window::EncounterWindow;
 use crate::eyes::Eyes;
 use crate::fonts::Fonts;
+use crate::hire_window::{draw_told, told_closed, HireWindow, Offer, Told};
 use crate::magic_window::MagicWindow;
 use crate::minimap::Minimap;
 use crate::portraits::{PortraitSize, Portraits};
 use crate::skill_window::SkillWindow;
 use crate::tavern_window::{Guest, TavernWindow};
-use crate::town_window::{for_hire, TownWindow};
+use crate::town_window::TownWindow;
 
 /// Names of the player colors in the game's order; the flags are called so too.
 pub const COLORS: [&str; 6] = ["Red", "Blue", "Green", "Orange", "Purple", "Teal"];
@@ -48,16 +49,22 @@ pub fn color_name(color: Color) -> &'static str {
 }
 
 /// Pictures of materials by their index in [`Funds`].
-const MATERIALS: [&str; 7] = ["Gold", "Wood", "Ore", "Crystal", "Sulfur", "Mercury", "Gems"];
+pub const MATERIALS: [&str; 7] = ["Gold", "Wood", "Ore", "Crystal", "Sulfur", "Mercury", "Gems"];
 
 /// What is open.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Window {
-    /// A town, its garrison and the army at the door; `described`: what this building is for.
-    Town { town: ObjectId, rows: Rows, described: Option<usize> },
+    /// A town, its garrison and the army at the door, and perhaps a message over them.
+    Town { town: ObjectId, rows: Rows, told: Option<Told> },
     Buildings { town: ObjectId },
-    /// Creatures for hire in a town or a dwelling, and the armies there.
-    Troops { object: ObjectId, rows: Rows },
+    /// The garrison of a town and the army at its door, and all about one of the members.
+    Troops { town: ObjectId, rows: Rows },
+    /// The fort: creatures for hire from all dwellings of the town.
+    HireAll { town: ObjectId, told: Option<Told> },
+    /// How many to hire from one dwelling, in a town or on the map.
+    Hire(Offer),
+    /// Something is told about an object of the map to this army.
+    Notice { object: ObjectId, army: Option<ArmyId>, told: Told },
     /// An army, alone or with another one beside it, and all about one of the members.
     Army(Rows),
     /// The garrison of a mine, and the army at its door.
@@ -101,9 +108,8 @@ impl Window {
     pub fn within_town(&self, state: &GameState) -> Option<ObjectId> {
         match *self {
             Window::Buildings { town } | Window::Guild { town, .. } | Window::Tavern { town, .. } | Window::Vortex { town } => Some(town),
-            Window::Troops { object, .. } => {
-                matches!(state.object(object)?.content, Content::Town(_)).then_some(object)
-            }
+            Window::Troops { town, .. } | Window::HireAll { town, .. } => Some(town),
+            Window::Hire(Offer { object, .. }) => matches!(state.object(object)?.content, Content::Town(_)).then_some(object),
             _ => None,
         }
     }
@@ -116,6 +122,11 @@ pub enum WindowOrder {
     Build(usize),
     /// From a dwelling (always 0 on the map), so many or all that can be paid for.
     Hire { dwelling: usize, count: Option<i32> },
+    /// The window with all dwellings of the town, or the one of this dwelling.
+    HireAll,
+    OpenDwelling(usize),
+    /// Everybody from all dwellings that there is room and money for.
+    HireMost,
     /// A member of the player's army goes to the other one or into the garrison, to its own kind
     /// or else into the first empty slot; or one of them comes to the army.
     Give { slot: usize },
@@ -128,7 +139,7 @@ pub enum WindowOrder {
     DivideNext,
     /// Ask how many creatures go.
     Divide { from: Place, to: Place },
-    /// So many are to be at the new place.
+    /// So many are to be at the new place, or to be hired.
     Amount(i32),
     /// Yes to the open question.
     Agree,
@@ -145,9 +156,12 @@ pub enum WindowOrder {
     MarchOut,
     /// Between a town's buildings and its troops, or from a book back to what it was opened from.
     OtherPage,
-    /// From a town to its buildings or its troops, or to another town.
+    /// From a town to its buildings or its troops, or to another town. From a dwelling of the
+    /// map, `Troops` leads to the army at the door.
     Buildings,
     Troops,
+    /// To the troops of a town, at this member.
+    ShowMember(Place),
     ShowTown(ObjectId),
     /// Tell what this building is for.
     Describe(usize),
@@ -185,21 +199,16 @@ pub enum WindowOrder {
 /// Size of all windows, in units; the smallest screen has just that.
 const SIZE: Vec2 = vec2(800., 600.);
 const PANEL: Paint = Paint::new(0.09, 0.07, 0.05, 0.97);
-const CELL: Paint = Paint::new(0.2, 0.16, 0.11, 1.);
 const BUTTON: Paint = Paint::new(0.3, 0.2, 0.08, 1.);
 const HOVERED: Paint = Paint::new(0.48, 0.36, 0.17, 1.);
 
 /// Buildings stand in rows of four on the game's picture.
 const COLUMNS: usize = 4;
 const STEP: Vec2 = vec2(183., 101.);
-/// Places of the rows of members, and of the first creatures for hire.
-const ROWS: Vec2 = vec2(196., 400.);
-const HIRE: f32 = 50.;
 
 /// The pictures of the windows. Town pictures are loaded when first needed.
 pub struct WindowArt {
     buildings: Layers,
-    materials: Layers,
     ok: Button,
     thumbnails: HashMap<usize, Option<Layers>>,
     portraits: Portraits,
@@ -210,6 +219,7 @@ pub struct WindowArt {
     tavern: TavernWindow,
     encounter: EncounterWindow,
     town: TownWindow,
+    hire: HireWindow,
 }
 
 /// What windows are drawn with and from.
@@ -249,7 +259,6 @@ impl WindowArt {
     pub fn load(res: &Resources) -> Result<WindowArt, String> {
         Ok(WindowArt {
             buildings: Layers::load(res, "dialog.buy_building")?,
-            materials: Layers::load(res, "icons.materials.32")?,
             ok: Button::load(res, "ok")?,
             thumbnails: HashMap::new(),
             portraits: Portraits::default(),
@@ -260,6 +269,7 @@ impl WindowArt {
             tavern: TavernWindow::load(res)?,
             encounter: EncounterWindow::load(res)?,
             town: TownWindow::load(res)?,
+            hire: HireWindow::load(res)?,
         })
     }
 
@@ -272,12 +282,18 @@ impl WindowArt {
         }
         let corner = ((ui.screen.size - SIZE) / 2.).max(Vec2::ZERO).floor();
         let order = match window {
-            Window::Town { town, rows, described } => {
-                self.town.show(town, &rows, described, &mut self.rows, scene, &mut self.portraits, minimap, ui)
+            Window::Town { town, rows, told } => {
+                self.town.show(town, &rows, told, &mut self.rows, scene, &mut self.portraits, minimap, ui)
             }
             Window::Buildings { town } => self.show_buildings(town, scene, ui, corner),
-            Window::Troops { object, rows } => self.show_troops(object, &rows, scene, ui, corner),
-            Window::Army(rows) => self.army.show(&rows, &mut self.rows, scene, &mut self.portraits, ui),
+            Window::HireAll { town, told } => self.hire.show_all(town, told, scene, &mut self.portraits, self.army.texts(), ui),
+            Window::Hire(offer) => self.hire.show_one(offer, scene, self.army.texts(), ui),
+            Window::Notice { object, told, .. } => {
+                let closed = told_closed(ui) || ui.keys_are_free() && is_key_pressed(KeyCode::Enter);
+                draw_told(told, Some(object), scene, &mut self.portraits, self.army.texts(), &ui.screen);
+                closed.then_some(WindowOrder::Close)
+            }
+            Window::Army(rows) | Window::Troops { rows, .. } => self.army.show(&rows, &mut self.rows, scene, &mut self.portraits, ui),
             Window::Garrison { object, rows } => {
                 self.army.show_garrison(object, &rows, &mut self.rows, scene, &mut self.portraits, ui)
             }
@@ -472,83 +488,6 @@ impl WindowArt {
             order = Some(WindowOrder::Close);
         }
         order
-    }
-
-    fn show_troops(&mut self, id: ObjectId, rows: &Rows, scene: &Scene, ui: &mut Ui, corner: Vec2) -> Option<WindowOrder> {
-        let object = scene.state.object(id)?;
-        let mut order = self.rows.ask(rows, ui);
-        ui.screen.fill(Rect::new(corner.x, corner.y, SIZE.x, SIZE.y), PANEL);
-        let color = scene.state.players.get(scene.state.current_player).map(|p| p.color);
-        let funds = color.and_then(|c| scene.state.player(c)).map_or(Funds::default(), |p| p.resources);
-        let town = match &object.content {
-            Content::Town(town) => Some(town),
-            _ => None,
-        };
-        let title = town.map_or("Creatures for hire".into(), town_title);
-        let title_area = Rect::new(corner.x, corner.y + 8., SIZE.x, 28.);
-        scene.fonts.title.draw_centered(&ui.screen, &title, title_area, Ink::light(YELLOW));
-
-        // creatures for hire: (dwelling, creature, how many)
-        let for_hire: Vec<(usize, usize, i32)> = match town {
-            Some(town) => for_hire(town).collect(),
-            None => dwelling_stock(&object.content).map(|(creature, n)| (0, creature, n)).into_iter().collect(),
-        };
-        for (i, &(dwelling, creature, available)) in for_hire.iter().enumerate() {
-            let at = corner + vec2(20. + (i % 2) as f32 * 385., HIRE + (i / 2) as f32 * 78.);
-            let cost = towns::hire_price(scene.state, id, creature, scene.tables);
-            ui.screen.fill(Rect::new(at.x, at.y, 375., 72.), CELL);
-            self.portraits.draw_creature(scene.res, &ui.screen, creature, PortraitSize::Small, at + vec2(34., 36.));
-            let name = scene.tables.creatures.get(creature).map_or("?", |c| c.name.as_str());
-            let line = format!("{name}: {available}");
-            scene.fonts.text.draw(&ui.screen, &line, at + vec2(68., 6.), Ink::light(WHITE));
-            self.draw_cost(scene, &ui.screen, &cost, at + vec2(68., 30.));
-            let affordable = towns::affordable(&funds, &cost, available);
-            let mut hire = |ui: &mut Ui, name, x: f32, label: String, count| {
-                if affordable > 0 && text_button(ui, scene, (name, dwelling), Rect::new(at.x + x, at.y + 5., 62., 22.), &label) {
-                    order = Some(WindowOrder::Hire { dwelling, count });
-                }
-            };
-            hire(ui, "hire_one", 240., "+1".into(), Some(1));
-            hire(ui, "hire_all", 307., format!("+{affordable}"), None);
-        }
-
-        let labels = if town.is_some() { ["Garrison", "Army at the door"] } else { ["Army at the door", "A new army"] };
-        for (i, label) in labels.into_iter().enumerate().filter(|&(i, _)| rows.exchange.row(i).is_some()) {
-            let at = corner + vec2(20., ROWS.y + 30. + i as f32 * crate::rings::ROW_STEP);
-            scene.fonts.text.draw(&ui.screen, label, at, Ink::light(LIGHTGRAY));
-        }
-        let left = corner + vec2(132., ROWS.y + 20.);
-        let split = corner + vec2(645., ROWS.y + 36.);
-        let buttons = RowButtons { garrison: false, down: left, up: left + vec2(0., 64.), split, split_single: split };
-        order = order.or(self.rows.show_buttons(rows, &buttons, scene, ui));
-        order = order.or(self.rows.show(rows, scene, &mut self.portraits, ui, corner + ROWS));
-        let button = |row: f32| Rect::new(corner.x + 640., corner.y + row, 140., 24.);
-        if town.is_some() && text_button(ui, scene, "build_page", button(8.), "Buildings (B)") {
-            order = Some(WindowOrder::OtherPage);
-        }
-        let lonely = rows.exchange.army(scene.state, 0).is_some() && rows.exchange.army(scene.state, 1).is_none();
-        if town.is_some() && lonely && text_button(ui, scene, "march_out", button(ROWS.y - 4.), "March out (O)") {
-            order = Some(WindowOrder::MarchOut);
-        }
-        let help = "Drag a member, or click it twice and then a place. Shift or X: divide it.";
-        scene.fonts.text.draw(&ui.screen, help, corner + vec2(20., 562.), Ink::light(GRAY));
-        self.draw_cost(scene, &ui.screen, &funds, corner + vec2(20., ROWS.y - 36.));
-        if self.ok_button(ui, corner + vec2(710., 552.)) {
-            order = Some(WindowOrder::Close);
-        }
-        self.rows.draw_over(rows, scene, &mut self.portraits, self.army.texts(), ui);
-        order
-    }
-
-    /// Materials that aren't zero, each with its picture; also for the treasury in the panel.
-    pub fn draw_cost(&self, scene: &Scene, screen: &Screen, cost: &Funds, at: Vec2) {
-        let mut x = at.x;
-        for (material, &amount) in MATERIALS.iter().zip(cost).filter(|(_, &amount)| amount != 0) {
-            self.materials.draw(screen, material, vec2(x, at.y));
-            let text = amount.to_string();
-            scene.fonts.text.draw(screen, &text, vec2(x + 35., at.y + 8.), Ink::light(WHITE));
-            x += 45. + scene.fonts.text.width(&text);
-        }
     }
 }
 
