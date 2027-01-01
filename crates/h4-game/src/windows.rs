@@ -27,6 +27,7 @@ use h4_ui::{Align, Button, Ink, Layers, Screen, Ui};
 use macroquad::prelude::{is_key_down, vec2, Color as Paint, KeyCode, Rect, Vec2, GRAY, GREEN, LIGHTGRAY, WHITE, YELLOW};
 
 use crate::encounter_window::EncounterWindow;
+use crate::eyes::Eyes;
 use crate::fonts::Fonts;
 use crate::hero_window::HeroWindow;
 use crate::magic_window::MagicWindow;
@@ -75,6 +76,8 @@ pub enum Window {
     /// The spell book of the hero in this slot, open at a bookmark
     /// ([`crate::magic_window::BOOKMARKS`]) and a pair of pages.
     Book { army: ArmyId, slot: usize, bookmark: usize, page: usize },
+    /// Which wounded hero of the army the spell of the hero in `slot` heals.
+    Heal { army: ArmyId, slot: usize, spell: u8 },
     /// What the mage guild of a town teaches.
     Guild { town: ObjectId, page: usize },
     /// Who can be hired in the tavern of a town.
@@ -117,6 +120,8 @@ pub enum WindowOrder {
     /// of a passage.
     Choose(usize),
     Learn,
+    /// The hero whose book is open casts this spell on the map.
+    Cast(u8),
     Attack,
     /// The creatures that a hero has persuaded so may come.
     Persuade(Approach),
@@ -161,6 +166,8 @@ pub struct Scene<'a> {
     pub fonts: &'a Fonts,
     pub state: &'a GameState,
     pub tables: &'a Tables,
+    /// What the person at the screen sees.
+    pub eyes: &'a Eyes,
 }
 
 /// A hero to be chosen: its number for [`WindowOrder::Choose`], and a word about it.
@@ -222,6 +229,15 @@ impl WindowArt {
             Window::Gem { army, gem, .. } => {
                 let title = format!("{}: which hero?", gem_effect(gem));
                 self.show_heroes(living_heroes(scene, &[army]), &title, scene, ui, corner)
+            }
+            Window::Heal { army, spell, .. } => {
+                let name = scene.tables.spells.get(usize::from(spell)).map_or("?", |s| s.name.as_str());
+                let mut heroes = living_heroes(scene, &[army]);
+                heroes.retain(|choice| choice.hero.wounds > 0);
+                for choice in &mut heroes {
+                    choice.note = format!("-{} hit points", choice.hero.wounds);
+                }
+                self.show_heroes(heroes, &format!("{name}: whom to heal?"), scene, ui, corner)
             }
             Window::Altar { army, object, skill } => {
                 let name = scene.tables.skills.name(Skill { skill, mastery: 0 });
