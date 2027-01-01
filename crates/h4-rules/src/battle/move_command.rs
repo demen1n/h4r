@@ -407,6 +407,13 @@ pub(super) fn walk_toward(state: &mut BattleState, id: UnitId, search: &PathSear
     walk_to(state, id, search, to, rules)
 }
 
+/// The places of a path that the gate must be open at: who flies over it doesn't need that,
+/// only who lands in it (`16bad0`).
+pub(super) fn needs_open<'a>(path: &'a [(i32, i32)], rules: &MoveRules) -> &'a [(i32, i32)] {
+    let flies = rules.flies || rules.teleports;
+    path.last_chunk::<1>().filter(|_| flies).map_or(path, |last| last)
+}
+
 /// Move to a reached cell of a finished search (`16c300`). The unit ends up facing the
 /// way it went: a walker the direction of its last step (the walk animation turns it
 /// at every step to the direction in the path point, `3def70`); a flier or a teleporter
@@ -428,9 +435,7 @@ pub(super) fn walk_to(state: &mut BattleState, id: UnitId, search: &PathSearch, 
     } else {
         search.map.cell(to).expect("checked above").direction() as u8
     };
-    // Who flies over the gate doesn't need it open, only who lands in it.
-    let through = if rules.flies || rules.teleports { &path[path.len() - 1..] } else { &path[..] };
-    let opened_gate = state.open_gate_for(id, through);
+    let opened_gate = state.open_gate_for(id, needs_open(&path, rules));
     state.relocate(id, to, cost, facing)?;
     state.close_empty_gate();
     // In a tower it goes on to the middle.
@@ -467,11 +472,21 @@ pub(super) fn attack_positions_on(
     if state.is_cowed_by(attacker, target) {
         return Ok(Vec::new());
     }
+    let (attacker, target) = sides_of_a_strike(state, attacker, target, rules)?;
+    Ok(attack_positions(&search.map, attacker, target))
+}
+
+/// Two units as the list of places to strike from asks about them.
+pub(super) fn sides_of_a_strike(
+    state: &BattleState,
+    attacker: UnitId,
+    target: UnitId,
+    rules: &MoveRules,
+) -> Result<(AngleAttacker, AngleTarget), String> {
     let size = |id: UnitId| state.unit(id).and_then(|u| u.position).ok_or("the unit is not on the field");
     let has = |id: UnitId, effect| state.unit(id).is_some_and(|u| u.has_effect(effect));
     let (own, other) = (size(attacker)?, size(target)?);
-    Ok(attack_positions(
-        &search.map,
+    Ok((
         AngleAttacker {
             size: i32::from(own.size),
             movement: rules.movement,

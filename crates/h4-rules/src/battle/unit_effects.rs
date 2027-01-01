@@ -311,7 +311,7 @@ pub struct Surroundings {
     pub attack: i32,
     pub defense: i32,
     pub footing: super::influence::Footing,
-    /// It stands in a tower of a castle.
+    /// It stands in a tower of a castle: twice the attack and the defense.
     pub in_tower: bool,
     /// It has the ability `sea_bonus` and the battle is at sea.
     pub at_sea: bool,
@@ -362,6 +362,7 @@ pub fn defense_with_effects(
     around: &Surroundings,
     effects: &[u8],
 ) -> f32 {
+    let defense = if around.in_tower { defense + defense } else { defense };
     let blurred = ranged && effects.contains(&effect::BLUR);
     let defense = if blurred { defense * 1.5 } else { defense };
     let defense = raise(defense, around.defense);

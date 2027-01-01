@@ -127,6 +127,19 @@ impl BattleGround {
         field
     }
 
+    /// Ground for a test: every tile, and the height of every vertex.
+    #[cfg(test)]
+    pub(super) fn formed(tile: impl Fn(i32, i32) -> GroundTile, height: impl Fn(i32, i32) -> i32) -> BattleGround {
+        let mut ground = BattleGround::plain(GRASS);
+        for (row, tiles) in (0..).zip(&mut ground.rows) {
+            for (col, old) in (row_bounds(row).0..).zip(tiles) {
+                *old = tile(row, col);
+            }
+        }
+        ground.heights = Heights::formed(height);
+        ground
+    }
+
     /// The ground for a battle at `place`. `seed` is the seed of the battle.
     pub fn from_map(map: &AdventureMap, place: BattlePlace, seed: u32) -> BattleGround {
         // Every purpose used here is above 0x1d, for those the id modulus doesn't matter.

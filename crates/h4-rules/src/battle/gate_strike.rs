@@ -8,7 +8,7 @@ use super::melee::{number_of_attacks, AttackCount};
 use super::melee_command::{can_act, effects_of, roll_gate_blow, StackRules};
 use super::move_command::{walk_to, walk_toward, MoveRules};
 use super::path::{flags, PathSearch};
-use super::siege::{GateBlow, GateReport};
+use super::siege::{Gate, GateBlow, GatePiece, GateReport};
 use super::state::{BattleState, UnitId};
 use super::Side;
 use crate::effects::effect;
@@ -19,18 +19,6 @@ use crate::effects::effect;
 pub(super) fn gate_positions(state: &BattleState, search: &PathSearch, unit: UnitId, rules: &MoveRules) -> Vec<AttackPosition> {
     let (Some(gate), Some(unit)) = (state.closed_gate(), state.unit(unit)) else { return Vec::new() };
     let Some(place) = unit.position.filter(|_| unit.controller() == Side::Attacker) else { return Vec::new() };
-    let parts: Vec<AngleTarget> = gate
-        .pieces
-        .iter()
-        .map(|piece| AngleTarget {
-            position: (piece.at.0 * 16, piece.at.1 * 16),
-            size: i32::from(piece.size),
-            tower: None,
-            // It has to be touched, even long weapons don't reach it from afar.
-            slot_3c: true,
-            effect_89: false,
-        })
-        .collect();
     let attacker = AngleAttacker {
         size: i32::from(place.size),
         movement: rules.movement,
@@ -38,7 +26,20 @@ pub(super) fn gate_positions(state: &BattleState, search: &PathSearch, unit: Uni
         effect_90: unit.has_effect(effect::SONG_OF_PEACE),
         tower: None,
     };
-    attack_positions_at(&search.map, attacker, &parts)
+    attack_positions_at(&search.map, attacker, &gate_parts(gate))
+}
+
+/// The pieces of a gate, as the list of places to strike from asks about them.
+pub(super) fn gate_parts(gate: &Gate) -> Vec<AngleTarget> {
+    let part = |piece: &GatePiece| AngleTarget {
+        position: (piece.at.0 * 16, piece.at.1 * 16),
+        size: i32::from(piece.size),
+        tower: None,
+        // It has to be touched, even long weapons don't reach it from afar.
+        slot_3c: true,
+        effect_89: false,
+    };
+    gate.pieces.iter().map(part).collect()
 }
 
 /// Walk to `stand_at`, one of [`gate_positions`], and strike the gate; if that is too far for

@@ -315,10 +315,10 @@ impl BattleState {
         UnitPosition { at: (place.0 >> 4, place.1 >> 4), ..position }
     }
 
-    /// Whether another living unit is in the tower that this place is in.
-    pub(super) fn tower_taken(&self, id: UnitId, position: UnitPosition) -> bool {
-        let Some(tower) = self.tower_at(position) else { return false };
-        self.units().iter().any(|u| u.id != id && u.alive() && u.position.is_some_and(|p| tower.touches(p)))
+    /// The cells somebody at a place takes, as a corner and a size. Who is in a tower takes all
+    /// of it (`1f6670`).
+    pub(super) fn space_of(&self, position: UnitPosition) -> UnitPosition {
+        self.tower_at(position).map_or(position, |tower| UnitPosition { at: tower.at, size: tower.size })
     }
 
     /// The corner of a unit in 1/16 of a cell. Only in a tower it isn't the corner of a cell.
@@ -434,9 +434,12 @@ impl BattleState {
     }
 
     /// Whether the front wall shelters somebody from a shot that falls at a point
-    /// (`176870`): both are points in 1/16 of a cell.
-    pub(super) fn is_sheltered(&self, center: (i32, i32), point: (i32, i32)) -> bool {
-        self.siege().is_some_and(|siege| center.0 >> 4 < siege.inner_row && point.0 >> 4 >= siege.inner_row)
+    /// (`176870`; the exe looks at the corner of the footprint, not at its middle). The point is
+    /// in 1/16 of a cell.
+    pub(super) fn is_sheltered(&self, position: UnitPosition, point: (i32, i32)) -> bool {
+        self.siege().is_some_and(|siege| {
+            self.exact_corner(position).0 >> 4 < siege.inner_row && point.0 >> 4 >= siege.inner_row
+        })
     }
 }
 
@@ -456,6 +459,9 @@ pub struct GateBlow {
     /// The gate after it.
     pub look: GateLook,
 }
+
+#[cfg(test)]
+mod vectors;
 
 #[cfg(test)]
 mod tests {
