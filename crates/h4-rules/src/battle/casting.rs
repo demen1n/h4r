@@ -20,17 +20,10 @@ use super::path_prepare::angle;
 use super::shooting::{footprint_center, trace_line_of_fire, LineOfFire};
 use super::state::{BattleState, BattleUnit, CombatEvent, UnitId, UnitKind};
 use super::unit_effects::{damage_through, spell, HEALED_AWAY};
-use crate::abilities;
+use crate::{abilities, artifact_effects};
 use crate::effects::{effect, flag};
-use crate::magic::SCHOOL_SKILLS;
+use crate::magic;
 use crate::spells::spells_of_creature;
-
-/// The skill that makes the spells of each school stronger (VA `0x989014`).
-const POWER_SKILLS: [u8; 5] = [22, 25, 28, 31, 34];
-/// Sorcery, which makes damaging spells stronger still.
-const SORCERY: u8 = 32;
-/// What it adds, percent: without the skill, basic .. grandmaster (VA `0x989110`).
-const SORCERY_BONUS: [i32; 6] = [0, 20, 40, 60, 80, 100];
 
 /// Damage for each spell point spent under a spell shackle (`211ec0`).
 const SHACKLE_DAMAGE: i32 = 10;
@@ -323,13 +316,7 @@ impl BattleState {
         let known: Vec<u8> = match &unit.kind {
             UnitKind::Creature { creature, .. } => spells_of_creature(*creature).to_vec(),
             UnitKind::Hero { hero, .. } => {
-                let skilled = |spell: &u8| {
-                    self.spells().get(*spell).is_some_and(|record| {
-                        let skill = record.school.map(|school| SCHOOL_SKILLS as u8 + school);
-                        let mastery = skill.and_then(|s| hero.skills.get(&s)).map_or(0, |m| m + 1);
-                        record.level <= mastery
-                    })
-                };
+                let skilled = |spell: &u8| self.spells().get(*spell).is_some_and(|record| magic::has_skill_for(hero, record));
                 hero.spells.iter().copied().filter(skilled).collect()
             }
         };
@@ -339,7 +326,11 @@ impl BattleState {
     /// Spell points a unit pays for a spell (`1eb9c0`).
     pub fn spell_cost(&self, caster: UnitId, spell: u8) -> i32 {
         let (Some(unit), Some(record)) = (self.unit(caster), self.spells().get(spell)) else { return 0 };
-        let mut cost = record.cost;
+        // what makes it dearer adds the price of the table, whatever artifacts the hero wears
+        let mut cost = match &unit.kind {
+            UnitKind::Hero { hero, .. } => artifact_effects::spell_cost(hero, spell, record),
+            UnitKind::Creature { .. } => record.cost,
+        };
         for dearer in [effect::POWER_DRAIN, effect::MAGIC_LEECH] {
             if unit.has_effect(dearer) {
                 cost += record.cost;
@@ -356,16 +347,7 @@ impl BattleState {
     pub fn spell_power(&self, caster: UnitId, spell: u8) -> i32 {
         let (Some(unit), Some(record)) = (self.unit(caster), self.spells().get(spell)) else { return 0 };
         let power = match &unit.kind {
-            UnitKind::Hero { hero, .. } => {
-                // One more than the mastery, 0 without the skill.
-                let step = |skill: u8| hero.skills.get(&skill).map_or(0, |&m| usize::from(m) + 1);
-                let skill = record.school.and_then(|s| POWER_SKILLS.get(usize::from(s)));
-                let mut percent = 100 + 20 * skill.map_or(0, |&s| step(s) as i32);
-                if record.flags & flag::DAMAGE != 0 {
-                    percent += SORCERY_BONUS[step(SORCERY).min(5)];
-                }
-                record.power(i32::try_from(hero.level).unwrap_or(i32::MAX), percent)
-            }
+            UnitKind::Hero { hero, .. } => magic::spell_power(hero, spell, record, 0),
             // Everybody of the stack is reborn, also the dead.
             UnitKind::Creature { .. } if spell == effect::REBIRTH => {
                 record.power(0, unit.body.initial_count.saturating_mul(100))

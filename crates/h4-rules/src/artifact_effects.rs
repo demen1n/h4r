@@ -10,9 +10,10 @@
 
 use h4_state::army::Hero;
 
-use crate::effects::effect;
-use crate::hero_stats::skill;
+use crate::effects::{effect, flag};
 use crate::abilities;
+use crate::hero_stats::skill;
+use crate::spells::SpellRecord;
 
 /// Whom an effect works on, seen from the hero who wears the artifact (`1cfb60`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,6 +51,41 @@ impl Attacks {
 pub mod element {
     pub const FIRE: u8 = 2;
     pub const LIGHTNING: u8 = 3;
+}
+
+/// The spells that an artifact makes stronger or cheaper. The exe keeps lists of numbers, which
+/// it makes from the flags of `table.Spells`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Spells {
+    All,
+    /// Of this school.
+    Of(u8),
+    OfEither(u8, u8),
+    /// Of this school, and the table gives them a strength, as to those that do damage.
+    WithStrength(u8),
+    WithoutStrength(u8),
+    /// Of this school, and heroes can learn them.
+    Teachable(u8),
+    Healing,
+    Summoning,
+    These(&'static [u8]),
+}
+
+impl Spells {
+    pub fn include(self, spell: u8, record: &SpellRecord) -> bool {
+        let of = |school: u8| record.school == Some(school);
+        match self {
+            Spells::All => true,
+            Spells::Of(school) => of(school),
+            Spells::OfEither(one, other) => of(one) || of(other),
+            Spells::WithStrength(school) => of(school) && record.base > 0,
+            Spells::WithoutStrength(school) => of(school) && record.base <= 0,
+            Spells::Teachable(school) => of(school) && record.flags & flag::TEACHABLE != 0,
+            Spells::Healing => record.flags & flag::HEALING != 0 && record.base > 0,
+            Spells::Summoning => record.flags & flag::SUMMONING != 0,
+            Spells::These(spells) => spells.contains(&spell),
+        }
+    }
 }
 
 /// What an artifact does; the comments give the number of the kind in the exe.
@@ -98,6 +134,10 @@ pub enum Does {
     Speed(i32),
     /// 0x2b: a spell that lasts all the battle and can't be taken off.
     Effect(u8),
+    /// 0x2d: these spells are so many percent stronger.
+    SpellPower(i32, Spells),
+    /// 0x2f: these spells cost so many percent and so many points more or, mostly, less.
+    SpellCost { percent: i32, points: i32, spells: Spells },
     /// 0x31: casts a spell on whom the hero hits, always.
     CastOnHit(u8, Attacks),
     /// 0x32: makes a skill the hero has stronger.
@@ -111,8 +151,8 @@ pub enum Does {
     /// Kinds without rules here: 0x01 the magic of an alignment, 0x04 a spell to cast,
     /// 0x0b attack against an alignment (the exe never asks for it either), 0x0d a part of
     /// the statue of legion, 0x14 a parchment, 0x24 nobody can retreat, 0x28 the seaman's
-    /// hat, 0x2c spell books, 0x2d spell power, 0x2e charges of a wand or potion, 0x2f spell
-    /// cost, 0x39 the grail, 0x3a a spell cast once in a battle.
+    /// hat, 0x2c spell books, 0x2e charges of a wand or potion, 0x39 the grail, 0x3a a spell cast
+    /// once in a battle.
     Other(u8),
 }
 
@@ -160,7 +200,7 @@ const EFFECTS: &[(usize, &[(Whom, Does)])] = &[
     (26, &[(Wearer, Income([0, 0, 0, 0, 1, 0, 0]))]), // brazier_of_sulfur
     (27, &[(Wearer, Defense(200, BOTH)), (Wearer, Ability(abilities::REGENERATION))]), // breastplate_of_regeneration
     (28, &[(Wearer, Defense(200, BOTH)), (Wearer, Ability(abilities::FIRE_SHIELD))]), // brimstone_breastplate
-    (29, &[(Wearer, SkillPower(skill::RESURRECTION, 20)), (Wearer, Other(0x2d))]), // caduceus
+    (29, &[(Wearer, SkillPower(skill::RESURRECTION, 20)), (Wearer, SpellPower(100, Spells::Healing))]), // caduceus
     (30, &[(Wearer, SpellPoints(5)), (Wearer, SpellPointsADay(1))]), // cap_of_knowledge
     (31, &[(Creatures, MagicResistance(30))]), // cape_of_protection
     (32, &[(Wearer, Income([0, 2, 0, 0, 0, 0, 0]))]), // cart_of_lumber
@@ -171,7 +211,7 @@ const EFFECTS: &[(usize, &[(Whom, Does)])] = &[
         (Wearer, Ability(abilities::RANGED)),
         (Creatures, Ability(abilities::NORMAL_MELEE)),
     ]),
-    (36, &[(Wearer, Defense(80, BOTH)), (Wearer, CombatMovement(-300)), (Wearer, Other(0x2f))]), // chainmail
+    (36, &[(Wearer, Defense(80, BOTH)), (Wearer, CombatMovement(-300)), (Wearer, SpellCost { percent: 0, points: 1, spells: Spells::All })]), // chainmail
     (41, &[(Wearer, SpellPoints(10)), (Wearer, SpellPointsADay(2))]), // circlet_of_wisdom
     (42, &[(Wearer, Ability(abilities::IGNORE_ZONES_OF_CONTROL))]), // cloak_of_confusion
     (43, &[(Wearer, Other(0x2e))]), // cloud_of_despair
@@ -199,7 +239,7 @@ const EFFECTS: &[(usize, &[(Whom, Does)])] = &[
         (Wearer, Ability(abilities::RANGED)),
     ]),
     (56, &[(Creatures, Other(0x0b)), (Wearer, Attack(30, MELEE)), (Wearer, Defense(30, MELEE))]), // demon_slayer
-    (57, &[(Wearer, Other(0x2d))]), // demonary
+    (57, &[(Wearer, SpellPower(100, Spells::These(&[0x9f, 0xa1, 0xa2, 0xa7, 0xa8])))]), // demonary
     (58, &[(Wearer, Defense(250, BOTH)), (Wearer, Effect(effect::FIRE_RESISTANCE))]), // dragon_scale_armor
     // dragon_scale_shield
     (59, &[
@@ -236,7 +276,7 @@ const EFFECTS: &[(usize, &[(Whom, Does)])] = &[
         (Wearer, Ability(abilities::MELEE_GIANTSLAYER)),
     ]),
     (76, &[(Wearer, Income([0, 0, 0, 0, 0, 0, 1]))]), // gias_gems
-    (77, &[(Wearer, Defense(250, BOTH)), (Wearer, Other(0x2f))]), // golden_plate_mail
+    (77, &[(Wearer, Defense(250, BOTH)), (Wearer, SpellCost { percent: 0, points: 1, spells: Spells::All })]), // golden_plate_mail
     (78, &[(Everybody, Ability(abilities::SPELL_VULNERABILITY))]), // greater_ring_of_vulnerability
     (79, &[(Wearer, Attack(125, MELEE))]), // greatsword
     (80, &[(Wearer, Defense(300, BOTH))]), // gryphonhearts_plate_mail
@@ -285,9 +325,9 @@ const EFFECTS: &[(usize, &[(Whom, Does)])] = &[
     ]),
     (104, &[(Wearer, Attack(50, SHOTS)), (Wearer, Ability(abilities::RANGED))]), // longbow
     (105, &[(Wearer, Attack(30, MELEE)), (Wearer, Defense(30, MELEE))]), // longsword
-    (106, &[(Wearer, Other(0x2f))]), // mages_robe
-    (107, &[(Wearer, Other(0x2f))]), // mages_staff
-    (108, &[(Creatures, Other(0x2f))]), // magic_amplifier
+    (106, &[(Wearer, SpellCost { percent: 0, points: -1, spells: Spells::All })]), // mages_robe
+    (107, &[(Wearer, SpellCost { percent: 0, points: -1, spells: Spells::All })]), // mages_staff
+    (108, &[(Creatures, SpellCost { percent: -33, points: 0, spells: Spells::All })]), // magic_amplifier
     (110, &[(Wearer, MagicResistance(70))]), // mantle_of_spell_turning
     (111, &[(Wearer, Morale(3)), (Heroes, Morale(3)), (Creatures, Morale(3))]), // marantheas_mug
     (112, &[(Wearer, Other(0x2c))]), // masters_journal
@@ -318,13 +358,13 @@ const EFFECTS: &[(usize, &[(Whom, Does)])] = &[
         (Everybody, Other(0x01)),
         (Everybody, Effect(effect::PROTECTION_FROM_CHAOS)),
         (Everybody, Effect(effect::PROTECTION_FROM_NATURE)),
-        (Everybody, Other(0x2d)),
-        (Everybody, Other(0x2f)),
+        (Everybody, SpellPower(100, Spells::WithStrength(1))),
+        (Everybody, SpellCost { percent: -50, points: 0, spells: Spells::WithoutStrength(1) }),
     ]),
     (123, &[(Wearer, Scouting(1))]), // breeze_the_falcon
     (124, &[(Wearer, Other(0x14))]), // parchment
     (125, &[(Wearer, Attack(200, SHOTS)), (Wearer, Ability(abilities::RANGED))]), // nomad_blackbow
-    (126, &[(Wearer, Defense(100, BOTH)), (Wearer, CombatMovement(-600)), (Wearer, Other(0x2f))]), // plate_mail
+    (126, &[(Wearer, Defense(100, BOTH)), (Wearer, CombatMovement(-600)), (Wearer, SpellCost { percent: 0, points: 2, spells: Spells::All })]), // plate_mail
     (127, &[(Wearer, CastOnHit(effect::POISON, SHOTS))]), // poison_arrow
     (128, &[(Wearer, CastOnHit(effect::POISON, MELEE))]), // poison_ring
     (129, &[(Wearer, Other(0x2e))]), // potion_of_cold
@@ -344,7 +384,7 @@ const EFFECTS: &[(usize, &[(Whom, Does)])] = &[
     (143, &[(Wearer, Income([250, 0, 0, 0, 0, 0, 0]))]), // purse_of_gold
     (144, &[(Wearer, Discount(10))]), // purse_of_pennypinching
     (146, &[(Wearer, Other(0x2e))]), // deadwood_staff
-    (150, &[(Wearer, Other(0x2d))]), // ring_of_elementals
+    (150, &[(Wearer, SpellPower(100, Spells::These(&[0x9d, 0xa3, 0xa5, 0xb0])))]), // ring_of_elementals
     (151, &[(Wearer, HitPoints(50))]), // ring_of_health
     // ring_of_permanency
     (152, &[
@@ -360,7 +400,7 @@ const EFFECTS: &[(usize, &[(Whom, Does)])] = &[
     (161, &[(Wearer, Income([750, 0, 0, 0, 0, 0, 0]))]), // sack_of_gold
     (163, &[(Wearer, EasyTerrain(6))]), // sandwalker_sandals
     (165, &[(Wearer, Defense(100, BOTH)), (Wearer, Attack(100, BOTH))]), // scale_mail_of_strength
-    (166, &[(Wearer, Other(0x04)), (Wearer, Other(0x2f))]), // scroll
+    (166, &[(Wearer, Other(0x04)), (Wearer, SpellCost { percent: -50, points: 0, spells: Spells::These(&[0x47]) })]), // scroll
     (167, &[(Wearer, Other(0x28))]), // seamans_hat
     (169, &[(Everybody, Other(0x24))]), // shackles_of_war
     (170, &[(Wearer, Defense(30, BOTH))]), // shield
@@ -403,12 +443,12 @@ const EFFECTS: &[(usize, &[(Whom, Does)])] = &[
         (Wearer, Ability(abilities::VAMPIRE)),
     ]),
     (179, &[(Wearer, CastOnHit(effect::BIND_FLYER, SHOTS))]), // spiders_silk_arrow
-    (180, &[(Wearer, Other(0x2d))]), // staads_scarab_of_summoning
-    (181, &[(Wearer, Other(0x2d))]), // staff_of_death
-    (182, &[(Wearer, Other(0x2f))]), // staff_of_enchantment
-    (183, &[(Wearer, Other(0x2f))]), // staff_of_power
-    (184, &[(Wearer, Other(0x2f))]), // staff_of_summoning
-    (185, &[(Wearer, Other(0x2d))]), // staff_of_the_witch_king
+    (180, &[(Wearer, SpellPower(100, Spells::Summoning))]), // staads_scarab_of_summoning
+    (181, &[(Wearer, SpellPower(50, Spells::These(&[0x02, 0x18, 0x36, 0x44, 0x6e, 0x6f, 0x7c, 0x7d, 0x7e])))]), // staff_of_death
+    (182, &[(Wearer, SpellCost { percent: -50, points: 0, spells: Spells::Teachable(1) })]), // staff_of_enchantment
+    (183, &[(Wearer, SpellCost { percent: -33, points: 0, spells: Spells::All })]), // staff_of_power
+    (184, &[(Wearer, SpellCost { percent: -50, points: 0, spells: Spells::Summoning })]), // staff_of_summoning
+    (185, &[(Wearer, SpellPower(50, Spells::These(&[0x04, 0x0e, 0x11, 0x1a, 0x27, 0x29, 0x2c, 0x41, 0x42, 0x45, 0x47])))]), // staff_of_the_witch_king
     (186, &[(Wearer, SkillPower(skill::DIPLOMACY, 10))]), // statesmans_medal
     (187, &[(Wearer, Growth([100, 100, 100, 100]))]), // statue_of_legion
     (188, &[(Creatures, Defense(30, BOTH)), (Wearer, Defense(30, BOTH))]), // steadfast_shield
@@ -471,8 +511,8 @@ const EFFECTS: &[(usize, &[(Whom, Does)])] = &[
         (Everybody, Other(0x01)),
         (Everybody, Effect(effect::PROTECTION_FROM_LIFE)),
         (Everybody, Effect(effect::PROTECTION_FROM_NATURE)),
-        (Everybody, Other(0x2d)),
-        (Everybody, Other(0x2f)),
+        (Everybody, SpellPower(100, Spells::WithStrength(2))),
+        (Everybody, SpellCost { percent: -50, points: 0, spells: Spells::WithoutStrength(2) }),
     ]),
     (209, &[(Wearer, Other(0x2e))]), // vial_of_acid
     (210, &[(Wearer, Other(0x2e))]), // vial_of_blinding_smoke
@@ -504,14 +544,14 @@ const EFFECTS: &[(usize, &[(Whom, Does)])] = &[
     // cloak_of_darkness
     (232, &[
         (Wearer, Defense(100, BOTH)),
-        (Wearer, Other(0x2d)),
+        (Wearer, SpellPower(25, Spells::Of(2))),
         (Wearer, Effect(effect::PROTECTION_FROM_LIFE)),
         (Wearer, WholeSet(&[232, 233], &[(Wearer, Other(0x3a))])),
     ]),
     // ring_of_light
     (233, &[
         (Wearer, ExtraDamage { base: 10, a_level: 0, element: 0, attacks: BOTH }),
-        (Wearer, Other(0x2d)),
+        (Wearer, SpellPower(25, Spells::Of(0))),
         (Wearer, Effect(effect::PROTECTION_FROM_DEATH)),
         (Wearer, WholeSet(&[232, 233], &[(Wearer, Other(0x3a))])),
     ]),
@@ -559,28 +599,28 @@ const EFFECTS: &[(usize, &[(Whom, Does)])] = &[
     // aiffes_mandolin
     (239, &[
         (Wearer, Other(0x04)),
-        (Wearer, Other(0x2f)),
+        (Wearer, SpellCost { percent: -50, points: 0, spells: Spells::These(&[0x90]) }),
         (Wearer, Other(0x04)),
-        (Wearer, Other(0x2f)),
+        (Wearer, SpellCost { percent: -50, points: 0, spells: Spells::These(&[0x63]) }),
         (Wearer, Other(0x04)),
-        (Wearer, Other(0x2f)),
+        (Wearer, SpellCost { percent: -50, points: 0, spells: Spells::These(&[0x22]) }),
         (Wearer, WholeSet(&[237, 238, 239], &[(Wearer, CastOnHit(effect::SONG_OF_PEACE, MELEE))])),
     ]),
     // necklace_of_balance
     (240, &[
-        (Wearer, Other(0x2d)),
+        (Wearer, SpellPower(25, Spells::OfEither(1, 3))),
         (Wearer, WholeSet(&[240, 241, 242], &[(Wearer, Effect(effect::MAGIC_MIRROR))])),
     ]),
     // flame_of_chaos
     (241, &[
-        (Wearer, Other(0x2f)),
+        (Wearer, SpellCost { percent: 0, points: -2, spells: Spells::Of(3) }),
         (Wearer, Effect(effect::PROTECTION_FROM_ORDER)),
         (Wearer, Effect(effect::COLD_RESISTANCE)),
         (Wearer, WholeSet(&[240, 241, 242], &[(Wearer, Effect(effect::MAGIC_MIRROR))])),
     ]),
     // ice_scales
     (242, &[
-        (Wearer, Other(0x2f)),
+        (Wearer, SpellCost { percent: 0, points: -2, spells: Spells::Of(1) }),
         (Wearer, Effect(effect::PROTECTION_FROM_CHAOS)),
         (Wearer, Effect(effect::FIRE_RESISTANCE)),
         (Wearer, WholeSet(&[240, 241, 242], &[(Wearer, Effect(effect::MAGIC_MIRROR))])),
@@ -617,7 +657,7 @@ const EFFECTS: &[(usize, &[(Whom, Does)])] = &[
     (246, &[
         (Wearer, SpellPoints(10)),
         (Wearer, SpellPointsADay(0)),
-        (Wearer, Other(0x2f)),
+        (Wearer, SpellCost { percent: 0, points: -2, spells: Spells::All }),
         (Wearer, WholeSet(&[243, 244, 245, 246, 247], &[(Wearer, Ability(abilities::IGNORE_MAGIC_RESISTANCE))])),
     ]),
     // angelfeather_cloak
@@ -666,6 +706,28 @@ pub fn skill_power(hero: &Hero, skill: u8) -> i32 {
         SkillPower(s, more) if s == skill => Some(more),
         _ => None,
     })
+}
+
+/// How much stronger artifacts make a spell of this hero, percent (`3251d0`).
+pub fn spell_power(hero: &Hero, spell: u8, record: &SpellRecord) -> i32 {
+    sum(hero, |does| match does {
+        SpellPower(more, spells) if spells.include(spell, record) => Some(more),
+        _ => None,
+    })
+}
+
+/// What a spell costs this hero with its artifacts, at least one point (`3250a0`).
+pub fn spell_cost(hero: &Hero, spell: u8, record: &SpellRecord) -> i32 {
+    let (mut percent, mut points) = (100, 0);
+    for (whom, does) in worn_effects(hero) {
+        if let (Wearer | Everybody, SpellCost { percent: p, points: n, spells }) = (whom, does) {
+            if spells.include(spell, record) {
+                percent = percent * (100 + p) / 100;
+                points += n;
+            }
+        }
+    }
+    (record.cost * percent / 100 + points).max(1)
 }
 
 #[cfg(test)]

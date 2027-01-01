@@ -11,6 +11,7 @@ use h4_state::map::Content;
 use h4_state::GameState;
 
 use crate::effects::effect;
+use crate::map_magic;
 use crate::objects::VisitEvent;
 use crate::random::GlobalRandom;
 
@@ -117,11 +118,12 @@ pub fn new_day(army: &mut Army) {
 }
 
 /// A battle has ended for this army (`251da0`; the spells go when the battle begins, `1eb050`,
-/// which here can't be told apart: the game sees a battle only when it is over).
+/// which here can't be told apart: the game sees a battle only when it is over). Spells that only
+/// work on the map stay: they have no flag for battles.
 pub fn after_battle(army: &mut Army) {
     for member in &mut army.bonuses {
         member.list.retain(|bonus| bonus.days_left.is_some());
-        member.spells.clear();
+        member.spells.retain(|spell| map_magic::ON_THE_MAP.contains(spell));
     }
 }
 
@@ -139,7 +141,7 @@ pub fn merge(stack: &mut Bonuses, joining: &Bonuses) {
 }
 
 /// Slots of an army that somebody is in, dead heroes too.
-fn members(army: &Army) -> impl Iterator<Item = usize> + '_ {
+pub(crate) fn members(army: &Army) -> impl Iterator<Item = usize> + '_ {
     (0..SLOTS).filter(|&slot| match &army.slots[slot] {
         Some(Slot::Creatures(stack)) => stack.count > 0,
         Some(Slot::Hero(_)) => true,

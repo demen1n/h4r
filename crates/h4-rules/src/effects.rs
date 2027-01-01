@@ -142,6 +142,9 @@ pub mod flag {
     /// Fear: berserkers know none.
     pub const BLOCKED_BY_BERSERK: u32 = 0x4000;
     pub const FIRE: u32 = 0x8000;
+    pub const HEALING: u32 = 0x0002_0000;
+    /// Heroes can learn it.
+    pub const TEACHABLE: u32 = 0x1000_0000;
     /// Spells of the mind. Enables the caster's negate_mind_immunity exception to target-kind checks.
     pub const NEGATE_MIND_IMMUNITY_APPLIES: u32 = 0x200000;
     pub const RESISTIBLE: u32 = 0x800000;

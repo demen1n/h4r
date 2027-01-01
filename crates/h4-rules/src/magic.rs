@@ -17,9 +17,10 @@ use h4_state::town::Town;
 use h4_state::GameState;
 
 use crate::artifact_effects::{self, Does};
+use crate::effects::flag;
 use crate::hero_stats::{stats_of_hero, SPELL_POINT_SKILLS};
 use crate::random::GlobalRandom;
-use crate::spells::{KEYWORDS, SCHOOLS};
+use crate::spells::{SpellRecord, SpellTable, KEYWORDS, SCHOOLS};
 use crate::towns::building::{GRAIL, LIBRARIES, MAGE_GUILD_1};
 
 /// Levels of spells, 1..=5.
@@ -51,6 +52,8 @@ pub struct SpellInfo {
     /// Is cast on the map; some of these also in battle.
     pub on_map: bool,
     pub in_battle: bool,
+    /// Its numbers, as a battle knows them too.
+    pub record: SpellRecord,
 }
 
 /// From `table.Spells`, by spell number. A spell the table lacks stays empty.
@@ -60,6 +63,7 @@ pub fn from_table(table: &Table) -> Result<Vec<SpellInfo>, String> {
         (column("Keyword")?, column("Name")?, column("Help Text")?, column("Level")?, column("Cost")?);
     let (school, teachable, important) = (column("Alignment")?, column("Teachable")?, column("High Priority")?);
     let (on_map, in_battle) = (column("Adventure")?, column("Combat")?);
+    let records = SpellTable::from_table(table)?;
     let mut spells = vec![SpellInfo::default(); KEYWORDS.len()];
     for row in table.data_rows() {
         let cell = |column: usize| row.get(column).map_or("", |c| c.trim());
@@ -78,6 +82,7 @@ pub fn from_table(table: &Table) -> Result<Vec<SpellInfo>, String> {
             important: !cell(important).is_empty(),
             on_map: !cell(on_map).is_empty(),
             in_battle: !cell(in_battle).is_empty(),
+            record: u8::try_from(id).ok().and_then(|id| records.get(id)).copied().unwrap_or_default(),
         };
     }
     Ok(spells)
@@ -327,6 +332,36 @@ fn rest(hero: &mut Hero, percent: i32) {
 pub fn most_points(hero: &Hero) -> i32 {
     // a hero with impossible numbers is refused when a battle starts
     stats_of_hero(hero).map_or(0, |s| s.spell_points)
+}
+
+/// The second skill of each school, which makes its spells stronger (VA `0x989014`).
+const POWER_SKILLS: [u8; 5] = [22, 25, 28, 31, 34];
+/// Sorcery, which makes damaging spells stronger still.
+const SORCERY: u8 = 32;
+/// What it adds, percent: without the skill, basic .. grandmaster (VA `0x989110`).
+const SORCERY_BONUS: [i32; 6] = [0, 20, 40, 60, 80, 100];
+
+/// One more than the mastery of a skill, 0 without it.
+fn step(hero: &Hero, skill: u8) -> usize {
+    hero.skills.get(&skill).map_or(0, |&m| usize::from(m) + 1)
+}
+
+/// Whether the hero is good enough at the school of a spell to cast it (`32dba0`).
+pub fn has_skill_for(hero: &Hero, spell: &SpellRecord) -> bool {
+    let steps = spell.school.map_or(0, |school| step(hero, SCHOOL_SKILLS as u8 + school));
+    usize::from(spell.level) <= steps
+}
+
+/// How strong a spell of this hero is: damage, hit points, creatures (`32db20`). `grail` is what
+/// the player's grail adds, percent.
+pub fn spell_power(hero: &Hero, spell: u8, record: &SpellRecord, grail: i32) -> i32 {
+    let skill = record.school.and_then(|s| POWER_SKILLS.get(usize::from(s)));
+    let mut percent = 100 + 20 * skill.map_or(0, |&s| step(hero, s) as i32);
+    if record.flags & flag::DAMAGE != 0 {
+        percent += SORCERY_BONUS[step(hero, SORCERY).min(5)];
+    }
+    percent += artifact_effects::spell_power(hero, spell, record) + grail;
+    record.power(i32::try_from(hero.level).unwrap_or(i32::MAX), percent)
 }
 
 /// Every night a living hero gets some spell points back (`32d9b0`). More than it can have are

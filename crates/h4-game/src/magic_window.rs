@@ -1,9 +1,10 @@
 //! The spell book of a hero and the book of a mage guild, with the game's own pictures
-//! (`dialog.spell_book`, `dialog.mage_guild.book`). On the map they only show; in a battle a
-//! spell is chosen here ([`MagicWindow::open_book`]).
+//! (`dialog.spell_book`, `dialog.mage_guild.book`). A spell for the map or for the battle is
+//! chosen here ([`MagicWindow::show_book`], [`MagicWindow::open_book`]).
 
 use h4_formats::archive::Resources;
 use h4_rules::magic::{self, SpellInfo, LEVELS};
+use h4_rules::map_magic;
 use h4_rules::spells::KEYWORDS;
 use h4_state::army::{ArmyId, Slot};
 use h4_state::map::{Content, ObjectId};
@@ -11,6 +12,7 @@ use h4_ui::{Align, Button, ButtonLook, Ink, Layers, Response, Ui};
 use macroquad::prelude::{vec2, Color, Rect, Vec2, WHITE};
 
 use crate::fonts::Fonts;
+use crate::play::map_spells::can_cast;
 use crate::texts::Texts;
 use crate::windows::{Scene, WindowOrder};
 
@@ -25,6 +27,9 @@ const SCHOOLS: [&str; 5] = ["Life", "Order", "Death", "Chaos", "Nature"];
 
 /// Bookmarks of the spell book, by number: all spells, a school (its number plus one), or by use.
 pub const BOOKMARKS: [&str; 8] = ["All", "Life", "Order", "Death", "Chaos", "Nature", "Combat", "Adventure"];
+
+/// The number of the last one, where the book opens for a spell on the map.
+pub const ADVENTURE: usize = 7;
 
 /// Where a page of the spell book has its spells: two columns of three on each side.
 const COLUMNS: [f32; 4] = [74., 238., 407., 571.];
@@ -108,12 +113,23 @@ impl MagicWindow {
         let paper = Paper { fonts: scene.fonts, spells: &scene.tables.spells };
         let known: Vec<u8> = hero.spells.iter().copied().collect();
         let book = Book { owner: &hero.name, points: (hero.spell_points, magic::most_points(hero)), known: &known };
-        let facts = |spell: u8| Facts { cost: paper.spells[usize::from(spell)].cost, usable: true, power: 0 };
+        let owner = scene.state.army(army)?.owner;
+        let facts = |spell: u8| {
+            let info = &paper.spells[usize::from(spell)];
+            let usable = can_cast(scene.state, scene.tables, scene.eyes, (army, slot), spell).is_ok();
+            // the strength of spells for a battle is told there
+            let power = match spell {
+                map_magic::REGENERATION => 0, // on the map it heals everything
+                _ if info.on_map && info.record.base > 0 => map_magic::power(scene.state, owner, hero, spell, scene.tables),
+                _ => 0,
+            };
+            Facts { cost: map_magic::cost(hero, spell, scene.tables), usable, power }
+        };
         match self.open_book(&book, (bookmark, page), &facts, &paper, ui)? {
             BookClick::Bookmark(i) => Some(WindowOrder::Choose(i)),
             BookClick::Page(page) => Some(WindowOrder::TurnTo(page)),
             BookClick::Close => Some(WindowOrder::OtherPage),
-            BookClick::Spell(_) => None, // nothing is cast on the map yet (#107)
+            BookClick::Spell(spell) => Some(WindowOrder::Cast(spell)),
         }
     }
 

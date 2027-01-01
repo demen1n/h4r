@@ -5,7 +5,7 @@ Executes the static initializer 259250, which makes a list of effect objects for
 artifact, then asks each object for its kind (virtual +0xc) and reads its fields. Fixture
 boundary: the spell records (4643a0) come from table.Spells, converted with h4d_table.py;
 only level, cost, school and the flags of spells.rs are filled, so the lists of spells that
-books and scrolls choose by other flags are not recorded. See decomp/artifacts.md.
+books choose by other flags are not recorded. See decomp/artifacts.md.
 """
 import argparse
 import importlib.util
@@ -27,6 +27,7 @@ TREE_NIL = 0xa9a45c
 RECORDS = 0x7100000
 SCHOOLS = ['life', 'order', 'death', 'chaos', 'nature', 'might']
 SET = 0x3b
+HAS_STRENGTH = 0x10000  # the loader sets it where "Base" is above 0 (464a34)
 
 
 def signed(value):
@@ -90,6 +91,10 @@ class Bench:
             extra = self.words(at + 0x10, at + 0x20)
         elif kind == 0x12:                      # by material
             extra = self.words(at + 0x10, at + 0x2c)
+        elif kind == 0x2d:                      # spells that are stronger
+            extra = self.spells(at + 0x14)
+        elif kind == 0x2f:                      # percent, spells that cost more or less
+            extra = [word(at + 0x20)] + self.spells(at + 0x14)
         elif kind == 0x11:
             extra = self.spells(at + 0x14)
         elif kind in (0x04, 0x14, 0x2b, 0x32, 0x38):  # a spell, a skill, an ability
@@ -132,7 +137,7 @@ def read_spells(path):
             school = row[5].lower()
             out[numbers[row[0].lower()]] = (
                 int(row[3] or 0), int(row[4] or 0), SCHOOLS.index(school) if school in SCHOOLS else 0xffffffff,
-                sum(bit for column, bit in flags if row[column].strip()))
+                sum(bit for column, bit in flags if row[column].strip()) + (HAS_STRENGTH if int(row[6] or 0) > 0 else 0))
     return out
 
 

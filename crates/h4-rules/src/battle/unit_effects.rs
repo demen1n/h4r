@@ -11,6 +11,7 @@
 //!
 //! [`Body::effects`]: super::state::Body
 
+use h4_state::army::Hero;
 use serde::{Deserialize, Serialize};
 
 use super::area_spells::half;
@@ -138,28 +139,36 @@ const LIFE: usize = 0;
 const DEATH: usize = 2;
 const NATURE: usize = 4;
 
-/// Resistance to magic that a unit has by itself, percent (`+0xac`; creatures `23e230`,
-/// heroes `3337e0`: each artifact stops its share of what the skill lets through,
-/// the towns' magic dampeners theirs of the rest).
+/// Resistance to magic that a unit has by itself, percent (`+0xac`).
 fn own_resistance(unit: &BattleUnit) -> i32 {
     match &unit.kind {
-        UnitKind::Creature { creature, .. } => match creatures::KEYWORDS.get(*creature) {
-            _ if unit.own_abilities().contains(&ability::MAGIC_IMMUNITY) => 100,
-            Some(&("dwarf" | "earth elemental" | "goblin knight" | "mega dragon")) => 50,
-            Some(&"gold golem") => 75,
-            _ => 0,
-        },
-        UnitKind::Hero { hero, .. } => {
-            let row = hero.skills.get(&skill::RESISTANCE).map_or(0, |&mastery| usize::from(mastery) + 1);
-            let skill = RESISTANCE_BY_SKILL.get(row).copied().unwrap_or(0);
-            let artifacts = worn_effects(hero).into_iter().fold(0, |stopped, (whom, does)| match (whom, does) {
-                (Whom::Wearer | Whom::Everybody, Does::MagicResistance(n)) => stopped + (100 - stopped) * n / 100,
-                _ => stopped,
-            });
-            let own = skill + artifacts * (100 - skill) / 100;
-            own + (100 - own) * unit.body.dampening / 100
-        }
+        UnitKind::Creature { .. } if unit.own_abilities().contains(&ability::MAGIC_IMMUNITY) => 100,
+        UnitKind::Creature { creature, .. } => creature_resistance(*creature),
+        UnitKind::Hero { hero, .. } => hero_resistance(hero, unit.body.dampening),
     }
+}
+
+/// How much magic a kind of creature resists, percent (`23e230`).
+pub(crate) fn creature_resistance(creature: usize) -> i32 {
+    match creatures::KEYWORDS.get(creature) {
+        _ if crate::abilities::of_creature(creature).contains(&ability::MAGIC_IMMUNITY) => 100,
+        Some(&("dwarf" | "earth elemental" | "goblin knight" | "mega dragon")) => 50,
+        Some(&"gold golem") => 75,
+        _ => 0,
+    }
+}
+
+/// How much magic a hero resists, percent (`3337e0`): each artifact stops its share of what the
+/// skill lets through, the towns' magic dampeners theirs of the rest.
+pub(crate) fn hero_resistance(hero: &Hero, dampening: i32) -> i32 {
+    let row = hero.skills.get(&skill::RESISTANCE).map_or(0, |&mastery| usize::from(mastery) + 1);
+    let skill = RESISTANCE_BY_SKILL.get(row).copied().unwrap_or(0);
+    let artifacts = worn_effects(hero).into_iter().fold(0, |stopped, (whom, does)| match (whom, does) {
+        (Whom::Wearer | Whom::Everybody, Does::MagicResistance(n)) => stopped + (100 - stopped) * n / 100,
+        _ => stopped,
+    });
+    let own = skill + artifacts * (100 - skill) / 100;
+    own + (100 - own) * dampening / 100
 }
 
 /// Both make a unit obey the other side.

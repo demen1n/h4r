@@ -22,7 +22,7 @@ use crate::creatures::CreatureStats;
 use crate::random::GlobalRandom;
 use crate::standing::{self, StandingEvent};
 use crate::tables::Tables;
-use crate::{bonuses, magic, movement, objects, towns, vision};
+use crate::{bonuses, magic, map_magic, movement, objects, towns, vision};
 
 /// What a call to [`end_turn`] did, in order.
 #[derive(Debug, Clone, PartialEq)]
@@ -62,6 +62,8 @@ pub fn end_turn(state: &mut GameState, tables: &Tables, rng: &mut GlobalRandom) 
     if state.standing.is_over() {
         return events;
     }
+    let ended = state.players.get(state.current_player).map(|p| p.color);
+    map_magic::end_turn(state, ended, &tables.creatures);
     let next = next_today(state);
     let player = match next {
         Some(p) => p,
@@ -72,6 +74,10 @@ pub fn end_turn(state: &mut GameState, tables: &Tables, rng: &mut GlobalRandom) 
         }
     };
     state.current_player = player;
+    let begins = state.players.get(player).map(|p| p.color);
+    for army in state.armies.iter_mut().filter(|a| begins.is_some() && a.owner == begins) {
+        map_magic::wade(army, &tables.creatures);
+    }
     events.push(TurnEvent::TurnOf { player });
     events
 }

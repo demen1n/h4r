@@ -27,6 +27,7 @@ use h4_state::{Color, GameState, Pos};
 use crate::artifact_effects::{self, worn_effects, Does};
 use crate::creatures::CreatureStats;
 use crate::hero_stats::skill;
+use crate::map_magic;
 use crate::monster_zones::{Mark, Zones};
 use crate::passages::{self, Shortcut};
 use crate::vision;
@@ -94,8 +95,13 @@ pub fn army_move_cost(army: &Army, creatures: &[CreatureStats], terrain: u8) -> 
         })
         .max();
     let mut cost = slowest_creature.unwrap_or_else(|| terrain_cost(terrain));
-    for slot in army.slots.iter().flatten() {
+    for (slot, bonuses) in army.slots.iter().zip(&army.bonuses) {
+        let Some(slot) = slot else { continue };
         cost = cost.min(slot_army_move_cost(slot, terrain));
+        // the spell makes every land as easy as grass (`2536f0`)
+        if bonuses.spells.contains(&map_magic::PATHFINDING) {
+            cost = cost.min(100);
+        }
     }
     cost
 }
@@ -174,7 +180,7 @@ pub fn raw_movement(slot: &Slot, creatures: &[CreatureStats]) -> i32 {
 
 /// Movement a member gets for a day: its raw movement and what stables and such add to it
 /// (`+0x24` of the member; the limit of 3000 doesn't hold for that part).
-fn daily_movement(army: &Army, index: usize, slot: &Slot, creatures: &[CreatureStats]) -> i32 {
+pub(crate) fn daily_movement(army: &Army, index: usize, slot: &Slot, creatures: &[CreatureStats]) -> i32 {
     raw_movement(slot, creatures) + army.bonuses[index].sum(Boost::Movement)
 }
 

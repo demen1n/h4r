@@ -110,3 +110,47 @@ fn every_portrait_and_creature_has_a_picture() {
         assert_eq!(count, 312);
     }
 }
+
+/// The exe lists the spells that each artifact makes stronger or cheaper; ours are found by what
+/// the table says of them.
+#[test]
+fn artifacts_know_the_spells_of_the_exe() {
+    use h4_rules::artifact_effects::{effects_of, Does};
+    let Some(res) = resources() else { return };
+    let data = res.read("table.Spells.h4d").expect("read table.Spells");
+    let table = Table::read(&data, "table.Spells").expect("parse table.Spells");
+    let records = h4_rules::spells::SpellTable::from_table(&table).expect("spells");
+    /// Heroes cast only these; what comes after them are effects and potions.
+    const SPELLS: u8 = 0xbc;
+    let mut seen = 0;
+    for (artifact, effects) in exe_lists() {
+        // the list of each effect, in the order of the artifact's effects
+        let ours = effects_of(artifact).iter().filter_map(|&(_, does)| match does {
+            Does::SpellPower(_, spells) | Does::SpellCost { spells, .. } => Some(spells),
+            _ => None,
+        });
+        let ours: Vec<Vec<u8>> = ours
+            .map(|group| (0..SPELLS).filter(|&s| records.get(s).is_some_and(|r| group.include(s, r))).collect())
+            .collect();
+        assert_eq!(ours, effects, "artifact {artifact}");
+        seen += effects.len();
+    }
+    assert_eq!(seen, 29);
+}
+
+/// Artifact and the lists of spells of its kinds 0x2d (power) and 0x2f (cost).
+fn exe_lists() -> std::collections::BTreeMap<usize, Vec<Vec<u8>>> {
+    let mut lists = std::collections::BTreeMap::<usize, Vec<Vec<u8>>>::new();
+    for line in include_str!("artifact_effects.tsv").lines().filter(|l| !l.starts_with('#')) {
+        let f: Vec<&str> = line.split('\t').collect();
+        // the first number of a cost is its percent
+        let skipped = match f[2] {
+            "2d" => 0,
+            "2f" => 1,
+            _ => continue,
+        };
+        let spells = f[5].split(' ').skip(skipped).map(|n| n.parse().unwrap()).collect();
+        lists.entry(f[0].parse().unwrap()).or_default().push(spells);
+    }
+    lists
+}
