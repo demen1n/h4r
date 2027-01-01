@@ -103,6 +103,11 @@ impl TextFont {
         self.font.width(&cp1251::encode(text)) as f32
     }
 
+    /// How many lines a text takes in an area so wide.
+    pub fn lines(&self, text: &str, width: f32) -> usize {
+        self.font.wrap(&cp1251::encode(text), width as i32).lines.len()
+    }
+
     /// Draw one line; `at` is its top left corner in units.
     pub fn draw(&self, screen: &Screen, text: &str, at: Vec2, ink: Ink) {
         self.draw_line(screen, &cp1251::encode(text), at, ink);
