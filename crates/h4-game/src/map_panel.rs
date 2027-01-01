@@ -26,12 +26,13 @@ use h4_state::army::{Army, ArmyId, Hero, MapArmy, Skill, Slot, SLOTS};
 use h4_state::map::{Content, MapObject, ObjectId};
 use h4_state::town::Town;
 use h4_state::{Color, GameState};
-use h4_ui::{font_for_height, Button, ButtonLook, Ink, Layers, Screen, TextFont, Ui};
+use h4_ui::{font_for_height, Button, ButtonLook, Ink, Layers, Screen, TextFont, Ui, WidgetId};
 use macroquad::prelude::{draw_texture_ex, vec2, DrawTextureParams, Rect, Vec2, BLACK, WHITE};
 
 use crate::hero_window::morale;
 use crate::minimap::{place_of, Minimap};
-use crate::portraits::{PortraitSize, Portraits};
+use crate::portraits::Portraits;
+use crate::rings::{draw_member, Rings, Shape};
 use crate::skill_icons::SkillIcons;
 use crate::texts::Texts;
 use crate::windows::Scene;
@@ -125,7 +126,10 @@ pub enum PanelOrder {
     OpenArmy(ArmyId),
     ShowTown(ObjectId),
     OpenTown(ObjectId),
-    OpenHero { army: ArmyId, slot: usize },
+    /// Show a member of an army in the army window.
+    OpenMember { army: ArmyId, slot: usize },
+    /// A member of the selected army goes to another slot of it.
+    Rearrange { from: usize, to: usize },
     OtherLevel,
     Spells,
     SendOn,
@@ -204,7 +208,7 @@ pub struct MapPanel {
     /// The row of hints for what the mouse is on.
     pointed: Option<&'static str>,
     army_ring: Layers,
-    rings: Layers,
+    rings: Rings,
     town: Layers,
     town_bars: Layers,
     /// Pictures of towns by alignment, loaded when first needed. `None`: can't be loaded.
@@ -222,6 +226,11 @@ pub struct MapPanel {
     town_shown: Option<ObjectId>,
     /// The member of an army that was clicked last.
     member: Option<(ArmyId, usize)>,
+    /// The slot whose member the mouse carries, and the one it would drop it at.
+    dragged: Option<usize>,
+    drop_at: Option<usize>,
+    /// The mouse, in units.
+    pointer: Vec2,
     /// The army that was selected in the last frame.
     selected: Option<ArmyId>,
     /// The purse of the smallest frame is open.
@@ -250,7 +259,7 @@ impl MapPanel {
             looks: [ButtonLook::default(); BUTTONS.len()],
             pointed: None,
             army_ring: Layers::load(res, "control.army_rings")?,
-            rings: Layers::load(res, "creature_rings")?,
+            rings: Rings::load(res)?,
             town: Layers::load(res, "town.small_list")?,
             town_bars: Layers::load(res, "town.graph")?,
             town_pictures: HashMap::new(),
@@ -264,6 +273,9 @@ impl MapPanel {
             first: [0; 2],
             town_shown: None,
             member: None,
+            dragged: None,
+            drop_at: None,
+            pointer: Vec2::ZERO,
             selected: None,
             purse_open: false,
         })
@@ -279,6 +291,7 @@ impl MapPanel {
         let fitted = Fitted::new(&self.frames, ui.screen.size);
         let mut order = None;
         self.pointed = None;
+        (self.dragged, self.drop_at, self.pointer) = (None, None, ui.pointer());
         for (i, button) in BUTTONS.into_iter().enumerate() {
             let (place, picture, hint) = button.names(view.level > 0);
             let pictures = self.buttons.iter().find(|(known, _)| *known == picture);
@@ -339,15 +352,22 @@ impl MapPanel {
         if let (Some(at), Some(army)) = (fitted.place("army"), view.selected.and_then(|id| state.army(id))) {
             let shown = self.member_shown(army);
             for slot in 0..SLOTS {
-                let Some(ring) = Ring::of(&self.rings, slot) else { continue };
-                let Some(member) = &army.army.slots[slot] else { continue };
-                if ui.clickable(("member", slot), ring.portrait.offset(at.point())).clicked {
+                let Some(ring) = self.rings.ring(Shape::Map, slot) else { continue };
+                let place = ui.drag_place(("member", slot), ring.portrait.offset(at.point()));
+                let of_army = |id: WidgetId| (id.0 == "member" && army.army.slots[id.1].is_some() && view.can_order).then_some(id.1);
+                if let Some(from) = place.dropped.and_then(of_army) {
                     self.member = Some((army.id, slot));
-                    if shown == Some(slot) && view.can_order && matches!(member, Slot::Hero(_)) {
-                        order = Some(PanelOrder::OpenHero { army: army.id, slot });
+                    order = Some(PanelOrder::Rearrange { from, to: slot });
+                }
+                self.drop_at = self.drop_at.or(place.over.and_then(of_army).map(|_| slot));
+                if place.response.clicked && army.army.slots[slot].is_some() {
+                    self.member = Some((army.id, slot));
+                    if shown == Some(slot) && view.can_order {
+                        order = Some(PanelOrder::OpenMember { army: army.id, slot });
                     }
                 }
             }
+            self.dragged = ui.dragged().filter(|id| id.0 == "member" && view.can_order).map(|id| id.1);
         }
         for area in fitted.covered() {
             ui.cover(area);
@@ -417,6 +437,7 @@ impl MapPanel {
     pub fn rest(&mut self) {
         self.looks = [ButtonLook::default(); BUTTONS.len()];
         self.pointed = None;
+        (self.dragged, self.drop_at) = (None, None);
     }
 
     /// What the thing under the mouse is for, in the game's words.
@@ -537,7 +558,9 @@ impl MapPanel {
             let middle = at + place.center();
             let slots = &army.army.slots;
             let leader = slots.iter().flatten().find(|m| matches!(m, Slot::Hero(_))).or(slots.iter().flatten().next());
-            self.draw_member(screen, scene, leader, middle);
+            if let Some(leader) = leader {
+                draw_member(screen, scene.res, &mut self.portraits, leader, middle);
+            }
         }
         self.army_ring.draw(screen, if chosen { "army_frame_highlight" } else { "army_frame" }, at);
         let Some(army) = army else { return };
@@ -632,56 +655,32 @@ impl MapPanel {
         }
     }
 
-    fn draw_member(&mut self, screen: &Screen, scene: &Scene, member: Option<&Slot>, middle: Vec2) {
-        match member {
-            Some(Slot::Hero(hero)) => self.portraits.draw_hero(scene.res, screen, hero, PortraitSize::Small, middle),
-            Some(Slot::Creatures(s)) => self.portraits.draw_creature(scene.res, screen, s.creature, PortraitSize::Small, middle),
-            None => {}
-        }
-    }
-
     /// The selected army in its seven rings, and what the largest frame tells about one member.
     fn draw_selected(&mut self, screen: &Screen, scene: &Scene, fitted: &Fitted, view: &PanelView) {
         let army = view.person.and(view.selected).and_then(|id| scene.state.army(id));
         let shown = army.and_then(|a| self.member_shown(a));
         let Some(at) = fitted.place("army").map(|p| p.point()) else { return };
         for slot in 0..SLOTS {
-            let Some(ring) = Ring::of(&self.rings, slot) else { continue };
+            let Some(ring) = self.rings.ring(Shape::Map, slot) else { continue };
             let member = army.and_then(|a| a.army.slots[slot].as_ref());
-            if member.is_some() {
-                let middle = at + ring.portrait.center();
-                self.draw_member(screen, scene, member, middle);
+            if let Some(member) = member.filter(|_| self.dragged != Some(slot)) {
+                self.rings.draw_portrait(screen, scene.res, &mut self.portraits, &ring, at, member);
             }
-            let look = if member.is_some() && shown == Some(slot) { "_highlight" } else { "" };
-            self.rings.draw(screen, &format!("{}{look}", ring.name), at + ring.at);
+            let highlighted = member.is_some() && shown == Some(slot) || self.drop_at == Some(slot);
+            self.rings.draw_frame(screen, &ring, at, highlighted);
         }
-        // the plates lie over the next row of rings
         for (slot, member) in army.into_iter().flat_map(|a| a.army.slots.iter().enumerate()) {
-            let (Some(ring), Some(member)) = (Ring::of(&self.rings, slot), member) else { continue };
-            self.rings.draw(screen, "inset", at + ring.at);
-            match member {
-                Slot::Creatures(s) => {
-                    if let Some(place) = self.rings.place("inset_text").map(|p| p.offset(at + ring.at)) {
-                        self.font(place.h).draw_centered(screen, &s.count.to_string(), place, Ink::PLAIN);
-                    }
-                }
-                Slot::Hero(hero) => {
-                    let Ok(stats) = stats_of_hero(hero) else { continue };
-                    let health = if hero.dead { 0 } else { stats.hit_points - hero.wounds };
-                    for (bar, now, most) in [("health_bar", health, stats.hit_points), ("mana_bar", hero.spell_points, stats.spell_points)] {
-                        self.rings.draw(screen, &format!("{bar}_border"), at + ring.at);
-                        let Some(place) = self.rings.place(bar) else { continue };
-                        let width = (place.w * now as f32 / most.max(1) as f32).clamp(0., place.w).floor();
-                        if width > 0. {
-                            self.rings.draw_part(screen, bar, Rect::new(0., 0., width, place.h), at + ring.at + place.point());
-                        }
-                    }
-                }
+            if let (Some(ring), Some(member)) = (self.rings.ring(Shape::Map, slot), member) {
+                self.rings.draw_plate(screen, &ring, at, member);
             }
         }
         fitted.draw(screen, "creature icon holders");
         if let Some((army, slot)) = army.zip(shown) {
             self.draw_numbers(screen, scene, fitted, army, slot);
+        }
+        let carried = self.dragged.and_then(|slot| army?.army.slots.get(slot)?.as_ref());
+        if let Some(member) = carried {
+            self.rings.draw_carried(screen, scene.res, &mut self.portraits, member, self.pointer);
         }
     }
 
@@ -915,7 +914,7 @@ fn rows_in(height: f32, list: List) -> usize {
 }
 
 /// The first row on screen after scrolling just enough to show the row `index`.
-fn scrolled_to(first: usize, index: usize, rows: usize) -> usize {
+pub fn scrolled_to(first: usize, index: usize, rows: usize) -> usize {
     first.clamp((index + 1).saturating_sub(rows.max(1)), index)
 }
 
@@ -924,27 +923,6 @@ fn ends_of_scrollbar(bar: Rect) -> (Rect, Rect) {
     // the pictures are a little wider than the places
     let (width, up, down) = (39., 50., 56.);
     (Rect::new(bar.x, bar.y, width, up), Rect::new(bar.x, bar.bottom() - down, width, down))
-}
-
-/// A ring of the selected army: four above, three below (`243520`).
-struct Ring {
-    name: &'static str,
-    /// Where the pictures of the ring go, from the place of the army.
-    at: Vec2,
-    portrait: Rect,
-}
-
-impl Ring {
-    fn of(rings: &Layers, slot: usize) -> Option<Ring> {
-        const NAMES: [&str; SLOTS] = ["top_left", "top", "top", "top_right", "bottom_left", "bottom", "bottom_right"];
-        let name = NAMES[slot];
-        let first = if slot < 4 { 0 } else { 4 };
-        // the rings lie side by side, each in a picture as wide as it needs
-        let x: f32 = NAMES[first..slot].iter().filter_map(|n| rings.place(n)).map(|r| r.w).sum();
-        let y = if slot < 4 { 0. } else { rings.place(NAMES[0])?.h };
-        let at = vec2(x, y) - rings.place(name)?.point();
-        Some(Ring { name, at, portrait: rings.place("portrait")?.offset(at) })
-    }
 }
 
 /// The minimap with the outline of what is on screen: white, with black around it (`3a0960`).
@@ -989,7 +967,7 @@ fn draw_within(screen: &Screen, layers: &Layers, name: &str, area: Rect) {
 }
 
 /// The armies on the map of a player, without the garrisons.
-fn armies_of(state: &GameState, color: Color) -> Vec<ArmyId> {
+pub fn armies_of(state: &GameState, color: Color) -> Vec<ArmyId> {
     state.armies.iter().filter(|a| a.owner == Some(color) && a.garrison_of.is_none()).map(|a| a.id).collect()
 }
 
@@ -1192,11 +1170,6 @@ mod tests {
         }
         for name in ["frame", "highlighted", "town", "map", "marker", "built"] {
             has(&load("town.small_list"), "small_list", name);
-        }
-        let rings = load("creature_rings");
-        assert!((0..SLOTS).all(|slot| Ring::of(&rings, slot).is_some()));
-        for name in ["inset", "inset_text", "health_bar", "health_bar_border", "mana_bar", "mana_bar_border"] {
-            has(&rings, "creature_rings", name);
         }
         for alignment in ALIGNMENTS {
             let name = format!("town.{alignment}.tiny");

@@ -92,8 +92,8 @@ impl WindowSound {
         let is_dwelling = |object| state.object(object).is_some_and(|o| dwelling_stock(&o.content).is_some());
         match window {
             Window::Buildings { town: id } | Window::Guild { town: id, .. } | Window::Tavern { town: id, .. } => town(id),
-            Window::Troops { object: Some(object), .. } if is_dwelling(object) => Some(WindowSound::Melody("recruit")),
-            Window::Troops { object: Some(object), .. } => town(object),
+            Window::Troops { object, .. } if is_dwelling(object) => Some(WindowSound::Melody("recruit")),
+            Window::Troops { object, .. } => town(object),
             Window::Vortex { .. } => Some(WindowSound::Melody("mana")),
             Window::Chest { .. } => Some(WindowSound::Melody("treasure_chest")),
             // the ferry asks for the melody of the shrine by mistake (`3fbe0`)
@@ -106,7 +106,7 @@ impl WindowSound {
             Window::Altar { .. } => Some(WindowSound::Melody("university")),
             Window::School { .. } => Some(WindowSound::Melody("military")),
             Window::Skill { .. } => Some(WindowSound::Melody("level_up")),
-            Window::Troops { object: None, .. } | Window::Hero { .. } | Window::Book { .. } | Window::End { .. } => None,
+            Window::Army(_) | Window::Garrison { .. } | Window::Book { .. } | Window::End { .. } => None,
             Window::Offers { .. } | Window::EnemyRuns { .. } => None,
         }
     }
