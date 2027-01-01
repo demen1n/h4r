@@ -12,20 +12,15 @@ The goal is to preserve the original rules and appearance. Convenience features 
 
 **This is an early development prototype.** You can play a simple map from the first day to victory, against a simple computer opponent or with two people at one computer, but only part of the magic works, and there are no sieges and much else is missing.
 
-![A standalone map from the original game rendered by h4r: roads, terrain transitions, elevation, objects, and a hero](docs/screenshots/adventure-map.jpg)
+![The adventure map in h4r: the game's frame with the minimap and resources, a town, fog of war, and an army's path shown with arrows](docs/screenshots/adventure-map.jpg)
 
-<details>
-<summary>Another map</summary>
+![A battle on the map: a black dragon has attacked the elves, griffins fight vampires, the battle panel is on the right](docs/screenshots/battle.jpg)
 
-![A town by the water, treasure, and a mounted hero on another original map](docs/screenshots/adventure-map-town.jpg)
+| Town | Hero |
+| --- | --- |
+| ![The buildings of a Stronghold town](docs/screenshots/town.jpg) | ![The hero window: numbers, skills, worn artifacts and the backpack, the army](docs/screenshots/hero.jpg) |
 
-</details>
-
-![A battle in the h4r sandbox: a champion, griffins and crusaders against a bone dragon, skeletons and vampires](docs/screenshots/battle-sandbox.jpg)
-
-The [battle sandbox](#battle-sandbox): creatures, obstacles and ground from the original game.
-
-The screenshots show original game data rendered by h4r. The data is read from a local installation and is not part of this repository.
+The screenshots show original game data rendered by h4r. The data is read from a local installation and is not part of this repository. The armies and the hero's artifacts were set up for the screenshots.
 
 ### Status
 
