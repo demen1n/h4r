@@ -107,6 +107,7 @@ impl WindowSound {
             Window::School { .. } => Some(WindowSound::Melody("military")),
             Window::Skill { .. } => Some(WindowSound::Melody("level_up")),
             Window::Troops { object: None, .. } | Window::Hero { .. } | Window::Book { .. } | Window::End { .. } => None,
+            Window::Offers { .. } | Window::EnemyRuns { .. } => None,
         }
     }
 }

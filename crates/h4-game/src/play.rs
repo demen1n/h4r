@@ -24,6 +24,7 @@ use h4_rules::armies::{self, Place};
 use h4_rules::artifacts;
 use h4_rules::bonuses::{self, Gives};
 use h4_rules::creatures::KEYWORDS;
+use h4_rules::encounter::{self, Approach, Joined};
 use h4_rules::equipment;
 use h4_rules::heroes::CLASSES;
 use h4_rules::leaving::Leaving;
@@ -103,6 +104,25 @@ pub struct Route {
     pub today: usize,
 }
 
+/// Two armies have met. Before they fight they may talk, and the weaker one may run
+/// ([`h4_rules::encounter`]).
+struct Meeting {
+    attacker: ArmyId,
+    defender: ArmyId,
+    /// As in [`Fight`].
+    assault: Option<Assault>,
+    next: Next,
+}
+
+/// What comes next in a meeting, once no window is open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Next {
+    Talk,
+    MayRun,
+    /// `quick`: the computer plays the battle.
+    Fight { quick: bool },
+}
+
 /// A battle under way, and who the enemy was before it, for the messages.
 struct Fight {
     battle: MapBattle,
@@ -159,6 +179,8 @@ pub struct Play {
     pending_attack: Option<(ArmyId, ArmyId)>,
     /// The attack on a creature bank that the player has agreed to.
     agreed_attack: Option<(ArmyId, ArmyId)>,
+    /// Two armies face each other, and a person is asked about it.
+    meeting: Option<Meeting>,
     /// The same for an object to be visited: (visitor, object).
     pending_visit: Option<(ArmyId, ObjectId)>,
     /// An army that has come to another place. Once all it came for is done, battles too, an
@@ -171,7 +193,7 @@ pub struct Play {
     /// The neutral armies under way after the last player's turn. It still counts as that
     /// player's until the new day begins.
     neutrals: Option<NeutralTurn>,
-    /// What the neutral armies did to each person, until it is their turn.
+    /// What the neutral armies and others' heroes did to each person, until it is their turn.
     neutral_news: Vec<(h4_state::Color, String)>,
     /// What the computer players did that a person should know, since the last person's turn.
     news: Vec<String>,
@@ -231,6 +253,7 @@ impl Play {
             route: None,
             pending_attack: None,
             agreed_attack: None,
+            meeting: None,
             pending_visit: None,
             arrived: None,
             assault: None,
@@ -272,6 +295,7 @@ impl Play {
         self.assault = None;
         self.level_wanted = None;
         self.agreed_attack = None;
+        self.meeting = None;
         self.changing_seats = false;
         self.eyes.forget(&self.state);
         self.window = None;
@@ -362,7 +386,7 @@ impl Play {
 
     /// Something is still being shown (a walk, a battle).
     fn is_showing(&self) -> bool {
-        self.pending_attack.is_some() || self.pending_visit.is_some() || self.arrived.is_some() || self.assault.is_some() || self.battle.is_some() || self.figures.values().any(Mover::is_moving)
+        self.pending_attack.is_some() || self.pending_visit.is_some() || self.arrived.is_some() || self.assault.is_some() || self.meeting.is_some() || self.battle.is_some() || self.figures.values().any(Mover::is_moving)
     }
 
     /// The figures to draw: those that the person at the screen sees.
@@ -675,13 +699,15 @@ impl Play {
             // whatever comes next waits for the answer
         } else if self.battle.is_some() {
             self.update_battle(res, actors, looks, dt);
+        } else if let Some(meeting) = self.meeting.take() {
+            self.meet(res, meeting);
         } else if let Some((attacker, defender)) = self.pending_attack {
             if !self.figures.get(&attacker).is_some_and(Mover::is_moving) {
                 self.pending_attack = None;
                 if self.asks_before(attacker, defender) {
                     self.window = Some(Window::Bank { army: attacker, guards: defender });
                 } else {
-                    self.start_battle(res, attacker, defender, None);
+                    self.meet(res, Meeting { attacker, defender, assault: None, next: Next::Talk });
                 }
             }
         } else if let Some((visitor, object)) = self.pending_visit {
@@ -706,7 +732,8 @@ impl Play {
             if !self.figures.get(&assault.enemy).is_some_and(Mover::is_moving) {
                 if let Some((assault, prey)) = self.assault.take() {
                     // as in the game: whoever came near is the attacker of the battle
-                    self.start_battle(res, prey, assault.enemy, Some(assault));
+                    let defender = assault.enemy;
+                    self.meet(res, Meeting { attacker: prey, defender, assault: Some(assault), next: Next::Talk });
                 }
             }
         } else if self.computer.is_some() && !self.is_showing() && !self.is_over() {
@@ -998,6 +1025,8 @@ impl Play {
         let result = match (window, order) {
             // the level is gained: something has to be learnt
             (Window::Skill { .. }, WindowOrder::Close) => Ok(()),
+            // neither can be put off
+            (Window::EnemyRuns { .. }, WindowOrder::Close) => Ok(()),
             (Window::Skill { army, slot }, WindowOrder::Choose(index)) => {
                 skills::choose(&mut self.state, army, slot, index, &mut self.rng).map(|learned| {
                     self.window = None;
@@ -1193,6 +1222,29 @@ impl Play {
                 self.pending_attack = self.agreed_attack;
                 Ok(())
             }
+            (Window::Offers { army, other }, WindowOrder::Persuade(approach)) => {
+                let joined = encounter::accept(&mut self.state, army, other, approach, &self.tables);
+                joined.map_err(|e| e.to_string()).map(|joined| {
+                    self.window = None;
+                    self.tell_joined(army, other, None, approach, &joined);
+                })
+            }
+            (Window::EnemyRuns { army, other }, WindowOrder::LetRun) => {
+                self.window = None;
+                let enemy = self.state.army(other).map(|a| describe(&a.army)).unwrap_or_default();
+                let loot = encounter::let_run(&mut self.state, army, other, &self.tables);
+                let loot = loot.iter().map(|a| format!(", dropping {}", artifacts::KEYWORDS.get(*a).unwrap_or(&"?"))).collect::<String>();
+                self.message = format!("{enemy} run away{loot}");
+                self.armies_changed(other);
+                Ok(())
+            }
+            (Window::EnemyRuns { .. }, WindowOrder::Fight { quick }) => {
+                self.window = None;
+                if let Some(meeting) = &mut self.meeting {
+                    meeting.next = Next::Fight { quick };
+                }
+                Ok(())
+            }
             (Window::Chest { army, object, .. }, WindowOrder::TakeGold | WindowOrder::Learn) => {
                 self.window = None;
                 let events = objects::open_chest(&mut self.state, army, object, order == WindowOrder::Learn);
@@ -1300,8 +1352,87 @@ impl Play {
         }
     }
 
+    /// Two armies face each other. The heroes of the one that has come may win creatures over,
+    /// then the enemy may run, and if both are still there they fight. A person answers in a
+    /// window; the meeting goes on here when it is closed.
+    fn meet(&mut self, res: &Resources, mut meeting: Meeting) {
+        let (attacker, defender) = (meeting.attacker, meeting.defender);
+        if meeting.next == Next::Talk {
+            meeting.next = Next::MayRun;
+            if self.is_human_army(attacker) {
+                if encounter::offers(&self.state, attacker, defender, &self.tables).is_some() {
+                    self.window = Some(Window::Offers { army: attacker, other: defender });
+                    self.meeting = Some(meeting);
+                    return;
+                }
+            } else {
+                let victim = self.state.army(defender).and_then(|a| a.owner).filter(|_| self.is_human_army(defender));
+                if let Some((approach, joined)) = map_ai::persuade(&mut self.state, attacker, defender, &self.tables) {
+                    self.tell_joined(attacker, defender, victim, approach, &joined);
+                }
+            }
+        }
+        if self.state.army(defender).is_none() {
+            return; // it has run, or all have come over
+        }
+        // whoever doesn't want to see battles isn't asked either (`3c93b0`)
+        let may_run = meeting.next == Next::MayRun && !self.battle_settings.auto;
+        if may_run && encounter::wants_to_run(&self.state, attacker, defender, &self.tables) {
+            self.window = Some(Window::EnemyRuns { army: attacker, other: defender });
+            self.meeting = Some(meeting);
+            return;
+        }
+        let quick = meeting.next == Next::Fight { quick: true };
+        self.start_battle(res, attacker, defender, meeting.assault, quick);
+    }
+
+    /// Creatures of `from` have come over to `army`. `victim`: the person they have left for the
+    /// computer, who hears of it when it is their turn.
+    fn tell_joined(&mut self, army: ArmyId, from: ArmyId, victim: Option<h4_state::Color>, approach: Approach, joined: &Joined) {
+        let words = |stacks: &[Stack]| {
+            let words: Vec<String> = stacks.iter().map(|s| format!("{} {}", s.count, KEYWORDS.get(s.creature).unwrap_or(&"?"))).collect();
+            words.join(", ")
+        };
+        let who = words(&joined.stacks);
+        if self.is_human_army(army) {
+            self.message = match approach {
+                Approach::Charm => format!("charmed: {who}"),
+                Approach::Diplomacy => format!("{who} join for {} gold", joined.price),
+            };
+            if joined.new_army.is_some() {
+                self.message += "; those without room stand beside";
+            }
+            if !joined.lost.is_empty() {
+                self.message += &format!("; no room for {}", words(&joined.lost));
+            }
+            // the battle that may follow at once has its own message
+            log::debug!("{}", self.message);
+        }
+        if let Some(color) = victim {
+            let enemy = self.state.army(army).and_then(|a| a.owner).map_or("somebody", color_name);
+            let how = match approach {
+                Approach::Charm => "charms away",
+                Approach::Diplomacy => "buys away",
+            };
+            self.neutral_news.push((color, format!("a hero of {enemy} {how} your {who}")));
+        }
+        self.armies_changed(from);
+        if joined.nobody_left {
+            self.check_standing();
+        }
+    }
+
+    /// Armies have got or lost members without a battle, perhaps the last of `loser`.
+    fn armies_changed(&mut self, loser: ArmyId) {
+        if self.state.army(loser).is_none() {
+            self.figures.remove(&loser);
+        }
+        self.figures_stale = true;
+    }
+
     /// `assault`: the attacker has only come too near to the defender, who wanted the battle.
-    fn start_battle(&mut self, res: &Resources, attacker: ArmyId, defender: ArmyId, assault: Option<Assault>) {
+    /// `quick`: nobody wants to see it.
+    fn start_battle(&mut self, res: &Resources, attacker: ArmyId, defender: ArmyId, assault: Option<Assault>, quick: bool) {
         // who wanted it, and who has to take it
         let (assailant, victim) = if assault.is_some() { (defender, attacker) } else { (attacker, defender) };
         // a person whose army is fallen upon in their own turn wants to know by whom
@@ -1330,7 +1461,9 @@ impl Play {
         }
         let neutral_against = self.state.army(victim).and_then(|a| a.owner).filter(|_| self.neutrals.is_some() && fallen_upon);
         self.battle = Some(Fight { battle, attacker, assailant, assault, enemy, computer_against_person, neutral_against, ours, guarded, screen: None, waits_for_consent: false });
-        self.open_battle_screen(res);
+        if !quick {
+            self.open_battle_screen(res);
+        }
     }
 
     /// The enemy that came to attack somebody goes back to its place, if it still can.
