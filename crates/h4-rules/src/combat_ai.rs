@@ -140,6 +140,9 @@ pub fn decide_with(battle: &BattleState, options: &Options) -> Result<Decision, 
             }
         }
     }
+    if !considered.iter().any(|c| c.rank == Rank::Attack) {
+        considered.extend(climb_tower(battle, options, unit));
+    }
     // The other places at the gate are as good; they only leave less room for the next one.
     if let Some(place) = options.gate.iter().min_by_key(|place| (place.cost, place.stand_at)) {
         let action = Action::StrikeGate { stand_at: place.stand_at };
@@ -262,6 +265,18 @@ fn holds_castle(battle: &BattleState, unit: &BattleUnit) -> bool {
     unit.controller() == Side::Defender
         && unit.position.is_some_and(|p| p.at.0 < siege.outer_row)
         && !battle.units().iter().any(|u| u.controller() == Side::Attacker && armed(u))
+}
+
+/// A shooter of the castle with nobody to shoot at goes to the nearest free tower.
+fn climb_tower(battle: &BattleState, options: &Options, unit: &BattleUnit) -> Option<Considered> {
+    let shooter = unit.abilities().contains(&abilities::RANGED) && unit.body.shots > 0;
+    if battle.siege().is_none() || unit.controller() != Side::Defender || !shooter || battle.tower_of(unit.id).is_some() {
+        return None;
+    }
+    let goes_up = |flags: u32| flags & flags::TOWER != 0 && flags & flags::REACHED != 0 && flags & flags::OCCUPIED == 0;
+    let steps = options.paths.map.cells().filter(|(_, cell)| goes_up(cell.flags) && i64::from(cell.cost) <= i64::from(options.movement));
+    let (at, _) = steps.min_by_key(|&(at, cell)| (cell.cost, at))?;
+    Some(Considered { action: Action::MoveTo { at }, rank: Rank::Attack, score: 0. })
 }
 
 /// The average gain of an attack over a few trials. The options only offer attacks that

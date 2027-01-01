@@ -25,6 +25,7 @@ pub(super) fn gate_positions(state: &BattleState, search: &PathSearch, unit: Uni
         .map(|piece| AngleTarget {
             position: (piece.at.0 * 16, piece.at.1 * 16),
             size: i32::from(piece.size),
+            tower: None,
             // It has to be touched, even long weapons don't reach it from afar.
             slot_3c: true,
             effect_89: false,
@@ -35,6 +36,7 @@ pub(super) fn gate_positions(state: &BattleState, search: &PathSearch, unit: Uni
         movement: rules.movement,
         long_weapon: rules.long_weapon,
         effect_90: unit.has_effect(effect::SONG_OF_PEACE),
+        tower: None,
     };
     attack_positions_at(&search.map, attacker, &parts)
 }

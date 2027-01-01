@@ -208,7 +208,7 @@ pub fn zones_for(
             Some(Threat {
                 side: u.controller(),
                 alive: u.alive(),
-                position: (at.at.0 * 16, at.at.1 * 16),
+                position: state.exact_corner(at),
                 size: i32::from(at.size),
                 facing: u32::from(u.facing),
                 long_weapon: t.long_weapon,

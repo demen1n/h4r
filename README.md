@@ -10,7 +10,7 @@ h4r aims to run the original Heroes IV and its expansions on macOS, Linux, and W
 
 The goal is to preserve the original rules and appearance. Convenience features and intentional changes to the original behavior belong behind separate options.
 
-**This is an early development prototype.** You can play a simple map from the first day to victory, against a simple computer opponent or with two people at one computer, but only part of the magic works, sieges have no towers to shoot from, and much else is missing.
+**This is an early development prototype.** You can play a simple map from the first day to victory, against a simple computer opponent or with two people at one computer, but only part of the magic works, and much else is missing.
 
 ![The adventure map in h4r: the game's frame with the minimap and resources, a town, fog of war, and an army's path shown with arrows](docs/screenshots/adventure-map.jpg)
 
@@ -30,7 +30,7 @@ The screenshots show original game data rendered by h4r. The data is read from a
 | Original maps (`.h4c`) | ✅ All 106 in the reference installation are read; scripts are not executed |
 | Adventure map rendering | 🟡 Terrain, roads, elevation, objects, armies, path arrows, and fog of war; not yet compared pixel-for-pixel with the original |
 | Movement and turns | 🟡 Movement costs, paths, new days, neutral growth, neutral armies that attack in their own turn, run away or are won over by charm and diplomacy, and overnight healing of heroes; armies exchange troops, divide and merge; no ships |
-| Combat | 🟡 Battles of the adventure map are played by hand against a simple AI; there is also a separate sandbox. Ordinary spells, those on an area, summoning, raising the dead, resurrection, teleport and quicksand, sacrifice, sanctuary, martyr and guardian angel work; fortified towns are besieged: walls, a moat, a gate to break; no towers and no smoke yet |
+| Combat | 🟡 Battles of the adventure map are played by hand against a simple AI; there is also a separate sandbox. Ordinary spells, those on an area, summoning, raising the dead, resurrection, teleport and quicksand, sacrifice, sanctuary, martyr and guardian angel work; fortified towns are besieged: walls, a moat, a gate to break, towers to shoot from; no smoke yet |
 | Heroes | 🟡 Fight in battles, gain experience and levels, learn skills and change class, wear artifacts, learn spells and cast many of them in battle and on the map (healing, pathfinding, visions, mire, town gate) |
 | Towns | 🟡 The original's town view with its buildings; building, population, hiring, garrisons, capture, income; mage guilds teach heroes; taverns have new ones; most special buildings work; no caravans |
 | Adventure objects | 🟡 Mines, mills, dwellings, resources, chests, gems, wagons, artifacts, creature banks, altars, shrines, libraries, fountains and other places that give a bonus, watchtowers, gateways, teleporters, tunnels and ferries; some others cannot be visited yet |

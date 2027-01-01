@@ -5,7 +5,8 @@
 //! ([`super::ground::BattleGround::make_room_for`]) before the obstacles and the armies.
 //! Read from the disassembly, not executed.
 //!
-//! Not here yet: towers are only obstacles, nobody stands in them (#223).
+//! Three towers of the best castles can be entered: whoever stops over one gets to its top,
+//! strikes and shoots twice as hard from there, and no enemy below keeps it from shooting.
 
 use h4_formats::castle::CastleLayout;
 use h4_formats::combat_object::CombatObject;
@@ -15,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use super::move_command::MoveReport;
 use super::path_prepare::GateState;
 use super::shooting::{footprint_center, obstacle_types};
-use super::state::{BattleState, CombatEvent, UnitId};
+use super::state::{BattleState, CombatEvent, UnitId, UnitPosition};
 use super::terrain_costs::CELL_AS_GRASS;
 use super::wall_line::{wall_between, CastlePart as Barrier, WallField};
 use super::Side;
@@ -44,6 +45,8 @@ pub struct CastlePart {
     pub position: (i32, i32),
     /// Rows and columns of cells.
     pub size: [u8; 2],
+    /// How high it is (`parameter` of the model).
+    pub height: u8,
     /// The pieces of the model from its corner, as for scenery
     /// ([`PlacedObstacle::all_segments`]); their IDs don't matter.
     pub pieces: Vec<PlacedObstacle>,
@@ -63,7 +66,7 @@ pub fn read_parts(name: &str, read: &dyn Fn(&str) -> Result<Vec<u8>, String>) ->
         let object = CombatObject::read(&read(&format!("combat_object.{}.h4d", part.model))?);
         let object = object.map_err(|e| format!("{}: {e}", part.model))?;
         let pieces = PlacedObstacle::all_segments(&object)?;
-        Ok(CastlePart { model: part.model, position: part.position, size: object.header.properties, pieces })
+        Ok(CastlePart { model: part.model, position: part.position, size: object.header.properties, height: object.header.parameter, pieces })
     };
     layout.parts.into_iter().map(part).collect()
 }
@@ -121,6 +124,32 @@ pub struct Siege {
     pub inner_row: i32,
     pub outer_row: i32,
     pub gate: Option<Gate>,
+    /// Those one can stand in.
+    pub towers: Vec<Tower>,
+}
+
+/// A tower for one unit, as big as its round footprint.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Tower {
+    /// The corner cell.
+    pub at: (i32, i32),
+    pub size: u8,
+    /// How high its floor is, in pixels of the battlefield (`parameter` of the model).
+    pub height: u8,
+}
+
+impl Tower {
+    fn touches(&self, position: UnitPosition) -> bool {
+        let tower = CombatFootprint { size: self.size };
+        let (dx, dy) = (position.at.0 - self.at.0, position.at.1 - self.at.1);
+        CombatFootprint { size: position.size }.cells().any(|(x, y)| tower.contains(x + dx, y + dy))
+    }
+
+    /// Where the corner of a unit of this size is in the tower, in 1/16 of a cell (`1f6610`).
+    pub fn place_of(&self, size: u8) -> (i32, i32) {
+        let margin = (i32::from(self.size) - i32::from(size)) * 8 + 1;
+        (self.at.0 * UNITS + margin, self.at.1 * UNITS + margin)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -226,6 +255,7 @@ impl BattleState {
             return Err(format!("a castle of level {}", castle.level));
         }
         let mut gate = None;
+        let mut towers = Vec::new();
         let mut next_id = self.new_id()?.0;
         for part in &castle.parts {
             let corner = part.cell();
@@ -241,15 +271,18 @@ impl BattleState {
             for piece in &part.pieces {
                 let mut piece = *piece;
                 let kind = piece.occupant.obstacle_type.map(i32::from);
-                // Towers are made for archers; nobody can get in yet, so they are solid.
-                piece.occupant.blocks |= kind == Some(obstacle_types::TOWER);
-                if !piece.occupant.blocks || piece.occupant.skip_blocking {
+                // One citadel has a building of this kind; nobody gets into that.
+                let tower = kind == Some(obstacle_types::TOWER) && !piece.occupant.blocks;
+                if !tower && (!piece.occupant.blocks || piece.occupant.skip_blocking) {
                     continue; // pavement, only a picture
                 }
                 piece.at = (piece.at.0 + corner.0, piece.at.1 + corner.1);
                 piece.occupant.id = next_id;
                 next_id = next_id.checked_add(1).ok_or("castle IDs exhausted")?;
                 self.field_mut().add_castle_piece(piece);
+                if tower {
+                    towers.push(Tower { at: piece.at, size: piece.footprint.size, height: part.height });
+                }
                 if kind == Some(obstacle_types::GATE) {
                     ids.push(GatePiece { id: piece.occupant.id, at: piece.at, size: piece.footprint.size });
                 }
@@ -260,9 +293,38 @@ impl BattleState {
                 gate = Some(Gate { at: corner, width, pieces: ids, hits, lost: 0, open: false });
             }
         }
-        *self.siege_state_mut() =
-            Some(Siege { level: castle.level, inner_row: castle.inner_row(), outer_row: castle.outer_row(), gate });
+        let (inner_row, outer_row) = (castle.inner_row(), castle.outer_row());
+        *self.siege_state_mut() = Some(Siege { level: castle.level, inner_row, outer_row, gate, towers });
         Ok(())
+    }
+
+    /// The tower a unit standing like this would be in (`177820`).
+    pub fn tower_at(&self, position: UnitPosition) -> Option<&Tower> {
+        self.siege()?.towers.iter().find(|tower| tower.touches(position))
+    }
+
+    /// The tower a unit is in: nobody stands beside one and half over it.
+    pub fn tower_of(&self, id: UnitId) -> Option<&Tower> {
+        self.tower_at(self.unit(id)?.position?)
+    }
+
+    /// Who stops over a tower gets to the middle of it (`1f6670`).
+    pub(super) fn in_tower(&self, position: UnitPosition) -> UnitPosition {
+        let Some(tower) = self.tower_at(position) else { return position };
+        let place = tower.place_of(position.size);
+        UnitPosition { at: (place.0 >> 4, place.1 >> 4), ..position }
+    }
+
+    /// Whether another living unit is in the tower that this place is in.
+    pub(super) fn tower_taken(&self, id: UnitId, position: UnitPosition) -> bool {
+        let Some(tower) = self.tower_at(position) else { return false };
+        self.units().iter().any(|u| u.id != id && u.alive() && u.position.is_some_and(|p| tower.touches(p)))
+    }
+
+    /// The corner of a unit in 1/16 of a cell. Only in a tower it isn't the corner of a cell.
+    pub(super) fn exact_corner(&self, position: UnitPosition) -> (i32, i32) {
+        let whole = (position.at.0 * UNITS, position.at.1 * UNITS);
+        self.tower_at(position).map_or(whole, |tower| tower.place_of(position.size))
     }
 
     /// The gate for a path search.
