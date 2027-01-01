@@ -39,7 +39,7 @@ use crate::minimap::Minimap;
 use crate::portraits::{PortraitSize, Portraits};
 use crate::skill_window::SkillWindow;
 use crate::tavern_window::{Guest, TavernWindow};
-use crate::town_window::TownWindow;
+use crate::town_window::{name_on_ribbon, TownWindow};
 
 /// Names of the player colors in the game's order; the flags are called so too.
 pub const COLORS: [&str; 6] = ["Red", "Blue", "Green", "Orange", "Purple", "Teal"];
@@ -278,7 +278,8 @@ impl WindowArt {
     pub fn show(&mut self, window: Window, scene: &Scene, minimap: &mut Minimap, ui: &mut Ui) -> Option<WindowOrder> {
         // the windows of a town lie over it
         if let Some(town) = window.within_town(scene.state) {
-            self.town.draw_behind(town, &mut self.rows, scene, &mut self.portraits, minimap, ui.screen);
+            let purse_twice = matches!(window, Window::Buildings { .. } | Window::HireAll { .. } | Window::Hire(_));
+            self.town.draw_behind(town, !purse_twice, &mut self.rows, scene, &mut self.portraits, minimap, ui.screen);
         }
         let corner = ((ui.screen.size - SIZE) / 2.).max(Vec2::ZERO).floor();
         let order = match window {
@@ -457,7 +458,7 @@ impl WindowArt {
             }
         }
         if let Some(place) = self.buildings.place("Title") {
-            let title = town_title(town);
+            let title = name_on_ribbon(town, self.army.texts());
             scene.fonts.title.draw_centered(&ui.screen, &title, place.offset(corner), Ink::RAISED);
         }
         // the price of the building under the mouse, or else what there is
@@ -480,7 +481,8 @@ impl WindowArt {
             ui.screen.fill(area, PANEL);
             scene.fonts.text.draw_in(&ui.screen, &text, inset(area, 6.), Align::Left, Ink::light(WHITE));
         }
-        if text_button(ui, scene, "troops", Rect::new(corner.x + 620., corner.y + 3., 160., 24.), "Troops (B)") {
+        let label = format!("{} (B)", self.army.texts().get("kingdom_overview_garrison.misc"));
+        if text_button(ui, scene, "troops", Rect::new(corner.x + 620., corner.y + 3., 160., 24.), &label) {
             order = Some(WindowOrder::OtherPage);
         }
         let ok = self.buildings.place("OK_Button").map_or(corner, |r| r.point() + corner);
@@ -537,11 +539,6 @@ fn is_library(b: usize) -> bool {
 pub fn town_name(town: &Town) -> &str {
     let kind = TOWN_TYPES.get(town.town_type).copied().unwrap_or("town");
     if town.name.is_empty() { kind } else { &town.name }
-}
-
-fn town_title(town: &Town) -> String {
-    let kind = TOWN_TYPES.get(town.town_type).copied().unwrap_or("town");
-    if town.name.is_empty() { kind.to_string() } else { format!("{} ({kind})", town.name) }
 }
 
 /// The buildings the window has room for: of the halls, forts and guilds only the best one
