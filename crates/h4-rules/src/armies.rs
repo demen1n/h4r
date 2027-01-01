@@ -3,13 +3,16 @@
 //! Members can pass between two armies side by side, or between an army at the door of a
 //! town, mine or dwelling and its garrison. A passage brings together those at its two ends.
 
-use h4_state::army::{Army, ArmyId, Bonuses, MapArmy, Slot, Stack, SLOTS};
+use h4_state::army::{Army, ArmyId, Bonuses, MapArmy, Slot, SLOTS};
 use h4_state::map::{MapObject, ObjectId};
-use h4_state::{GameState, Pos};
+use h4_state::{Color, GameState, Pos};
 
 use crate::bonuses;
-use crate::movement::living;
-use crate::passages;
+use crate::exchange::{Exchange, Row};
+use crate::movement::{living, obstacle, step, Obstacle, DIRECTIONS};
+
+/// A player with so many armies can't have another one (`3e1d60`).
+pub(crate) const MOST_ARMIES: usize = 8;
 
 /// Where a member goes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -30,6 +33,14 @@ pub enum TransferError {
     NoRoom,
     /// Only dead heroes would be left on the map, and nobody could fight or move them.
     DeadLeftAlone,
+    /// Going over to another army is a step, and there is not enough movement for it.
+    Tired,
+    /// The garrison of this object has sworn to stay (`MapObject::sworn`).
+    Sworn,
+    /// Nobody of a whole row can go over.
+    NobodyCan,
+    /// A hero who still has artifacts can't be sent away.
+    CarriesThings,
 }
 
 impl std::fmt::Display for TransferError {
@@ -40,6 +51,10 @@ impl std::fmt::Display for TransferError {
             TransferError::NoSuchMember => "nobody to move",
             TransferError::NoRoom => "no room there",
             TransferError::DeadLeftAlone => "a dead hero can't stay alone",
+            TransferError::Tired => "not enough movement left to go over",
+            TransferError::Sworn => "the garrison has sworn to stay, and heroes don't join it",
+            TransferError::NobodyCan => "nobody can go over",
+            TransferError::CarriesThings => "this hero still has artifacts: give them to another one first",
         })
     }
 }
@@ -69,106 +84,76 @@ pub fn add_member(army: &mut Army, movement: &mut [f32; SLOTS], member: Slot, le
     true
 }
 
-fn own_army(state: &GameState, id: ArmyId) -> Result<&MapArmy, TransferError> {
+pub(crate) fn own_army(state: &GameState, id: ArmyId) -> Result<&MapArmy, TransferError> {
     let color = state.players.get(state.current_player).map(|p| p.color);
     state.army(id).filter(|a| a.owner.is_some() && a.owner == color).ok_or(TransferError::NotYours)
 }
 
-fn own_object(state: &GameState, id: ObjectId) -> Result<(), TransferError> {
+pub(crate) fn own_object(state: &GameState, id: ObjectId) -> Result<(), TransferError> {
     let color = state.players.get(state.current_player).map(|p| p.color);
     state.object(id).filter(|o| o.owner.is_some() && o.owner == color).map(|_| ()).ok_or(TransferError::NotYours)
 }
 
-/// Where a member of army `from` can go to `to`.
-fn can_meet(state: &GameState, from: &MapArmy, to: Place) -> Result<(), TransferError> {
-    let at_door = |object: ObjectId, army: &MapArmy| {
-        army.garrison_of.is_none() && state.object(object).is_some_and(|o| o.doors.iter().any(|d| d.outside == army.at))
-    };
-    let near = match to {
-        Place::Garrison(object) => {
-            own_object(state, object)?;
-            at_door(object, from)
-        }
-        Place::Army(id) => {
-            let to = own_army(state, id)?;
-            match (from.garrison_of, to.garrison_of) {
-                (Some(object), _) => at_door(object, to),
-                (_, Some(object)) => at_door(object, from),
-                _ => {
-                    let apart = (from.at.row - to.at.row).abs().max((from.at.col - to.at.col).abs());
-                    from.at.level == to.at.level && apart == 1 || passages::join(state, from.at, to.at)
-                }
-            }
-        }
-    };
-    if near { Ok(()) } else { Err(TransferError::TooFar) }
+/// The tiles touch, perhaps at a corner.
+pub(crate) fn beside(a: Pos, b: Pos) -> bool {
+    a.level == b.level && (a.row - b.row).abs().max((a.col - b.col).abs()) == 1
 }
 
-/// Move a member of an army of the current player, or `count` creatures of a stack. An army
-/// that nobody is left in disappears.
-pub fn transfer(state: &mut GameState, from: ArmyId, slot: usize, count: Option<i32>, to: Place) -> Result<(), TransferError> {
-    let giver = own_army(state, from)?;
-    // a garrison named by its object may be the army itself
-    let receiver = match to {
-        Place::Army(id) => Some(id),
-        Place::Garrison(object) => state.garrison(object).map(|g| g.id),
-    };
-    if receiver == Some(from) {
-        return Err(TransferError::TooFar);
-    }
-    can_meet(state, giver, to)?;
-    let member = giver.army.slots.get(slot).and_then(Option::as_ref).ok_or(TransferError::NoSuchMember)?;
-    // what goes, and what stays in the slot
-    let (moving, staying) = match (member, count) {
-        (Slot::Creatures(s), Some(n)) if n < s.count => {
-            if n <= 0 {
-                return Err(TransferError::NoSuchMember);
-            }
-            let part = |count| Slot::Creatures(Stack { creature: s.creature, count });
-            (part(n), Some(part(s.count - n)))
-        }
-        (Slot::Creatures(s), Some(n)) if n > s.count => return Err(TransferError::NoSuchMember),
-        (whole, _) => (whole.clone(), None),
-    };
-    let (left, has) = (giver.movement_left[slot], giver.army.bonuses[slot].clone());
-    if giver.garrison_of.is_none() && staying.is_none() {
-        let mut others = giver.army.clone();
-        others.slots[slot] = None;
-        if !others.is_empty() && living(&others).next().is_none() {
-            return Err(TransferError::DeadLeftAlone);
-        }
-    }
+/// An army on this tile stands at a door of the object.
+pub(crate) fn at_door(state: &GameState, object: ObjectId, at: Pos) -> bool {
+    state.object(object).is_some_and(|o| o.doors.iter().any(|d| d.outside == at))
+}
 
-    let there = receiver.and_then(|id| state.army(id));
-    let (mut army, mut movement) = there.map(|a| (a.army.clone(), a.movement_left)).unwrap_or_default();
-    if !add_member(&mut army, &mut movement, moving, left, &has) {
-        return Err(TransferError::NoRoom);
+/// Whether the current player may have one army more on the map (`3e1d60`).
+pub(crate) fn can_have_another(state: &GameState) -> bool {
+    let color = state.players.get(state.current_player).map(|p| p.color);
+    armies_of(state, color) < MOST_ARMIES
+}
+
+fn armies_of(state: &GameState, owner: Option<Color>) -> usize {
+    state.armies.iter().filter(|a| a.owner == owner && a.garrison_of.is_none()).count()
+}
+
+/// The first free tile around an army, in the game's order of directions, where a new army of
+/// its player can begin (`f9fe0`). `None` if there is none or the player has too many armies.
+pub(crate) fn place_beside(state: &GameState, army: &MapArmy) -> Option<Pos> {
+    if armies_of(state, army.owner) >= MOST_ARMIES {
+        return None;
     }
-    let receiver = match (receiver, to) {
-        (Some(id), _) => Some(id),
-        (None, Place::Garrison(object)) => state.add_garrison(object, army.clone()),
-        (None, Place::Army(_)) => None,
+    let free = |at: &Pos| state.army_at(*at).is_none() && obstacle(state, army, *at) == Obstacle::None;
+    (0..DIRECTIONS.len()).map(|direction| step(army.at, direction)).find(free)
+}
+
+/// Move a member of an army of the current player, or `count` creatures of a stack, to its own
+/// kind or the first empty slot. An army that nobody is left in disappears. Where exactly
+/// somebody goes, and what that costs, is the matter of [`Exchange`].
+pub fn transfer(state: &mut GameState, from: ArmyId, slot: usize, count: Option<i32>, to: Place) -> Result<(), TransferError> {
+    let row_of = |army: &MapArmy| army.garrison_of.map_or(Row::Tile(army.at), Row::Garrison);
+    let source = row_of(own_army(state, from)?);
+    let target = match to {
+        Place::Army(id) => row_of(own_army(state, id)?),
+        Place::Garrison(object) => Row::Garrison(object),
     };
-    if let Some(a) = receiver.and_then(|id| state.army_mut(id)) {
-        (a.army, a.movement_left) = (army, movement);
-    }
-    if let Some(a) = state.army_mut(from) {
-        if staying.is_none() {
-            a.movement_left[slot] = 0.;
-            a.growth_remainder[slot] = 0;
-            a.army.bonuses[slot] = Bonuses::default();
-        }
-        a.army.slots[slot] = staying;
-        if a.army.is_empty() {
-            state.remove_army(from);
-        }
-    }
-    Ok(())
+    let mut exchange = Exchange::between(state, source, target)?;
+    let member = exchange.member(state, (0, slot)).ok_or(TransferError::NoSuchMember)?;
+    let same_kind = |other: &Option<Slot>| match (member, other) {
+        (Slot::Creatures(a), Some(Slot::Creatures(b))) => a.creature == b.creature,
+        _ => false,
+    };
+    let there = exchange.army(state, 1).map(|a| &a.army.slots);
+    let target = match there {
+        Some(slots) => slots.iter().position(same_kind).or_else(|| slots.iter().position(Option::is_none)),
+        None => Some(0),
+    };
+    exchange.move_member(state, (0, slot), (1, target.ok_or(TransferError::NoRoom)?), count)
 }
 
 /// The garrison marches out and stands at a door as an army of the map.
 pub fn march_out(state: &mut GameState, object: ObjectId) -> Result<ArmyId, TransferError> {
     own_object(state, object)?;
+    if state.object(object).is_some_and(|o| o.sworn) {
+        return Err(TransferError::Sworn);
+    }
     let garrison = state.garrison(object).ok_or(TransferError::NoSuchMember)?;
     if living(&garrison.army).next().is_none() {
         return Err(TransferError::DeadLeftAlone);

@@ -144,8 +144,8 @@ The prototype can add a test army if the current player has none. One person pla
 
 | Control | Action |
 | --- | --- |
-| Left click | Show the selected army's way with arrows: green for today, red beyond. A second click on the same tile sends it there, to attack an enemy or enter a building too. On another army of yours, select it or exchange troops if it stands beside |
-| The frame | A click or a drag on the minimap shows that place. A click on an army or a town in the lists shows it, a second one opens its hero or the town. The buttons: the other level, spells, go on, end the turn; gray ones don't work yet |
+| Left click | Show the selected army's way with arrows: green for today, red beyond. A second click on the same tile sends it there, to attack an enemy or enter a building too. On another army of yours, select it, or open both in the army window if it stands beside |
+| The frame | A click or a drag on the minimap shows that place. A click on an army or a town in the lists shows it, a second one opens the army or the town. Members of the army below can be dragged to another ring. The buttons: the other level, spells, go on, end the turn; gray ones don't work yet |
 | Right drag; arrows / WASD | Pan the map |
 | Mouse wheel; `-` / `=` | Zoom; over a list the wheel scrolls it |
 | `F1` | Show the keys |
@@ -154,11 +154,13 @@ The prototype can add a test army if the current player has none. One person pla
 | `Space` | Center on the selected army |
 | `Enter` | The selected army goes on to where it was told to go |
 | `E` | End the turn |
-| `H` | The hero of the selected army: numbers, skills, artifacts; click a thing to put it on or take it off. `S` or the book button: its spells; a click on a bright one of the last bookmark casts it on the map, and if it needs a target, click the army or the hero then (`Esc` takes it back); in a town, `S` or a click on the built mage guild: what it teaches; `V` or a click on the tavern: hire a hero; a click on a mana vortex: double a hero's spell points |
+| `H` | The selected army: all about one member, a hero's numbers, skills and artifacts (click a thing to put it on or take it off, drag it to another hero), and below the rings to rearrange it. `S` or the book button: its spells; a click on a bright one of the last bookmark casts it on the map, and if it needs a target, click the army or the hero then (`Esc` takes it back); in a town, `S` or a click on the built mage guild: what it teaches; `V` or a click on the tavern: hire a hero; a click on a mana vortex: double a hero's spell points |
 | `T` | The next town: buildings; `B` switches to its troops and hiring |
 | `F5` / `F9` | Save / load the quick save |
 
-In a town, click a building with a green bar to build it, `+1` or `+N` to hire, and a member to move it between the garrison and the army at the door (with `Shift`, half of the stack). `O` lets the garrison march out as an army, `Esc` closes the window.
+In a town, click a building with a green bar to build it, `+1` or `+N` to hire. `O` lets the garrison march out as an army, `Esc` closes the window.
+
+Wherever two rows of rings are (two armies side by side, an army and a garrison, or one army and the free tile beside it), drag a member to another place: it takes an empty one, joins its own kind or changes places. Without dragging: a click chooses a member, a second one takes it up, the next one puts it down. With `Shift`, or after `X` or the button with two arrows, the stack is divided by a number. `↑` / `↓` send everybody to the other row, `Space` swaps the rows, `Delete` dismisses, `Esc` goes back. Going over to another army costs a step. Visit your own mine to leave a garrison in it.
 
 In a battle:
 
@@ -190,7 +192,7 @@ Optional environment variables:
 | `H4_WINDOW=1024x768` | Size of the window, in points; the default is `1280x800` |
 | `H4_OVERVIEW=1` | Start with an overview of the map |
 | `H4_SCREENSHOT=out.png` | Capture a rendered frame and exit; requires a graphics environment |
-| `H4_ORDERS="10,30;end;tab;level"` | Execute scripted movement and turn commands; useful with screenshots. `10,30` sends the army there at once, `click 10 30` is one click of the mouse, `send` is `Enter`, `army N` and `townlist N` click in the lists (from 0), `look 10 30` on the minimap. Also `town`, `build N`, `hire DWELLING [COUNT]`, `give SLOT`, `take SLOT`, `exit N` (of a passage), `charm`, `diplomacy` or `close` (creatures want to change sides), `run`, `fight` or `quick` (an enemy wants to run), `out`, `page`, `gold`, `learn`, `hero SLOT`, `skill N`, `inspect`, `spells`, `cast SPELL` (its English keyword; then `hero SLOT` or `click COL ROW` if it needs a target), `bookmark N`, `turn PAGE`, `tavern`, `class N`, `gender`, `recruit`, `vortex`, `close`, `save`, `load`. In a battle: `x,y` (a cell), `w`, `d`, `auto`, `book`, `cast SPELL` (a click then aims it) |
+| `H4_ORDERS="10,30;end;tab;level"` | Execute scripted movement and turn commands; useful with screenshots. `10,30` sends the army there at once, `click 10 30` is one click of the mouse, `send` is `Enter`, `army N` and `townlist N` click in the lists (from 0), `look 10 30` on the minimap. Also `town`, `build N`, `hire DWELLING [COUNT]`, `give SLOT`, `take SLOT`, `exit N` (of a passage), `charm`, `diplomacy` or `close` (creatures want to change sides), `run`, `fight` or `quick` (an enemy wants to run), `out`, `page`, `gold`, `learn`, `hero SLOT`, `skill N`, `inspect`; with armies `move FROM TO [COUNT]`, `pick SLOT`, `split`, `divide FROM TO`, `amount N`, `agree`, `all up`, `all down`, `swap`, `dismiss SLOT`, `hand N TO`, `handworn PLACE TO` (slots from 0, the lower row from 7); `spells`, `cast SPELL` (its English keyword; then `hero SLOT` or `click COL ROW` if it needs a target), `bookmark N`, `turn PAGE`, `tavern`, `class N`, `gender`, `recruit`, `vortex`, `close`, `save`, `load`. In a battle: `x,y` (a cell), `w`, `d`, `auto`, `book`, `cast SPELL` (a click then aims it) |
 | `H4_SOUND_VOLUME=0..100` | Volume of sound effects in percent; the default is `100` |
 | `H4_MUSIC_VOLUME=0..100` | Volume of music in percent; the default is `100` |
 | `H4_MUTE=1` | No sound at all; `H4_SCREENSHOT` silences the program too |

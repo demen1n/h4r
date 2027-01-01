@@ -1,9 +1,9 @@
-//! The window of a hero: numbers, skills, what it wears and what lies in its backpack. The
+//! The upper part of the army window when it shows a hero: numbers, skills, what it wears and what lies in its backpack. The
 //! pictures are the game's own (`dialog.army.*`).
 //!
-//! A click on a thing in the backpack puts it on, a click on a worn one takes it off. (In the
-//! game things are dragged with the mouse.) The heroes of the army are switched in the row
-//! below.
+//! A click on a thing in the backpack puts it on, a click on a worn one takes it off (our own
+//! way). As in the game, things can be dragged with the mouse, to the ring of another hero in
+//! the rows below, which belong to [`crate::army_window`].
 
 use h4_formats::archive::Resources;
 use h4_rules::abilities::{self, of_creature};
@@ -14,21 +14,21 @@ use h4_rules::hero_stats::{stats_of_hero, SKILLS};
 use h4_rules::heroes::{adv_model_name, BASE_CLASSES, CLASSES};
 use h4_rules::skills::{primary_of, PRIMARY};
 use h4_rules::tables::Tables;
-use h4_state::army::{Army, ArmyId, Hero, Skill, Slot};
-use h4_ui::{font_for_height, Align, Button, ButtonLook, Ink, Layers, Screen, TextFont, Ui};
-use macroquad::prelude::{vec2, Color, Rect, Vec2, WHITE};
+use h4_state::army::{Army, Hero, Skill, Slot};
+use h4_ui::{font_for_height, ButtonLook, Ink, Layers, Screen, TextFont, Ui, WidgetId};
+use macroquad::prelude::{vec2, Rect, Vec2};
 
 use crate::portraits::{PortraitSize, Portraits};
 use crate::skill_icons::SkillIcons;
 use crate::texts::Texts;
 use crate::windows::{Scene, WindowOrder};
 
-const SIZE: Vec2 = vec2(800., 600.);
-/// Behind a description.
-const NOTE: Color = Color::new(0.09, 0.07, 0.05, 0.95);
+/// A description and where it goes.
+pub type Note = (String, Rect);
+
 /// Where the descriptions go: over the skills and down to the edge, as some are long, or over
 /// the figure of the hero.
-const OVER_SKILLS: Rect = Rect::new(24., 160., 240., 400.);
+pub const OVER_SKILLS: Rect = Rect::new(24., 160., 240., 400.);
 const OVER_FIGURE: Rect = Rect::new(270., 155., 284., 290.);
 
 /// Things of the backpack that are seen at once, in two columns.
@@ -37,22 +37,21 @@ const SHOWN: usize = 10;
 const ARROW_UP: Rect = Rect::new(560., 172., 32., 32.);
 const ARROW_DOWN: Rect = Rect::new(560., 330., 32., 34.);
 
-/// The rings of the army's members: the first one and the distance to the next.
-const RINGS: Vec2 = vec2(145., 472.);
-const RING_STEP: f32 = 59.;
+/// Artifacts on the body and in the backpack, for the mouse.
+pub const WORN: &str = "worn";
+pub const BACKPACK: &str = "backpack";
 
 pub struct HeroWindow {
-    window: Layers,
-    rings: Layers,
+    /// The whole army window.
+    pub window: Layers,
     /// Pictures of luck and morale, 34 units wide.
-    fortune: Layers,
+    pub fortune: Layers,
     /// Pictures of artifacts, in the groups of the game's table.
     artifacts: Vec<Layers>,
     /// The figure of the hero shown last, with the places for artifacts, by its name.
     figure: Option<(String, Layers)>,
-    ok: Button,
-    texts: Texts,
-    small: TextFont,
+    pub texts: Texts,
+    pub small: TextFont,
     skills: SkillIcons,
     /// First row of the backpack on screen.
     row: usize,
@@ -66,11 +65,9 @@ impl HeroWindow {
         }
         Ok(HeroWindow {
             window: Layers::load(res, "dialog.army.layout")?,
-            rings: Layers::load(res, "icons.creature_rings")?,
             fortune: Layers::load(res, "icons.morale.34")?,
             artifacts,
             figure: None,
-            ok: Button::load(res, "ok")?,
             texts: Texts::load(res)?,
             small: TextFont::load(res, font_for_height(14))?,
             skills: SkillIcons::default(),
@@ -78,18 +75,18 @@ impl HeroWindow {
         })
     }
 
+    /// The upper part of the army window for a hero. Besides the order, the text about what is
+    /// under the mouse, which goes over everything else.
     pub fn show(
         &mut self,
-        army: ArmyId,
-        slot: usize,
+        hero: &Hero,
+        army: &Army,
         scene: &Scene,
         portraits: &mut Portraits,
         ui: &mut Ui,
-    ) -> Option<WindowOrder> {
-        let army = &scene.state.army(army)?.army;
-        let Some(Slot::Hero(hero)) = army.slots.get(slot)? else { return None };
-        let corner = ((ui.screen.size - SIZE) / 2.).max(Vec2::ZERO).floor();
-        for part in ["Background", "Hero_Background", "Skill_Frame", "Single_Ring_Background"] {
+        corner: Vec2,
+    ) -> (Option<WindowOrder>, Option<Note>) {
+        for part in ["Hero_Background", "Skill_Frame"] {
             self.window.draw(&ui.screen, part, corner);
         }
         self.draw_numbers(hero, army, scene, portraits, &ui.screen, corner);
@@ -106,26 +103,30 @@ impl HeroWindow {
                 });
             }
         }
-        order = order.or(self.show_members(army, slot, scene, portraits, ui, corner));
-        if let Some((text, area)) = note {
-            let area = area.offset(corner);
-            ui.screen.fill(area, NOTE);
-            let inner = Rect::new(area.x + 10., area.y + 8., area.w - 20., area.h - 16.);
-            scene.fonts.text.draw_in(&ui.screen, &text, inner, Align::Left, Ink::light(WHITE));
+        if let Some(book) = self.window.place("SpellBook_Released").map(|p| p.offset(corner)) {
+            let (look, opened) = ui.button("hero_book", book, true);
+            let picture = match look {
+                ButtonLook::Pressed => "SpellBook_Pressed",
+                ButtonLook::Highlighted => "SpellBook_Highlighted",
+                _ => "SpellBook_Released",
+            };
+            self.window.draw(&ui.screen, picture, corner);
+            order = order.or(opened.then_some(WindowOrder::Spells));
         }
-        let book = self.window.place("SpellBook_Released")?.offset(corner);
-        let (look, opened) = ui.button("hero_book", book, true);
-        let picture = match look {
-            ButtonLook::Pressed => "SpellBook_Pressed",
-            ButtonLook::Highlighted => "SpellBook_Highlighted",
-            _ => "SpellBook_Released",
+        // nothing is explained while something is carried
+        (order, note.filter(|_| ui.dragged().is_none()))
+    }
+
+    /// The artifact that the mouse drags out of this window.
+    pub fn draw_dragged(&self, hero: &Hero, ui: &Ui) {
+        let artifact = match ui.dragged() {
+            Some(WidgetId(WORN, place)) => hero.equipped.get(place).copied().flatten(),
+            Some(WidgetId(BACKPACK, index)) => hero.backpack.get(index).copied(),
+            _ => None,
         };
-        self.window.draw(&ui.screen, picture, corner);
-        order = order.or(opened.then_some(WindowOrder::Spells));
-        let at = self.window.place("ok_button")?.point() + corner;
-        let (look, clicked) = ui.button("hero_ok", self.ok.area(at), true);
-        self.ok.draw(&ui.screen, at, look);
-        order.or(clicked.then_some(WindowOrder::Close))
+        if let Some(artifact) = artifact {
+            self.draw_artifact(&ui.screen, artifact, ui.pointer() - Vec2::splat(22.));
+        }
     }
 
     /// Portrait, name, class and the numbers on the scroll at the top.
@@ -222,7 +223,7 @@ impl HeroWindow {
             let (Some(artifact), Some(place)) = (*artifact, figure.place(PLACES[number])) else { continue };
             let place = place.offset(at);
             self.draw_artifact(&ui.screen, artifact, place.point());
-            let response = ui.clickable(("worn", number), place);
+            let response = ui.drag_place((WORN, number), place).response;
             if response.hovered {
                 hovered = Some(artifact);
             }
@@ -253,7 +254,7 @@ impl HeroWindow {
             let cell = format!("backpack {} slot", i - self.row * 2 + 1);
             let Some(place) = self.window.place(&cell).map(|p| p.offset(corner)) else { continue };
             self.draw_artifact(&ui.screen, artifact, place.point());
-            let response = ui.clickable(("backpack", i), place);
+            let response = ui.drag_place((BACKPACK, i), place).response;
             if response.hovered {
                 hovered = Some(artifact);
             }
@@ -271,52 +272,6 @@ impl HeroWindow {
             icons.draw(screen, keyword, at);
         }
     }
-
-    /// The seven members in their rings; a click on a hero shows that one.
-    fn show_members(
-        &self,
-        army: &Army,
-        shown: usize,
-        scene: &Scene,
-        portraits: &mut Portraits,
-        ui: &mut Ui,
-        corner: Vec2,
-    ) -> Option<WindowOrder> {
-        let mut order = None;
-        for (slot, member) in army.slots.iter().enumerate() {
-            let at = corner + RINGS + vec2(slot as f32 * RING_STEP, 0.);
-            let Some(place) = self.rings.place("portrait").map(|p| p.offset(at)) else { continue };
-            let mut look = if slot == shown { "_Highlight" } else { "" };
-            let mut text = String::new();
-            match member {
-                None => {}
-                Some(Slot::Creatures(s)) => {
-                    portraits.draw_creature(scene.res, &ui.screen, s.creature, PortraitSize::Small, place.center());
-                    text = s.count.to_string();
-                }
-                Some(Slot::Hero(h)) => {
-                    portraits.draw_hero(scene.res, &ui.screen, h, PortraitSize::Small, place.center());
-                    let response = ui.clickable(("member", slot), place);
-                    if response.hovered {
-                        look = "_Highlight";
-                    }
-                    if response.clicked {
-                        order = Some(WindowOrder::Choose(slot));
-                    }
-                }
-            }
-            let ring = match slot {
-                0 => "Left",
-                6 => "Right",
-                _ => "Middle",
-            };
-            self.rings.draw(&ui.screen, &format!("{ring}{look}"), at);
-            if let Some(line) = self.rings.place("number_text").map(|p| p.offset(at)) {
-                self.small.draw_centered(&ui.screen, &text, line, Ink::PLAIN);
-            }
-        }
-        order
-    }
 }
 
 /// The combat movement of every hero, in steps (`32a1f0`).
@@ -332,6 +287,13 @@ fn figure_name(hero: &Hero) -> Option<String> {
 /// The morale of a hero before a battle: what its army and its own artifacts give. Artifacts
 /// of other heroes, which may add to it, are counted when a battle starts.
 pub fn morale(hero: &Hero, army: &Army, tables: &Tables) -> i32 {
+    let alignment = BASE_CLASSES.get(hero.class).map_or(0, |c| c.alignment);
+    let worn = sum(hero, |does| if let Does::Morale(n) = does { Some(n) } else { None });
+    (company_morale(alignment, army, tables) + worn).clamp(-10, 10)
+}
+
+/// What an army as a whole gives to a member of this alignment.
+pub fn company_morale(alignment: usize, army: &Army, tables: &Tables) -> i32 {
     let own = |hero: &Hero| BASE_CLASSES.get(hero.class).map_or(0, |c| c.alignment);
     let members = army.slots.iter().flatten().filter_map(|member| {
         Some(match member {
@@ -344,6 +306,5 @@ pub fn morale(hero: &Hero, army: &Army, tables: &Tables) -> i32 {
         })
     });
     let members: Vec<ArmyMember> = members.collect();
-    let worn = sum(hero, |does| if let Does::Morale(n) = does { Some(n) } else { None });
-    (army_morale(own(hero), &members) + worn).clamp(-10, 10)
+    army_morale(alignment, &members)
 }

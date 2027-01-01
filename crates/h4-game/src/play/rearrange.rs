@@ -1,0 +1,438 @@
+//! Rearranging armies in the open window: the army window, the garrison of a mine and the
+//! troops of a town or a dwelling. The rules are [`h4_rules::exchange`]; here the window follows
+//! what has happened, and the map hears of it.
+
+use h4_rules::exchange::{Exchange, Place, Row};
+use h4_rules::{equipment, special_buildings};
+use h4_state::army::{ArmyId, Slot, SLOTS};
+use h4_state::map::{Content, ObjectId};
+
+use super::{hero_in, Play};
+use crate::army_rows::{Question, Rows};
+use crate::windows::{Window, WindowOrder};
+
+impl Window {
+    /// The armies that can be rearranged in it.
+    fn rows(&mut self) -> Option<&mut Rows> {
+        match self {
+            Window::Army(rows) | Window::Garrison { rows, .. } | Window::Troops { rows, .. } => Some(rows),
+            _ => None,
+        }
+    }
+}
+
+/// In which row the player's army is that members are given from: below the garrison, or above
+/// the army it has met.
+fn own_row(exchange: &Exchange) -> usize {
+    usize::from(matches!(exchange.row(0), Some(Row::Garrison(_))))
+}
+
+impl Play {
+    /// Open the window of the selected army, at its first hero if it has one.
+    pub fn open_army(&mut self) {
+        let Some(army) = self.selected else {
+            self.message = "no army is selected".into();
+            return;
+        };
+        self.open_member(army, self.first_to_show(army));
+    }
+
+    fn first_to_show(&self, army: ArmyId) -> usize {
+        let Some(army) = self.state.army(army) else { return 0 };
+        let slots = &army.army.slots;
+        slots.iter().position(|s| matches!(s, Some(Slot::Hero(_)))).or_else(|| slots.iter().position(Option::is_some)).unwrap_or(0)
+    }
+
+    /// Open the window of an army of one's own at one of its members.
+    pub fn open_member(&mut self, army: ArmyId, slot: usize) {
+        if self.busy() || self.is_over() {
+            return;
+        }
+        self.show_rows(Exchange::of_army(&self.state, army).map(|e| Window::Army(Rows::new(e, (0, slot)))));
+    }
+
+    /// The window of two armies of one's own that have met.
+    pub(super) fn open_two_armies(&mut self, army: ArmyId, other: ArmyId) {
+        let place = |id| self.state.army(id).map(|a| Row::Tile(a.at));
+        let Some((first, second)) = place(army).zip(place(other)) else { return };
+        let shown = (0, self.first_to_show(army));
+        self.show_rows(Exchange::between(&self.state, first, second).map(|e| Window::Army(Rows::new(e, shown))));
+    }
+
+    /// A town, a dwelling or a mine, and the army at its door.
+    pub(super) fn open_object(&mut self, object: ObjectId, army: Option<ArmyId>) {
+        let content = self.state.object(object).map(|o| &o.content);
+        let window = match (content, army) {
+            (Some(Content::Mine { .. }), _) => {
+                Exchange::of_object(&self.state, object, army).map(|e| Window::Garrison { object, rows: Rows::new(e, (0, 0)) })
+            }
+            // nobody guards a dwelling: the recruits join the army, or make room first
+            (Some(Content::Dwelling { .. }), Some(army)) => {
+                Exchange::of_army(&self.state, army).map(|e| Window::Troops { object, rows: Rows::new(e, (0, 0)) })
+            }
+            _ => Exchange::of_object(&self.state, object, army).map(|e| Window::Troops { object, rows: Rows::new(e, (0, 0)) }),
+        };
+        self.show_rows(window);
+    }
+
+    fn show_rows(&mut self, window: Result<Window, h4_rules::armies::TransferError>) {
+        match window {
+            Ok(mut window) => {
+                if let Some(rows) = window.rows() {
+                    rows.show_somebody(&self.state);
+                }
+                self.window = Some(window);
+            }
+            Err(e) => self.message = e.to_string(),
+        }
+    }
+
+    /// The hero that the army window shows.
+    pub(super) fn hero_shown(&self) -> Option<(ArmyId, usize)> {
+        let Some(Window::Army(rows)) = &self.window else { return None };
+        let (row, slot) = rows.shown;
+        let army = rows.exchange.army(&self.state, row)?;
+        matches!(army.army.slots.get(slot)?, Some(Slot::Hero(_))).then_some((army.id, slot))
+    }
+
+    /// From the spell book back to the window it was opened from, with its rows as they were.
+    pub(super) fn back_from_book(&mut self, army: ArmyId, slot: usize) {
+        self.window = self.behind.take();
+        if self.hero_shown() != Some((army, slot)) {
+            let window = Exchange::of_army(&self.state, army).map(|e| Window::Army(Rows::new(e, (0, slot))));
+            self.show_rows(window);
+        }
+    }
+
+    /// Two members of the selected army change places in the frame of the map.
+    pub fn rearrange(&mut self, from: usize, to: usize) {
+        if self.busy() || self.is_over() || self.window.is_some() {
+            return;
+        }
+        let Some(army) = self.selected else { return };
+        let moved = Exchange::of_army(&self.state, army).and_then(|mut e| e.move_member(&mut self.state, (0, from), (0, to), None));
+        match moved {
+            Ok(()) => {
+                self.route = None;
+                self.figures_stale = true;
+            }
+            Err(e) => self.message = e.to_string(),
+        }
+    }
+
+    /// Do what was asked for in a window with armies. `None`: this order is about something else.
+    pub(super) fn rows_order(&mut self, order: WindowOrder) -> Option<Result<(), String>> {
+        let mut window = self.window?;
+        let rows = window.rows()?;
+        // while a question is open nothing else can be done
+        if let Some(question) = rows.question {
+            return Some(self.answer(question, order));
+        }
+        let own = own_row(&rows.exchange);
+        let done = match order {
+            WindowOrder::Close if rows.picked.is_some() || rows.dividing => {
+                (rows.picked, rows.dividing) = (None, false);
+                self.window = Some(window);
+                Ok(())
+            }
+            WindowOrder::Choose(number) => {
+                let place = Rows::place(number);
+                if rows.exchange.member(&self.state, place).is_none() {
+                    return Some(Err(format!("nobody is in slot {number}")));
+                }
+                rows.shown = place;
+                self.window = Some(window);
+                Ok(())
+            }
+            WindowOrder::PickUp(place) => {
+                let there = rows.exchange.member(&self.state, place).is_some();
+                rows.picked = (there && rows.picked != Some(place)).then_some(place);
+                self.window = Some(window);
+                Ok(())
+            }
+            WindowOrder::DivideNext => {
+                rows.dividing = !rows.dividing;
+                self.window = Some(window);
+                Ok(())
+            }
+            WindowOrder::Divide { from, to } => {
+                (rows.picked, rows.dividing) = (None, false);
+                let division = rows.exchange.division(&self.state, from, to);
+                rows.question = division.map(|division| Question::Divide { from, to, division, wanted: division.first() });
+                self.window = Some(window);
+                division.map(|_| ()).ok_or_else(|| "this can't be divided so".into())
+            }
+            WindowOrder::Dismiss(place) => {
+                let there = rows.exchange.member(&self.state, place).is_some();
+                rows.question = there.then_some(Question::Dismiss(place));
+                self.window = Some(window);
+                there.then_some(()).ok_or_else(|| "nobody is there".into())
+            }
+            WindowOrder::Move { from, to, count } => self.exchange(|play, rows| play.move_member(rows, from, to, count)),
+            WindowOrder::Give { slot } => self.exchange(|play, rows| play.send_over(rows, (own, slot))),
+            WindowOrder::Take { slot } => self.exchange(|play, rows| play.send_over(rows, (1 - own, slot))),
+            WindowOrder::MoveAll { from } => self.exchange(|play, rows| {
+                let moved = rows.exchange.move_all(&mut play.state, from).map_err(|e| e.to_string())?;
+                if moved.stayed > 0 {
+                    play.message = format!("{} of them can't go over", moved.stayed);
+                }
+                Ok(())
+            }),
+            WindowOrder::SwapRows => {
+                self.exchange(|play, rows| rows.exchange.swap_rows(&mut play.state).map_err(|e| e.to_string()))
+            }
+            WindowOrder::HandOver { thing, to } => self.exchange(|play, rows| {
+                let given = rows.exchange.hand_over(&mut play.state, rows.shown, thing, to, &play.tables.artifacts);
+                given.map_err(|e| e.to_string())
+            }),
+            WindowOrder::PutOn(_) | WindowOrder::TakeOff(_) => self.change_equipment(order),
+            WindowOrder::ShowArmy(army) => {
+                let level = self.state.army(army).map_or(self.level, |a| a.at.level);
+                let shown = (0, self.first_to_show(army));
+                let exchange = Exchange::of_army(&self.state, army).map_err(|e| e.to_string());
+                exchange.map(|e| {
+                    self.window = Some(Window::Army(Rows::new(e, shown)));
+                    self.look_at(army, level);
+                })
+            }
+            _ => return None,
+        };
+        Some(done)
+    }
+
+    /// The hero shown puts on something from the backpack, or takes something off.
+    fn change_equipment(&mut self, order: WindowOrder) -> Result<(), String> {
+        let (army, slot) = self.hero_shown().ok_or("no hero is shown")?;
+        let hero = hero_in(&mut self.state, army, slot).ok_or("no hero is shown")?;
+        match order {
+            WindowOrder::PutOn(index) if !equipment::put_on(hero, index, &self.tables.artifacts) => Err("this can't be worn".into()),
+            WindowOrder::TakeOff(place) if !equipment::take_off(hero, place) => Err("nothing is worn there".into()),
+            _ => Ok(()),
+        }
+    }
+
+    /// What is ordered while a question is open.
+    fn answer(&mut self, question: Question, order: WindowOrder) -> Result<(), String> {
+        let Some(rows) = self.window.as_mut().and_then(Window::rows) else { return Ok(()) };
+        match (order, question) {
+            (WindowOrder::Close, _) => rows.question = None,
+            (WindowOrder::Amount(wanted), Question::Divide { from, to, division, .. }) => {
+                let wanted = wanted.clamp(division.least, division.most);
+                rows.question = Some(Question::Divide { from, to, division, wanted });
+            }
+            (WindowOrder::Agree, Question::Divide { from, to, division, wanted }) => {
+                rows.question = None;
+                if let Some((from, to, count)) = division.order(from, to, wanted) {
+                    return self.exchange(|play, rows| play.move_member(rows, from, to, Some(count)));
+                }
+            }
+            (WindowOrder::Agree, Question::Dismiss(place)) => {
+                rows.question = None;
+                self.exchange(|play, rows| rows.exchange.dismiss(&mut play.state, place).map_err(|e| e.to_string()))?;
+                self.check_standing();
+            }
+            _ => return Err("answer the question first".into()),
+        }
+        Ok(())
+    }
+
+    fn move_member(&mut self, rows: &mut Rows, from: Place, to: Place, count: Option<i32>) -> Result<(), String> {
+        rows.exchange.move_member(&mut self.state, from, to, count).map_err(|e| e.to_string())?;
+        // the window keeps telling about the same one
+        if count.is_none() && rows.shown == from {
+            rows.shown = to;
+        } else if count.is_none() && rows.shown == to {
+            rows.shown = from;
+        }
+        Ok(())
+    }
+
+    /// Somebody goes to the other row: to their own kind, or else into the first empty slot.
+    fn send_over(&mut self, rows: &mut Rows, from: Place) -> Result<(), String> {
+        let exchange = rows.exchange;
+        let kind = |place| match exchange.member(&self.state, place) {
+            Some(Slot::Creatures(stack)) => Some(stack.creature),
+            _ => None,
+        };
+        let others = || (0..SLOTS).map(|slot| (1 - from.0, slot));
+        let same = others().find(|&to| kind(from).is_some() && kind(to) == kind(from));
+        let to = same.or_else(|| others().find(|&to| exchange.member(&self.state, to).is_none()));
+        self.move_member(rows, from, to.ok_or("no room there")?, None)
+    }
+
+    /// Change the armies of the open window, and then all that depends on them. If the change
+    /// fails, everything stays.
+    fn exchange(&mut self, change: impl FnOnce(&mut Play, &mut Rows) -> Result<(), String>) -> Result<(), String> {
+        let Some(mut window) = self.window else { return Ok(()) };
+        let Some(rows) = window.rows() else { return Ok(()) };
+        (rows.picked, rows.dividing) = (None, false);
+        // what was picked up is put back also if it can't go there
+        self.window = Some(window);
+        let Some(rows) = window.rows() else { return Ok(()) };
+        change(self, rows)?;
+        rows.show_somebody(&self.state);
+        let exchange = rows.exchange;
+        self.window = Some(window);
+        self.figures_stale = true;
+        let armies: Vec<ArmyId> = (0..2)
+            .filter(|&row| matches!(exchange.row(row), Some(Row::Tile(_))))
+            .filter_map(|row| exchange.army(&self.state, row).map(|a| a.id))
+            .collect();
+        // whoever gave away everybody is gone: the player goes on with those who have them
+        if self.selected.is_some_and(|id| self.state.army(id).is_none()) {
+            self.selected = armies.first().copied();
+        }
+        // enemies near by may fall upon them, once the window is closed (`126580`)
+        for id in armies {
+            if !self.arrivals.contains(&id) {
+                self.arrivals.push(id);
+            }
+        }
+        for row in 0..2 {
+            if let (Some(Row::Garrison(object)), Some(garrison)) = (exchange.row(row), exchange.army(&self.state, row).map(|a| a.id)) {
+                self.welcome(object, garrison);
+            }
+        }
+        // nobody is left whom the window could show
+        if (0..2).all(|row| exchange.army(&self.state, row).is_none()) && matches!(window, Window::Army(_)) {
+            self.window = None;
+        }
+        Ok(())
+    }
+
+    /// Whoever comes into a town reads its books and visits its schools.
+    fn welcome(&mut self, town: ObjectId, garrison: ArmyId) {
+        let gifts = special_buildings::welcome(&mut self.state, town, &[garrison], &self.tables);
+        let said: Vec<String> = gifts.iter().map(|(army, slot, gift)| self.gift_text(*army, *slot, gift)).collect();
+        if !said.is_empty() {
+            self.message = said.join("; ");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use h4_battle_view::files::BattleData;
+    use h4_formats::archive::{data_dir, Resources};
+    use h4_rules::random::GlobalRandom;
+    use h4_rules::tables::Tables;
+    use h4_state::army::{Army, Hero, Stack};
+    use h4_state::map::AdventureMap;
+    use h4_state::{GameState, Player, Pos};
+
+    use super::*;
+    use crate::actor_view::Actors;
+    use crate::armies::ArmyLooks;
+
+    /// The windows of a small game without objects: a hero, 20 pikemen and 5 crossbowmen at
+    /// (4, 4) and 10 pikemen beside them. Needs the game's files for the figures.
+    fn with_play(check: impl FnOnce(Play, [ArmyId; 2])) {
+        let Ok(res) = Resources::open(data_dir(None)) else {
+            println!("skipped: no game data");
+            return;
+        };
+        let player = |color| Player { color, team: color, human: true, resources: [1000; 7], gold_fraction: 0, alive: true };
+        let mut state = GameState::new(AdventureMap::new(12, 1), vec![player(0), player(1)]);
+        let [pikeman, crossbowman] = ["pikeman", "crossbowman"].map(|name| h4_rules::creatures::KEYWORDS.iter().position(|k| *k == name).unwrap());
+        let mut troops = Army::of(&[Stack { creature: pikeman, count: 20 }, Stack { creature: crossbowman, count: 5 }]);
+        troops.slots[6] = Some(Slot::Hero(Hero { name: "Tamara".into(), ..Hero::new(0, true) }));
+        let at = |col| Pos { level: 0, row: 4, col };
+        let first = state.add_army(Some(0), at(4), troops);
+        let second = state.add_army(Some(0), at(5), Army::of(&[Stack { creature: pikeman, count: 10 }]));
+        let (actors, looks) = (Actors::new(&res), ArmyLooks::new(&res));
+        let data = BattleData::load(&res).unwrap();
+        let tables = Tables { creatures: creatures(&res), ..Tables::default() };
+        let play = Play::new(true, state, tables, GlobalRandom::new(1), data, 0, &actors, &looks);
+        check(play, [first, second]);
+    }
+
+    fn creatures(res: &Resources) -> Vec<h4_rules::creatures::CreatureStats> {
+        let data = res.read("table.creatures.h4d").unwrap();
+        h4_rules::creatures::from_table(&h4_formats::table::Table::read(&data, "creatures").unwrap()).unwrap()
+    }
+
+    fn rows(play: &Play) -> Rows {
+        let mut window = play.window.expect("a window is open");
+        *window.rows().expect("it has armies")
+    }
+
+    fn count(play: &Play, army: ArmyId, slot: usize) -> i32 {
+        match play.state.army(army).and_then(|a| a.army.slots[slot].as_ref()) {
+            Some(Slot::Creatures(stack)) => stack.count,
+            _ => 0,
+        }
+    }
+
+    #[test]
+    fn a_stack_is_divided_by_a_number() {
+        with_play(|mut play, [first, second]| {
+            play.open_two_armies(first, second);
+            // the hero is shown first
+            assert_eq!(rows(&play).shown, (0, 6));
+            play.window_order(WindowOrder::Divide { from: (0, 0), to: (1, 0) });
+            // nothing else until this is answered
+            play.window_order(WindowOrder::MoveAll { from: 0 });
+            assert!(rows(&play).question.is_some());
+            play.window_order(WindowOrder::Amount(17));
+            play.window_order(WindowOrder::Agree);
+            assert_eq!((count(&play, first, 0), count(&play, second, 0)), (13, 17));
+            assert_eq!(rows(&play).question, None);
+            // the map waits for both when the window is closed
+            assert!(!play.busy());
+            play.window_order(WindowOrder::Close);
+            assert!(play.window.is_none() && play.busy());
+            assert_eq!(play.arrivals, [first, second]);
+        });
+    }
+
+    #[test]
+    fn escape_goes_back_step_by_step() {
+        with_play(|mut play, [first, second]| {
+            play.open_two_armies(first, second);
+            play.window_order(WindowOrder::PickUp((0, 1)));
+            assert_eq!(rows(&play).picked, Some((0, 1)));
+            play.window_order(WindowOrder::Close);
+            assert_eq!(rows(&play).picked, None);
+            play.window_order(WindowOrder::Dismiss((0, 1)));
+            play.window_order(WindowOrder::Close);
+            assert_eq!((rows(&play).question, count(&play, first, 1)), (None, 5));
+            play.window_order(WindowOrder::Close);
+            assert!(play.window.is_none());
+            // nobody has moved: the map goes on at once
+            assert!(!play.busy());
+        });
+    }
+
+    #[test]
+    fn a_book_closes_to_the_same_two_armies() {
+        with_play(|mut play, [first, second]| {
+            play.open_two_armies(first, second);
+            let before = rows(&play);
+            play.window_order(WindowOrder::Spells);
+            assert!(matches!(play.window, Some(Window::Book { .. })));
+            play.window_order(WindowOrder::OtherPage);
+            assert_eq!(rows(&play), before);
+        });
+    }
+
+    #[test]
+    fn whoever_gives_everybody_away_is_not_selected_any_more() {
+        with_play(|mut play, [first, second]| {
+            play.selected = Some(second);
+            play.open_two_armies(second, first);
+            play.window_order(WindowOrder::Give { slot: 0 });
+            assert!(play.state.army(second).is_none());
+            assert_eq!(play.selected, Some(first));
+            // those who are left are shown
+            assert_eq!(rows(&play).shown, (1, 0));
+            assert_eq!(count(&play, first, 0), 30);
+            // and then they are all sent home
+            for slot in [0, 1, 6] {
+                play.window_order(WindowOrder::Dismiss((1, slot)));
+                play.window_order(WindowOrder::Agree);
+            }
+            assert!(play.state.army(first).is_none());
+            assert!(!matches!(play.window, Some(Window::Army(_))));
+        });
+    }
+}

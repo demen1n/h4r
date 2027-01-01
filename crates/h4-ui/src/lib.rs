@@ -19,4 +19,4 @@ mod ui;
 pub use layers::{Button, ButtonLook, Layers};
 pub use screen::Screen;
 pub use text::{font_for_height, Align, Ink, TextFont};
-pub use ui::{Input, Response, Ui, WidgetId};
+pub use ui::{DragResponse, Input, Response, Ui, WidgetId};

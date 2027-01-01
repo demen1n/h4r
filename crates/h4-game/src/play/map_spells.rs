@@ -163,6 +163,8 @@ impl Play {
         match casts.or_else(|| heroes().next()) {
             Some((slot, _)) => {
                 self.aiming = None;
+                // opened from the map: there is no older window to go back to
+                self.behind = None;
                 self.window = Some(Window::Book { army: army.id, slot, bookmark: crate::magic_window::ADVENTURE, page: 0 });
             }
             None => self.message = "no hero in this army".into(),

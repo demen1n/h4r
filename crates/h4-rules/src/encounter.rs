@@ -22,10 +22,10 @@
 //! ```
 
 use h4_state::army::{Army, ArmyId, Bonuses, Hero, MapArmy, Slot, Stack, SLOTS};
-use h4_state::{GameState, Pos};
+use h4_state::GameState;
 
 use crate::abilities::{self, MECHANICAL, UNDEAD};
-use crate::armies::add_member;
+use crate::armies::{self, add_member};
 use crate::artifact_effects::skill_power;
 use crate::battle::morale::alignment_relation;
 use crate::battle::rewards::hero_experience_value;
@@ -34,7 +34,7 @@ use crate::equipment;
 use crate::hero_stats::skill::{CHARM, DIPLOMACY};
 use crate::hero_stats::stats_of_hero;
 use crate::heroes::BASE_CLASSES;
-use crate::movement::{self, hostile, living, obstacle, Obstacle, DIRECTIONS};
+use crate::movement::{self, hostile, living};
 use crate::neutral_turn::value;
 use crate::tables::Tables;
 use crate::vision;
@@ -116,8 +116,6 @@ impl std::fmt::Display for JoinError {
 const IMPRESSIVE: i64 = 3;
 /// An enemy this many times weaker runs (VA `0x97aca0`).
 const HOPELESS: f64 = 5.;
-/// A player with so many armies can't have another one (`3e1d60`).
-const MOST_ARMIES: usize = 8;
 /// The power of charm by mastery, in percent (VA `0x9891e8`). Diplomacy has twice as much.
 const SKILL_POWER: [i32; 5] = [15, 20, 25, 30, 35];
 /// How much experience an offer may be worth, by mastery (VA `0x97aa6c`, `0x97aa84`).
@@ -351,12 +349,7 @@ fn leave(army: &mut MapArmy, leaving: Stack) {
 fn place_beside(state: &mut GameState, beside: ArmyId, stacks: &[Stack], creatures: &[CreatureStats]) -> Option<ArmyId> {
     let army = state.army(beside)?;
     let owner = army.owner;
-    let armies = state.armies.iter().filter(|a| a.owner == owner && a.garrison_of.is_none()).count();
-    if armies >= MOST_ARMIES {
-        return None;
-    }
-    let free = |at: &Pos| state.army_at(*at).is_none() && obstacle(state, army, *at) == Obstacle::None;
-    let at = (0..DIRECTIONS.len()).map(|direction| movement::step(army.at, direction)).find(free)?;
+    let at = armies::place_beside(state, army)?;
     let id = state.add_army(owner, at, Army::of(stacks));
     let new = state.army_mut(id)?;
     for (left, stack) in new.movement_left.iter_mut().zip(stacks) {

@@ -337,7 +337,7 @@ fn a_mine_changes_hands() {
     assert_eq!(step(&mut g), [MoveEvent::Entered { object: mine }]);
     let captured = VisitEvent::Captured { object: mine, from: Some(1) };
     assert_eq!(objects::visit(&mut g, id, mine, &tables, &mut rng), [captured]);
-    assert_eq!(objects::visit(&mut g, id, mine, &tables, &mut rng), [VisitEvent::Nothing]);
+    assert_eq!(objects::visit(&mut g, id, mine, &tables, &mut rng), [VisitEvent::Opened { object: mine }], "its garrison can be changed");
     objects::new_day(&mut g, &tables, &mut rng);
     assert_eq!((g.players[0].resources[1], g.players[1].resources[1]), (2, 0));
 }

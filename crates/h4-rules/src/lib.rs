@@ -45,6 +45,7 @@ pub mod damage;
 pub mod effects;
 pub mod encounter;
 pub mod equipment;
+pub mod exchange;
 pub mod goals;
 pub mod hero_stats;
 pub mod heroes;

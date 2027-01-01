@@ -15,6 +15,7 @@ use h4_state::army::{ArmyId, Hero, MapArmy, Slot};
 use h4_state::map::ObjectId;
 use h4_state::{Color, GameState, Pos};
 
+use crate::armies::MOST_ARMIES;
 use crate::battle::unit_effects::{creature_resistance, hero_resistance};
 use crate::bonuses::members;
 use crate::creatures::CreatureStats;
@@ -45,8 +46,6 @@ pub const ON_THE_MAP: [u8; 3] = [MIRE, PATHFINDING, VISIONS];
 const MIRE_RANGE: i32 = 15;
 /// What is left of a day's movement in the mire (VA `0x978c1c`).
 const MIRED: f32 = 0.5;
-/// A garrison can't leave through the gate if the player has so many armies on the map.
-const MOST_ARMIES: usize = 8;
 /// How much stronger the grail of a town makes the spells of its school, percent (VA `0x9708ec`).
 const GRAIL: [i32; 5] = [50, 50, 50, 50, 25];
 

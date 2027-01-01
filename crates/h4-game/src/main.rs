@@ -15,9 +15,12 @@
 //! keys: arrows/WASD — scroll, -/= — zoom, Space — centre on the army, Tab — next army, U — surface/underground,
 //! Enter — the army goes on to where it was told to go, E — end turn, T — next town, F5 — save, F9 — load,
 //! F1 — the keys on screen
-//! in a town: click a building to build it, a creature's +1 or +all to hire, a member to move it
-//! between the garrison and the army at the door (with Shift half of it); B — the other page,
+//! in a town: click a building to build it, a creature's +1 or +all to hire; B — the other page,
 //! O — the garrison marches out, Esc — close
+//! where armies are rearranged (H, a click on one's own army beside the selected one, towns): drag
+//! a member to another place, or click the chosen one and then the place; with Shift, or after X,
+//! the stack is divided; Up and Down — everybody goes to the other row, Space — the rows change
+//! places, Delete — dismiss, Esc — back
 //! in a battle: left click — move there / attack from the side the mouse points at, with Shift —
 //! strike instead of shooting; W — wait, D — defend, A — let the computer
 //! play (and back), G — grid, L — longer log. `H4_AUTO_BATTLE=1`: the computer plays all battles unseen.
@@ -26,9 +29,12 @@
 
 mod actor_view;
 mod armies;
+mod army_rows;
+mod army_window;
 mod battle_panel;
 mod battle_results;
 mod battle_screen;
+mod creature_picture;
 mod encounter_window;
 mod eyes;
 mod flags;
@@ -45,6 +51,7 @@ mod path_arrows;
 mod play;
 mod portraits;
 mod relief;
+mod rings;
 mod saves;
 mod skill_icons;
 mod skill_window;
@@ -173,11 +180,12 @@ enum Order {
 }
 
 impl Order {
-    /// `col,row` (go there), `click COL ROW`, `send`, `end`, `tab`, `town`, `inspect` (a hero), `save`, `load` or `level`;
+    /// `col,row` (go there), `click COL ROW`, `send`, `end`, `tab`, `town`, `inspect` (the army), `save`, `load` or `level`;
     /// in the frame `army N`, `townlist N` (from 0) and `look COL ROW`; in a battle `x,y`,
     /// `x,y,melee`, `w`, `d`, `melee`, `auto`, `book` or `cast SPELL` (its keyword; a click then aims it; on the map too: `click COL ROW` or `hero SLOT` aims it),
     /// `retreat` or `surrender`, then `yes` or `no`; in a window `build N`, `hire DWELLING [COUNT]`,
-    /// `give SLOT`, `take SLOT`, `out`, `page`, `gold`, `learn`, `hero SLOT`,
+    /// `give SLOT`, `take SLOT`, `out`, `page`, `gold`, `learn`, `hero SLOT` (whoever is there),
+    /// what rearranges armies (see [`army_rows::parse_order`]),
     /// `skill N` (of the offered ones, from 0), `wear N` (of the backpack), `strip PLACE` `spells` (the book of a hero or a town), `bookmark N`, `turn PAGE`,
     /// `tavern`, `class N`, `gender`, `recruit` (the hero shown in the tavern), `exit N` (of a passage, from 0),
     /// `charm` or `diplomacy` (take the creatures a hero has persuaded so), `run`, `fight` or `quick` (an enemy wants to run) or `close`. Anything else is skipped.
@@ -187,8 +195,8 @@ impl Order {
         let window = match words.first().copied()? {
             "build" => Some(WindowOrder::Build(number(1)?)),
             "hire" => Some(WindowOrder::Hire { dwelling: number(1)?, count: number(2).and_then(|n| n.try_into().ok()) }),
-            "give" => Some(WindowOrder::Give { slot: number(1)?, half: false }),
-            "take" => Some(WindowOrder::Take { slot: number(1)?, half: false }),
+            "give" => Some(WindowOrder::Give { slot: number(1)? }),
+            "take" => Some(WindowOrder::Take { slot: number(1)? }),
             "out" => Some(WindowOrder::MarchOut),
             "page" => Some(WindowOrder::OtherPage),
             "gold" => Some(WindowOrder::TakeGold),
@@ -213,7 +221,7 @@ impl Order {
             "close" => Some(WindowOrder::Close),
             _ => None,
         };
-        if let Some(order) = window {
+        if let Some(order) = window.or_else(|| army_rows::parse_order(&words)) {
             return Some(Order::Window(order));
         }
         if words[0] == "click" {
@@ -939,7 +947,7 @@ async fn main() {
                 let at = h4_state::Pos { level: view.level, row, col };
                 panel_order = Some(PanelOrder::LookAt(minimap::place_of(at, &play.state.map)));
             }
-            Some(Order::ShowHero) => play.open_hero(),
+            Some(Order::ShowHero) => play.open_army(),
             Some(Order::Window(order)) => play.window_order(order),
             Some(Order::Battle(BattleOrder::ChooseSpell(spell))) => play.order_spell(spell),
             Some(Order::Battle(_)) => log::warn!("order {order:?} skipped: there is no battle"),
@@ -948,8 +956,9 @@ async fn main() {
         match panel_order {
             Some(PanelOrder::LookAt(place)) => camera.center_on(land.point() + place * land.size()),
             Some(PanelOrder::SelectArmy(id)) => play.select(id),
-            Some(PanelOrder::OpenArmy(_)) => play.open_hero(),
-            Some(PanelOrder::OpenHero { army, slot }) => play.open_hero_in(army, slot),
+            Some(PanelOrder::OpenArmy(_)) => play.open_army(),
+            Some(PanelOrder::OpenMember { army, slot }) => play.open_member(army, slot),
+            Some(PanelOrder::Rearrange { from, to }) => play.rearrange(from, to),
             Some(PanelOrder::ShowTown(id)) => {
                 town_to_show = play.state.object(id).map(|o| h4_state::Pos { row: o.at.row + o.size.0 / 2, col: o.at.col + o.size.1 / 2, ..o.at });
                 play.level_wanted = town_to_show.map(|at| at.level).filter(|&level| level != view.level);
@@ -984,7 +993,7 @@ async fn main() {
                 play.retry_battle_screen(&res);
             }
             if key(KeyCode::H) {
-                play.open_hero();
+                play.open_army();
             }
             if key(KeyCode::Tab) {
                 play.select_next_anywhere();

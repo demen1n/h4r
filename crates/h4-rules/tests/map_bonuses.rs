@@ -247,7 +247,9 @@ fn parts_of_a_stack_keep_it_and_newcomers_take_it_away() {
     // half of a stack goes with all it had, and so does a whole one
     armies::transfer(&mut g, army, 0, Some(5), Place::Army(other)).unwrap();
     assert_eq!((all(&g, army, 0), all(&g, other, 1), all(&g, other, 0)), ((1, 500), (1, 500), (0, 0)));
-    assert_eq!(left(&g, other, 1), CREATURE_DAY + 500.);
+    // going over to another army is a step on grass
+    const STEP: f32 = 100.;
+    assert_eq!(left(&g, other, 1), CREATURE_DAY + 500. - STEP);
     armies::transfer(&mut g, army, 1, None, Place::Army(other)).unwrap();
     assert_eq!((all(&g, army, 1), all(&g, other, 2)), ((0, 0), (1, 500)));
     // the first half back again: both have the same, nothing is lost, the shorter time holds
@@ -260,7 +262,8 @@ fn parts_of_a_stack_keep_it_and_newcomers_take_it_away() {
     let id = add(&mut g, at(7, 4), vec![soldiers(1, 1)]);
     armies::transfer(&mut g, id, 0, None, Place::Army(army)).unwrap();
     assert_eq!(all(&g, army, 0), (0, 0));
-    assert_eq!(left(&g, army, 0), CREATURE_DAY);
+    // (these came across a corner)
+    assert_eq!(left(&g, army, 0), CREATURE_DAY - 1.5 * STEP);
 }
 
 #[test]

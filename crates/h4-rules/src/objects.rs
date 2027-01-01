@@ -54,7 +54,7 @@ pub enum VisitEvent {
     Improved { gem: Gem, hero_slot: usize },
     /// A town taught a hero something.
     TownGave { army: ArmyId, slot: usize, gift: Gift },
-    /// A town or a dwelling of the player: its window can be opened.
+    /// A town, a dwelling or a mine of the player: its window can be opened.
     Opened { object: ObjectId },
     /// An altar: [`teachers::use_altar`] with the hero the player chooses.
     AltarChoice { object: ObjectId },
@@ -228,8 +228,8 @@ fn enter(state: &mut GameState, army: ArmyId, object: ObjectId, tables: &Tables,
         Content::Mine { .. } | Content::Town(_) | Content::Dwelling { .. } | Content::Weekly { .. } => {
             if owner == Some(color) {
                 return match content {
-                    Content::Town(_) | Content::Dwelling { .. } => vec![VisitEvent::Opened { object }],
-                    _ => vec![VisitEvent::Nothing],
+                    Content::Weekly { .. } => vec![VisitEvent::Nothing],
+                    _ => vec![VisitEvent::Opened { object }],
                 };
             }
             let team = |c: Color| state.player(c).map(|p| p.team);

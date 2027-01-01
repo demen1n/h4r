@@ -14,18 +14,19 @@
 //! [`MapAi`] gives the orders, and they go the same way, only without windows and questions.
 //! So do the neutral armies, when the last player of the day has ended their turn.
 
+mod rearrange;
+
 use std::collections::BTreeMap;
 
 use h4_battle_view::files::BattleData;
 use h4_audio::Audio;
 use h4_formats::archive::Resources;
 use h4_rules::battle::{Aftermath, Side};
-use h4_rules::armies::{self, Place};
+use h4_rules::armies;
 use h4_rules::artifacts;
 use h4_rules::bonuses::{self, Gives};
 use h4_rules::creatures::KEYWORDS;
 use h4_rules::encounter::{self, Approach, Joined};
-use h4_rules::equipment;
 use h4_rules::heroes::CLASSES;
 use h4_rules::leaving::Leaving;
 use h4_rules::magic;
@@ -193,6 +194,8 @@ pub struct Play {
     /// An army that has come to another place. Once all it came for is done, battles too, an
     /// enemy near by may attack it there.
     arrived: Option<ArmyId>,
+    /// Armies that were rearranged: one after the other they count as just arrived.
+    arrivals: Vec<ArmyId>,
     /// An enemy walks up to the army that has come near, to attack it.
     assault: Option<(Assault, ArmyId)>,
     /// The computer player whose turn it is; `None` in a person's turn.
@@ -206,6 +209,8 @@ pub struct Play {
     news: Vec<String>,
     /// The window over the map. Armies wait while it is open.
     pub window: Option<Window>,
+    /// The army window from which a spell book was opened.
+    behind: Option<Window>,
     /// Armies have appeared, gone or changed: their figures must be looked through.
     figures_stale: bool,
     /// The view should move to the selected army.
@@ -264,12 +269,14 @@ impl Play {
             meeting: None,
             pending_visit: None,
             arrived: None,
+            arrivals: Vec::new(),
             assault: None,
             computer: None,
             neutrals: None,
             neutral_news: Vec::new(),
             news: Vec::new(),
             window: None,
+            behind: None,
             figures_stale: false,
             wants_focus: true,
             level_wanted: None,
@@ -301,6 +308,8 @@ impl Play {
         self.aiming = None;
         (self.pending_attack, self.pending_visit, self.battle) = (None, None, None);
         self.arrived = None;
+        self.arrivals.clear();
+        self.behind = None;
         self.assault = None;
         self.level_wanted = None;
         self.agreed_attack = None;
@@ -395,7 +404,9 @@ impl Play {
 
     /// Something is still being shown (a walk, a battle).
     fn is_showing(&self) -> bool {
-        self.pending_attack.is_some() || self.pending_visit.is_some() || self.arrived.is_some() || self.assault.is_some() || self.meeting.is_some() || self.battle.is_some() || self.figures.values().any(Mover::is_moving)
+        // arrivals wait until the armies are no longer rearranged
+        let armies_to_look_at = !self.arrivals.is_empty() && self.window.is_none();
+        armies_to_look_at || self.pending_attack.is_some() || self.pending_visit.is_some() || self.arrived.is_some() || self.assault.is_some() || self.meeting.is_some() || self.battle.is_some() || self.figures.values().any(Mover::is_moving)
     }
 
     /// The figures to draw: those that the person at the screen sees.
@@ -614,7 +625,7 @@ impl Play {
         if let Some(there) = self.state.army_at(to).filter(|a| a.owner == Some(self.color())).map(|a| a.id) {
             let near = |a: &h4_state::army::MapArmy| (a.at.row - to.row).abs().max((a.at.col - to.col).abs()) == 1;
             match self.selected.and_then(|id| self.state.army(id)).filter(|a| near(a)) {
-                Some(here) => self.window = Some(Window::Troops { object: None, other: Some(there), army: Some(here.id) }),
+                Some(here) => self.open_two_armies(here.id, there),
                 None => self.selected = Some(there),
             }
             return None;
@@ -779,6 +790,8 @@ impl Play {
                     self.meet(res, Meeting { attacker: prey, defender, assault: Some(assault), next: Next::Talk });
                 }
             }
+        } else if let Some(id) = self.arrivals.pop() {
+            self.arrived = self.state.army(id).map(|a| a.id);
         } else if self.computer.is_some() && !self.is_showing() && !self.is_over() {
             self.computer_moves();
         } else if self.neutrals.is_some() && !self.is_showing() && !self.is_over() {
@@ -932,7 +945,7 @@ impl Play {
                     self.window = Some(Window::Chest { army, object, gold, experience });
                 }
                 VisitEvent::Opened { object } => {
-                    self.window = Some(Window::Troops { object: Some(object), other: None, army: Some(army) });
+                    self.open_object(object, Some(army));
                 }
                 VisitEvent::AltarChoice { object } => {
                     if let Some(&Content::Teacher { skill }) = self.state.object(object).map(|o| &o.content) {
@@ -968,7 +981,7 @@ impl Play {
                 }
                 VisitEvent::ExitShared { with } => {
                     said.push("another army of yours stands at the exit".into());
-                    self.window = Some(Window::Troops { object: None, other: Some(with), army: Some(army) });
+                    self.open_two_armies(army, with);
                 }
                 VisitEvent::ExitBlocked { by } => {
                     let own = self.is_own_army(by);
@@ -1012,28 +1025,6 @@ impl Play {
         self.message = if self.message.is_empty() { said } else { format!("{}; {said}", self.message) };
     }
 
-    /// Open the window of the first hero of the selected army.
-    pub fn open_hero(&mut self) {
-        if self.busy() || self.is_over() {
-            return;
-        }
-        let army = self.selected.and_then(|id| self.state.army(id));
-        let hero = army.and_then(|a| Some((a.id, a.army.slots.iter().position(|s| matches!(s, Some(Slot::Hero(_))))?)));
-        match hero {
-            Some((army, slot)) => self.window = Some(Window::Hero { army, slot }),
-            None => self.message = "no hero in this army".into(),
-        }
-    }
-
-    /// Open the window of a hero of one's own.
-    pub fn open_hero_in(&mut self, army: ArmyId, slot: usize) {
-        let own = self.state.army(army).filter(|a| a.owner == Some(self.color()));
-        let hero = own.is_some_and(|a| matches!(a.army.slots.get(slot), Some(Some(Slot::Hero(_)))));
-        if hero && !self.busy() && !self.is_over() {
-            self.window = Some(Window::Hero { army, slot });
-        }
-    }
-
     /// Open the window of one of the player's towns.
     pub fn open_this_town(&mut self, town: ObjectId) {
         if !self.busy() && !self.is_over() && self.own_towns().any(|own| own == town) {
@@ -1049,7 +1040,7 @@ impl Play {
         let towns: Vec<ObjectId> = self.own_towns().collect();
         let shown = match self.window {
             Some(Window::Buildings { town }) => Some(town),
-            Some(Window::Troops { object, .. }) => object,
+            Some(Window::Troops { object, .. }) => Some(object),
             _ => None,
         };
         let next = shown.and_then(|t| towns.iter().position(|&id| id == t)).map_or(0, |i| (i + 1) % towns.len());
@@ -1059,8 +1050,8 @@ impl Play {
         }
     }
 
-    /// The troops of an object, and the player's army at its door, if any.
-    fn troops_of(&self, object: ObjectId) -> Window {
+    /// Open the troops of a town, and the player's army at its door, if any.
+    fn open_troops(&mut self, object: ObjectId) {
         let color = Some(self.color());
         let doors = self.state.object(object).map(|o| &o.doors[..]).unwrap_or_default();
         let at_door = |a: &&h4_state::army::MapArmy| {
@@ -1069,7 +1060,7 @@ impl Play {
         // the selected army first, if it is there
         let selected = self.selected.and_then(|id| self.state.army(id)).filter(at_door);
         let army = selected.or_else(|| self.state.armies.iter().find(at_door)).map(|a| a.id);
-        Window::Troops { object: Some(object), other: None, army }
+        self.open_object(object, army);
     }
 
     /// Do what was clicked in the open window, or what a script says.
@@ -1080,7 +1071,18 @@ impl Play {
         };
         self.route = None;
         self.aiming = None;
-        let result = match (window, order) {
+        // armies that are rearranged
+        let result = self.rows_order(order).unwrap_or_else(|| self.other_order(window, order));
+        if let Err(e) = result {
+            self.message = e;
+        }
+        // troops, artifacts and skills change how far one sees
+        vision::refresh(&mut self.state, &self.tables.creatures);
+    }
+
+    /// All but what [`Self::rows_order`] does.
+    fn other_order(&mut self, window: Window, order: WindowOrder) -> Result<(), String> {
+        match (window, order) {
             // the level is gained: something has to be learnt
             (Window::Skill { .. }, WindowOrder::Close) => Ok(()),
             // neither can be put off
@@ -1099,10 +1101,10 @@ impl Play {
                 Ok(())
             }
             (Window::Buildings { town }, WindowOrder::OtherPage) => {
-                self.window = Some(self.troops_of(town));
+                self.open_troops(town);
                 Ok(())
             }
-            (Window::Troops { object: Some(town), .. }, WindowOrder::OtherPage) => {
+            (Window::Troops { object: town, .. }, WindowOrder::OtherPage) => {
                 if self.state.object(town).is_some_and(|o| matches!(o.content, Content::Town(_))) {
                     self.window = Some(Window::Buildings { town });
                 }
@@ -1113,21 +1115,12 @@ impl Play {
                 self.heard.extend(built.is_ok().then_some(MapSound::Built));
                 built
             }
-            (Window::Troops { object: Some(object), army, .. }, WindowOrder::Hire { dwelling, count }) => {
+            (Window::Troops { object, rows }, WindowOrder::Hire { dwelling, count }) => {
+                // (a town's recruits go into its garrison)
+                let army = rows.exchange.army(&self.state, 0).map(|a| a.id);
                 self.hire(object, army, dwelling, count)
             }
-            (Window::Troops { object, other, army: Some(army) }, WindowOrder::Give { slot, half }) => {
-                let to = other.map(Place::Army).or(object.map(Place::Garrison));
-                to.map_or(Ok(()), |to| self.transfer(army, slot, half, to))
-            }
-            (Window::Troops { object, other, army }, WindowOrder::Take { slot, half }) => {
-                let from = other.or(object.and_then(|o| self.state.garrison(o)).map(|g| g.id));
-                match (from, army) {
-                    (Some(from), Some(army)) => self.transfer(from, slot, half, Place::Army(army)),
-                    _ => Err("no army at the door".into()),
-                }
-            }
-            (Window::Troops { object: Some(object), .. }, WindowOrder::MarchOut) => {
+            (Window::Troops { object, .. } | Window::Garrison { object, .. }, WindowOrder::MarchOut) => {
                 let out = armies::march_out(&mut self.state, object).map_err(|e| e.to_string());
                 out.map(|id| {
                     self.figures_stale = true;
@@ -1136,14 +1129,9 @@ impl Play {
                     self.window = None;
                 })
             }
-            (Window::Hero { army, .. }, WindowOrder::Choose(slot)) => {
-                let is_hero = hero_in(&mut self.state, army, slot).is_some();
-                if is_hero {
-                    self.window = Some(Window::Hero { army, slot });
-                }
-                is_hero.then_some(()).ok_or_else(|| format!("no hero in slot {slot}"))
-            }
-            (Window::Hero { army, slot }, WindowOrder::Spells) => {
+            (Window::Army(_), WindowOrder::Spells) => {
+                let (army, slot) = self.hero_shown().ok_or("no hero is shown")?;
+                self.behind = self.window;
                 self.window = Some(Window::Book { army, slot, bookmark: 0, page: 0 });
                 Ok(())
             }
@@ -1158,7 +1146,7 @@ impl Play {
             (Window::Book { army, slot, .. }, WindowOrder::Cast(spell)) => self.choose_spell(army, slot, spell),
             (Window::Heal { army, slot, spell }, WindowOrder::Choose(hero)) => self.cast(army, slot, spell, Target::Hero(hero)),
             (Window::Book { army, slot, .. }, WindowOrder::OtherPage) => {
-                self.window = Some(Window::Hero { army, slot });
+                self.back_from_book(army, slot);
                 Ok(())
             }
             (Window::Buildings { town }, WindowOrder::Spells) => {
@@ -1188,7 +1176,7 @@ impl Play {
                 let hired = tavern::hire(&mut self.state, town, (class, male, index), &self.tables, &mut self.rng);
                 hired.map_err(|e| e.to_string()).map(|_| {
                     // where the hero is now
-                    self.window = Some(self.troops_of(town));
+                    self.open_troops(town);
                     self.message = "a hero joined the garrison".into();
                 })
             }
@@ -1228,17 +1216,6 @@ impl Play {
             (Window::Guild { town, .. } | Window::Tavern { town, .. } | Window::Vortex { town }, WindowOrder::OtherPage) => {
                 self.window = Some(Window::Buildings { town });
                 Ok(())
-            }
-            (Window::Hero { army, slot }, WindowOrder::PutOn(index)) => {
-                let put_on = match hero_in(&mut self.state, army, slot) {
-                    Some(hero) => equipment::put_on(hero, index, &self.tables.artifacts),
-                    None => false,
-                };
-                put_on.then_some(()).ok_or_else(|| "this can't be worn".into())
-            }
-            (Window::Hero { army, slot }, WindowOrder::TakeOff(place)) => {
-                let taken = hero_in(&mut self.state, army, slot).is_some_and(|hero| equipment::take_off(hero, place));
-                taken.then_some(()).ok_or_else(|| "nothing is worn there".into())
             }
             (Window::Gem { army, object, .. }, WindowOrder::Choose(slot)) => {
                 self.window = None;
@@ -1312,12 +1289,7 @@ impl Play {
                 Ok(())
             }
             _ => Err(format!("{order:?} is not for this window")),
-        };
-        if let Err(e) = result {
-            self.message = e;
         }
-        // troops, artifacts and skills change how far one sees
-        vision::refresh(&mut self.state, &self.tables.creatures);
     }
 
     fn hire(&mut self, object: ObjectId, army: Option<ArmyId>, dwelling: usize, count: Option<i32>) -> Result<(), String> {
@@ -1339,12 +1311,6 @@ impl Play {
         hired.map_err(|e| e.to_string())?;
         self.message = format!("hired {count} {}", KEYWORDS.get(creature).unwrap_or(&"?"));
         Ok(())
-    }
-
-    /// The garrison somebody was just put into.
-    fn town_garrison(&self, to: Place) -> Option<ArmyId> {
-        let Place::Garrison(object) = to else { return None };
-        self.state.garrison(object).map(|g| g.id)
     }
 
     fn hero_name(&self, army: ArmyId, slot: usize) -> &str {
@@ -1378,31 +1344,6 @@ impl Play {
         };
         let names: Vec<&str> = spells.iter().map(|&s| self.spell_name(s)).collect();
         format!("{hero} learns {}", names.join(", "))
-    }
-
-    fn transfer(&mut self, from: ArmyId, slot: usize, half: bool, to: Place) -> Result<(), String> {
-        let member = self.state.army(from).and_then(|a| a.army.slots.get(slot)).and_then(Option::as_ref);
-        let count = match member {
-            Some(Slot::Creatures(s)) if half => Some((s.count / 2).max(1)),
-            _ => None,
-        };
-        armies::transfer(&mut self.state, from, slot, count, to).map_err(|e| e.to_string())?;
-        self.figures_stale = true;
-        // whoever comes into a town reads its books and visits its schools
-        if let (Place::Garrison(town), Some(garrison)) = (to, self.town_garrison(to)) {
-            let gifts = special_buildings::welcome(&mut self.state, town, &[garrison], &self.tables);
-            let said: Vec<String> = gifts.iter().map(|(army, slot, gift)| self.gift_text(*army, *slot, gift)).collect();
-            if !said.is_empty() {
-                self.message = said.join("; ");
-            }
-        }
-        // an army that gave away its last member is gone
-        if let Some(Window::Troops { other, army, .. }) = &mut self.window {
-            for id in [other, army] {
-                *id = id.filter(|&id| self.state.army(id).is_some());
-            }
-        }
-        Ok(())
     }
 
     /// A battle couldn't be fought: the computer mustn't try it again and again.
