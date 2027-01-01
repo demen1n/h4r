@@ -56,6 +56,9 @@ fn as_in_the_exe(whom: Whom, does: Does) -> (u8, i32, i32, Vec<i32>) {
         // the value of these is never used
         Does::CastOnHit(spell, a) => (0x31, 100, [vec![spell.into()], flags(a)].concat()),
         Does::SkillPower(skill, n) => (0x32, n, vec![skill.into()]),
+        // which spells is for the table to say, see `artifacts_know_the_spells_of_the_exe`
+        Does::SpellPower(n, _) => (0x2d, n, vec![]),
+        Does::SpellCost { percent, points, .. } => (0x2f, points, vec![percent]),
         Does::EasyTerrain(terrain) => (0x36, terrain.into(), vec![]),
         Does::Ability(ability) => (0x38, 0, vec![ability.into()]),
         Does::WholeSet(parts, _) => (0x3b, 0, parts.iter().map(|&p| p as i32).collect()),
@@ -81,7 +84,8 @@ fn the_table_is_the_exes() {
                 if !matches!(does, Does::Other(_)) {
                     assert_eq!(f[4], value.to_string(), "{line}");
                     let numbers: Vec<i32> = f[5].split(' ').filter(|n| *n != "-").map(|n| n.parse().unwrap()).collect();
-                    assert_eq!(numbers, rest, "{line}");
+                    let compared = if matches!(does, Does::SpellPower(..) | Does::SpellCost { .. }) { rest.len() } else { numbers.len() };
+                    assert_eq!(numbers[..compared], rest, "{line}");
                 }
                 seen += 1;
             }
