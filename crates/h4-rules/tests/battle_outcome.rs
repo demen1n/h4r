@@ -8,12 +8,13 @@ use h4_rules::battle::rewards::{SKILL_NECROMANCY, SKILL_RESURRECTION};
 use h4_rules::battle::{BattleState, Side};
 use h4_rules::battlefield::{BattlefieldGrid, CellSurface};
 use h4_rules::creatures::{CreatureStats, KEYWORDS};
+use h4_rules::exchange::Exchange;
 use h4_rules::hero_stats::{hero_stats, ArtifactBonuses};
 use h4_rules::random::GlobalRandom;
 use h4_rules::tables::Tables;
 use h4_rules::turns;
 use h4_state::army::{Army, ArmyId, Hero, Slot, Stack, SLOTS};
-use h4_state::map::AdventureMap;
+use h4_state::map::{AdventureMap, Content, Door, MapObject, ObjectId};
 use h4_state::{GameState, Player, Pos};
 
 fn id(keyword: &str) -> usize {
@@ -219,13 +220,76 @@ fn necromancy_raises_the_killed() {
     // a dead necromancer raises nobody
     let (mut state, a, d) = game(vec![necromancer(), stack("squire", 1)], vec![stack("orc", 20)]);
     assert_eq!(win(&mut state, a, d, &[(0, 0), (1, 0)], 1).raised, None);
+}
 
-    // no room: the raised creatures are lost
-    let mut full = vec![necromancer()];
+/// A necromancer with no room for a skeleton has killed 20 orcs.
+fn full_necromancer() -> (GameState, ArmyId, ArmyId) {
+    let mut full = vec![hero(1, &[(SKILL_NECROMANCY, 0)])];
     full.extend(["squire", "pikeman", "crossbowman", "monk", "crusader", "orc"].map(|k| stack(k, 1)));
-    let (mut state, a, d) = game(full, vec![stack("orc", 20)]);
+    game(full, vec![stack("orc", 20)])
+}
+
+#[test]
+fn the_raised_without_room_stand_beside_or_are_lost() {
+    let two = Stack { creature: id("skeleton"), count: 2 };
     let everyone = [(1, 0); 7];
-    assert_eq!(win(&mut state, a, d, &everyone, 1).raised, None);
+
+    let (mut state, a, d) = full_necromancer();
+    let after = win(&mut state, a, d, &everyone, 1);
+    assert_eq!((after.raised, after.homeless), (Some(two), None));
+    let new = state.army(after.new_army.unwrap()).unwrap();
+    assert_eq!((new.owner, new.army.slots[0].clone()), (Some(0), Some(Slot::Creatures(two))));
+    assert!(new.movement_left[0] > 0.);
+
+    // eight armies are as many as a player can have
+    let (mut state, a, d) = full_necromancer();
+    for col in 0..7 {
+        state.add_army(Some(0), Pos { level: 0, row: 5, col }, army(vec![stack("orc", 1)]));
+    }
+    let after = win(&mut state, a, d, &everyone, 1);
+    assert_eq!((after.raised, after.new_army, after.homeless), (Some(two), None, Some(two)));
+
+    // the computer doesn't look for a place
+    let (mut state, a, d) = full_necromancer();
+    state.players[0].human = false;
+    let after = win(&mut state, a, d, &everyone, 1);
+    assert_eq!((after.new_army, after.homeless, state.armies.len()), (None, Some(two), 1));
+}
+
+#[test]
+fn who_stays_with_a_necromancer_is_chosen_in_anybodys_turn() {
+    let (mut state, a, d) = full_necromancer();
+    // the army guards a mine whose door is at (3, 3), and it is the turn of somebody else
+    let mine = state.add_object(MapObject {
+        id: ObjectId(0),
+        at: Pos { level: 0, row: 2, col: 3 },
+        owner: Some(0),
+        model: String::new(),
+        type_name: String::new(),
+        size: (1, 1),
+        map_index: None,
+        doors: vec![Door { outside: Pos { level: 0, row: 3, col: 3 }, inside: Pos { level: 0, row: 2, col: 3 } }],
+        blocks: vec![Pos { level: 0, row: 2, col: 3 }],
+        sworn: false,
+        content: Content::Mine { material: 0 },
+    });
+    state.army_mut(a).unwrap().garrison_of = Some(mine);
+    state.players.push(Player { color: 1, team: 1, ..state.players[0].clone() });
+    state.current_player = 1;
+
+    let after = win(&mut state, a, d, &[(1, 0); 7], 1);
+    let new = after.new_army.unwrap();
+    assert_eq!(state.army(new).unwrap().at, Pos { level: 0, row: 3, col: 3 });
+    let mut exchange = Exchange::full_army(&mut state, a, Some(new), &[], &creatures()).unwrap();
+    // the orc goes out instead of the skeletons, then everybody comes in who finds room
+    exchange.move_member(&mut state, (0, 0), (1, 6), None).unwrap();
+    assert_eq!(state.garrison(mine).unwrap().army.slots[6], Some(stack("skeleton", 2)));
+    exchange.dismiss(&mut state, (1, 1)).unwrap();
+    exchange.move_member(&mut state, (0, 0), (1, 1), None).unwrap();
+    assert!(state.army(new).is_none());
+    // whoever goes out again is still the army of the same player
+    exchange.move_member(&mut state, (1, 1), (0, 0), None).unwrap();
+    assert_eq!(exchange.army(&state, 0).unwrap().owner, Some(0));
 }
 
 #[test]

@@ -15,7 +15,6 @@ use h4_state::{GameState, Pos};
 use crate::armies::{self, free_door, own_army, own_object, TransferError};
 use crate::artifacts::ArtifactInfo;
 use crate::creatures::CreatureStats;
-use crate::encounter::Joined;
 use crate::movement::{living, raw_movement, terrain_cost};
 use crate::{bonuses, equipment, passages};
 
@@ -169,18 +168,18 @@ impl Exchange {
         }
     }
 
-    /// Creatures have come over to an army that has no room for all of them (`2b5bd0`): the
-    /// player chooses who stays. Above are those without room, below the army. If they could
-    /// stand beside as a new army ([`Joined::new_army`]), whoever is above in the end is that
+    /// Creatures have joined an army, or have been raised for it, that has no room for all of
+    /// them (`2b5bd0`): the player chooses who stays. Above are those without room, below the
+    /// army, which may belong to any player. If they could stand beside as `new_army`, whoever is above in the end is that
     /// army; otherwise whoever is above is lost: [`leave_homeless`] has to be called then.
     /// Changing places costs nothing.
-    pub fn full_army(state: &mut GameState, army: ArmyId, joined: &Joined, creatures: &[CreatureStats]) -> Result<Exchange, TransferError> {
-        let (owner, at) = own_army(state, army).map(|a| (a.owner, a.at))?;
-        let above = match joined.new_army.and_then(|id| state.army(id)) {
+    pub fn full_army(state: &mut GameState, army: ArmyId, new_army: Option<ArmyId>, lost: &[Stack], creatures: &[CreatureStats]) -> Result<Exchange, TransferError> {
+        let (owner, at, garrison_of) = state.army(army).map(|a| (a.owner, a.at, a.garrison_of)).ok_or(TransferError::NotYours)?;
+        let above = match new_army.and_then(|id| state.army(id)) {
             Some(new) => Row::Tile(new.at),
-            None if joined.lost.is_empty() => return Err(TransferError::NoSuchMember),
+            None if lost.is_empty() => return Err(TransferError::NoSuchMember),
             None => {
-                let army = Army::of(&joined.lost);
+                let army = Army::of(lost);
                 let movement_left = std::array::from_fn(|slot| {
                     army.slots[slot].as_ref().map_or(0., |member| raw_movement(member, creatures) as f32)
                 });
@@ -190,7 +189,7 @@ impl Exchange {
                 Row::Homeless
             }
         };
-        Ok(Exchange { full: true, ..Exchange::new([Some(above), Some(Row::Tile(at))], [0.; 2]) })
+        Ok(Exchange { full: true, ..Exchange::new([Some(above), Some(garrison_of.map_or(Row::Tile(at), Row::Garrison))], [0.; 2]) })
     }
 
     /// Made by [`Self::full_army`].
@@ -421,7 +420,9 @@ impl Exchange {
         if self.full && members[1].iter().flatten().all(Member::is_dead) {
             return Err(TransferError::LeftEmpty);
         }
-        let owner = state.players.get(state.current_player).map(|p| p.color);
+        // the rows are of one player, who need not be the one whose turn it is
+        let owner = (0..2).find_map(|row| self.army(state, row)).map(|army| army.owner);
+        let owner = owner.unwrap_or_else(|| state.players.get(state.current_player).map(|p| p.color));
         for (row, members) in members.into_iter().enumerate() {
             let Some(place) = self.row(row) else { continue };
             if place == Row::Homeless {

@@ -311,7 +311,7 @@ pub fn accept(state: &mut GameState, came: ArmyId, met: ArmyId, approach: Approa
         remove_beaten(state, came, met, tables);
     }
     if !homeless.is_empty() {
-        joined.new_army = place_beside(state, came, &homeless, &tables.creatures);
+        joined.new_army = armies::stand_beside(state, came, &homeless, &tables.creatures);
         if joined.new_army.is_none() {
             joined.lost = homeless;
         }
@@ -342,20 +342,6 @@ fn leave(army: &mut MapArmy, leaving: Stack) {
             army.growth_remainder[slot] = 0;
         }
     }
-}
-
-/// An army of these creatures on the first free tile around `beside` (`2b5670`). `None` if there
-/// is no such tile or the player has too many armies.
-fn place_beside(state: &mut GameState, beside: ArmyId, stacks: &[Stack], creatures: &[CreatureStats]) -> Option<ArmyId> {
-    let army = state.army(beside)?;
-    let owner = army.owner;
-    let at = armies::place_beside(state, army)?;
-    let id = state.add_army(owner, at, Army::of(stacks));
-    let new = state.army_mut(id)?;
-    for (left, stack) in new.movement_left.iter_mut().zip(stacks) {
-        *left = rested(*stack, creatures);
-    }
-    Some(id)
 }
 
 /// The army is gone without a battle; the other one picks up what its heroes had.
