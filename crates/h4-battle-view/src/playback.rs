@@ -88,6 +88,10 @@ pub trait Clips {
     /// The animation of something that is not a unit: a missile, dust. `model` is the full
     /// name after `combat_actor.`.
     fn effect_clip(&mut self, model: &str, action: &'static str, facing: u8) -> Option<Clip>;
+    /// How long the gate of the castle takes to open.
+    fn gate_seconds(&self) -> f32 {
+        0.
+    }
     /// How far a missile flies in one move, in 1/16 of a cell.
     fn missile_stride(&mut self, model: &str) -> Option<u32>;
     /// Where a missile leaves the unit: from its footprint corner in 1/16 of a cell, and up
@@ -188,6 +192,10 @@ pub enum Cue {
     /// A unit walks or flies until [`Cue::WalkEnds`].
     WalkBegins(UnitId),
     WalkEnds,
+    /// The gate of the castle begins to open or to close.
+    GateMoves,
+    /// A blow has landed on the gate; `true` if it is broken now.
+    GateStruck(bool),
 }
 
 /// One frame of a walk.
@@ -225,6 +233,8 @@ enum Step {
     /// The picture of a spell on a unit; if it takes something from the unit, that is seen
     /// at the end.
     Spell { unit: UnitId, spell: u8, losses: Option<Losses> },
+    /// The gate lets the next one through: nobody walks before it is open.
+    GateOpens,
     /// A blow on the gate of a castle.
     GateBlow(UnitId, GateBlow),
     /// A dead unit comes back to life by itself.
@@ -376,7 +386,7 @@ struct Scene {
     /// The spell being cast, until it works, if it has a sound even without a picture over
     /// a unit.
     spell: Option<u8>,
-    /// How the gate looks afterwards.
+    /// How the gate looks after the blow, until it lands.
     gate: Option<GateLook>,
 }
 
@@ -394,6 +404,8 @@ impl Scene {
 
 #[derive(Debug)]
 enum Running {
+    /// The gate is opening for this many seconds more.
+    Waits(f32),
     Walk { unit: UnitId, points: Vec<(i32, i32)>, frames: Vec<WalkFrame>, clock: f32 },
     Acts(Scene),
 }
@@ -478,7 +490,22 @@ impl Playback {
         }
         self.shown = battle.units().iter().filter_map(|u| Some((u.id, standing(u)?))).collect();
         self.sand = battle.quicksand();
-        self.gate = battle.siege().and_then(|s| s.gate.as_ref()).map(|gate| (gate.look(), gate.open));
+        let gate = battle.siege().and_then(|s| s.gate.as_ref()).map(|gate| (gate.look(), gate.open));
+        // It closes behind whoever went through. What is broken doesn't.
+        let closes = |was: Option<(GateLook, bool)>| {
+            was.is_some_and(|gate| gate.1) && gate.is_some_and(|(look, open)| !open && look != GateLook::Destroyed)
+        };
+        if closes(self.gate) {
+            self.cues.push(Cue::GateMoves);
+        }
+        self.gate = gate;
+    }
+
+    fn push_walk(&mut self, walk: &MoveReport) {
+        if walk.opened_gate {
+            self.steps.push_back(Step::GateOpens);
+        }
+        self.steps.push_back(Step::Walk(walk.clone()));
     }
 
     /// Play what an action did.
@@ -486,14 +513,14 @@ impl Playback {
         match report {
             ActionReport::Waited | ActionReport::Defended => {}
             ActionReport::Moved(walk) | ActionReport::Struck(AttackOrder::Approached(walk)) => {
-                self.steps.push_back(Step::Walk(walk.clone()));
+                self.push_walk(walk);
             }
             ActionReport::Struck(AttackOrder::Attacked { walked, melee }) => {
-                self.steps.extend(walked.clone().map(Step::Walk));
+                walked.iter().for_each(|walk| self.push_walk(walk));
                 self.push_blows(melee.strikes.iter(), "melee");
             }
             ActionReport::Gate(report) => {
-                self.steps.extend(report.walked.clone().map(Step::Walk));
+                report.walked.iter().for_each(|walk| self.push_walk(walk));
                 self.steps.extend(report.blows.iter().map(|&blow| Step::GateBlow(report.unit, blow)));
             }
             ActionReport::Cast(report) => {
@@ -589,6 +616,13 @@ impl Playback {
             self.running = self.steps.pop_front().map(|step| self.start(battle, clips, step));
         }
         let finished = match self.running.take() {
+            Some(Running::Waits(left)) => {
+                let goes_on = left > dt;
+                if goes_on {
+                    self.running = Some(Running::Waits(left - dt));
+                }
+                !goes_on
+            }
             Some(Running::Walk { unit, points, frames, clock }) => {
                 let clock = clock + dt;
                 let goes_on = self.show_walk(unit, &points, &frames, clock);
@@ -602,9 +636,6 @@ impl Playback {
             Some(Running::Acts(mut scene)) => {
                 self.update_scene(battle, clips, &mut scene, dt);
                 let finished = scene.is_over();
-                if let (true, Some(look), Some(gate)) = (finished, scene.gate, &mut self.gate) {
-                    gate.0 = look;
-                }
                 if !finished {
                     self.running = Some(Running::Acts(scene));
                 }
@@ -620,10 +651,14 @@ impl Playback {
 
     fn start(&mut self, battle: &BattleState, clips: &mut dyn Clips, step: Step) -> Running {
         match step {
-            Step::Walk(report) => {
-                if let Some(gate) = self.gate.as_mut().filter(|_| report.opened_gate) {
+            Step::GateOpens => {
+                if let Some(gate) = &mut self.gate {
                     gate.1 = true;
                 }
+                self.cues.push(Cue::GateMoves);
+                Running::Waits(clips.gate_seconds())
+            }
+            Step::Walk(report) => {
                 let mover = battle.unit(report.unit);
                 let has = |ability| mover.is_some_and(|u| u.abilities().contains(&ability));
                 let (teleports, flies) = (has(abilities::TELEPORT), has(abilities::FLYING));
@@ -802,7 +837,7 @@ impl Playback {
     }
 
     fn update_scene(&mut self, battle: &BattleState, clips: &mut dyn Clips, scene: &mut Scene, dt: f32) {
-        let Scene { acts, flights, impacts, flashes, fades, slides, after, die_later, rising, spell, gate: _ } = scene;
+        let Scene { acts, flights, impacts, flashes, fades, slides, after, die_later, rising, spell, gate } = scene;
         call_for_sounds(&mut self.cues, acts, flashes);
         let mut landed = Vec::new();
         let mut cast = None;
@@ -866,6 +901,10 @@ impl Playback {
             // The blow lands on its frame, on the last one at the latest.
             if frame >= act.clip.key_frame.min(last) {
                 cast = cast.or(spell.take());
+                if let (Some(look), Some(shown)) = (gate.take(), &mut self.gate) {
+                    shown.0 = look;
+                    self.cues.push(Cue::GateStruck(look == GateLook::Destroyed));
+                }
                 for FieldPicture { picture, at: (x, y), facing } in std::mem::take(&mut act.bursts) {
                     let ground = clips.ground((x as f32 / 16., y as f32 / 16.)) as i32;
                     impacts.extend(impact(clips, picture, (x, y, ground), facing));

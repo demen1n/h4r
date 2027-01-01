@@ -49,12 +49,23 @@ pub struct SceneryPart {
     /// Screen y of the segment's near (bottom) corner, relative to the model origin:
     /// what decides which piece is drawn over which.
     pub depth: f32,
+    /// The middle of the segment: x + y of its cell from the model origin. What decides in the
+    /// game which of two things is nearer.
+    pub middle: f32,
     pub frames: Vec<Texture2D>,
     pub area: Rect,
     pub offset: Vec2,
     pub fps: f32,
     /// Index of the segment in `CombatObject::segments`, like in `Scenery::collision`.
     pub segment: usize,
+}
+
+impl SceneryPart {
+    /// Where its picture is on the battlefield picture if the model origin is at `at`.
+    pub fn place(&self, at: Vec2) -> macroquad::math::Rect {
+        let corner = at + self.anchor + self.offset + vec2(self.area.left as f32, self.area.top as f32);
+        macroquad::math::Rect::new(corner.x, corner.y, self.area.width() as f32, self.area.height() as f32)
+    }
 }
 
 /// A scenery model: its pictures and its segments for the battlefield grid.
@@ -102,6 +113,7 @@ pub fn load_scenery(res: &Resources, name: &str, shadow: bool) -> Result<Scenery
         parts.push(SceneryPart {
             anchor: vec2(16. * (y - x) as f32, 8. * (x + y) as f32),
             depth: 8. * (x + y + 2 * i32::from(segment.size)) as f32,
+            middle: (x + y + i32::from(segment.size)) as f32,
             frames,
             area,
             offset: vec2(image.offset.0 as f32, image.offset.1 as f32),
@@ -125,15 +137,16 @@ pub fn load_scenery(res: &Resources, name: &str, shadow: bool) -> Result<Scenery
 /// Draw a scenery piece whose model origin is at `at` (battlefield pixels), its animation
 /// going round and round.
 pub fn draw_part(part: &SceneryPart, at: Vec2, origin: Vec2, scale: f32, elapsed: f32) {
-    draw_part_frame(part, (elapsed * part.fps) as usize % part.frames.len(), at, origin, scale);
+    draw_part_frame(part, (elapsed * part.fps) as usize % part.frames.len(), at, origin, scale, 1.);
 }
 
 /// Draw one frame of a scenery piece, or its last one.
-pub fn draw_part_frame(part: &SceneryPart, index: usize, at: Vec2, origin: Vec2, scale: f32) {
+pub fn draw_part_frame(part: &SceneryPart, index: usize, at: Vec2, origin: Vec2, scale: f32, alpha: f32) {
     let index = index.min(part.frames.len() - 1); // a part always has a picture
-    let pos = origin + (at + part.anchor + part.offset + vec2(part.area.left as f32, part.area.top as f32)) * scale;
-    draw_texture_ex(&part.frames[index], pos.x, pos.y, WHITE, DrawTextureParams {
-        dest_size: Some(vec2(part.area.width() as f32, part.area.height() as f32) * scale),
+    let place = part.place(at);
+    let pos = origin + place.point() * scale;
+    draw_texture_ex(&part.frames[index], pos.x, pos.y, Color::new(1., 1., 1., alpha), DrawTextureParams {
+        dest_size: Some(place.size() * scale),
         ..Default::default()
     });
 }

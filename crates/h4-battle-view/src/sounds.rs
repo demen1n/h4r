@@ -20,13 +20,18 @@ const CURSE: usize = 0x17;
 const FIREBALL: (u8, &str) = (0x2b, "fire ball");
 
 /// Plays the cues of one battle.
-#[derive(Default)]
 pub(crate) struct BattleSounds {
     /// The steps or wings of whoever is moving.
     moving: Option<LoopId>,
+    /// Whose castle it is: `life`, `order`… Empty without one.
+    castle: String,
 }
 
 impl BattleSounds {
+    pub(crate) fn of_castle(castle: &str) -> BattleSounds {
+        BattleSounds { moving: None, castle: castle.into() }
+    }
+
     pub(crate) fn play(&mut self, cues: Vec<Cue>, battle: &BattleState, audio: &mut Audio) {
         for cue in cues {
             match cue {
@@ -41,8 +46,15 @@ impl BattleSounds {
                     self.moving = names_for(battle, unit, "walk").map(|names| audio.play_loop(names));
                 }
                 Cue::WalkEnds => self.stop(audio),
+                // Closing sounds like opening (`1c0090`).
+                Cue::GateMoves => audio.play(self.of_gate("open")),
+                Cue::GateStruck(broken) => audio.play(self.of_gate(if broken { "die" } else { "flinch" })),
             }
         }
+    }
+
+    fn of_gate(&self, action: &str) -> Vec<String> {
+        vec![format!("castle.{}.{action}", self.castle)]
     }
 
     fn stop(&mut self, audio: &mut Audio) {
@@ -104,6 +116,11 @@ mod tests {
         };
         for action in ["melee", "die", "flinch"] {
             let names = creatures::KEYWORDS.iter().map(|keyword| format!("{keyword}.{action}")).collect();
+            assert_eq!(missing(names), Vec::<String>::new());
+        }
+        for castle in ["life", "order", "death", "chaos", "nature", "might"] {
+            let sounds = BattleSounds::of_castle(castle);
+            let names = ["open", "die", "flinch"].into_iter().flat_map(|action| sounds.of_gate(action)).collect();
             assert_eq!(missing(names), Vec::<String>::new());
         }
         let walks = missing(creatures::KEYWORDS.iter().map(|keyword| format!("{keyword}.walk")).collect());
