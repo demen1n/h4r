@@ -14,7 +14,7 @@ use super::rewards::{
 };
 use super::Side;
 use crate::abilities::{self, ELEMENTAL, MECHANICAL, UNDEAD};
-use crate::armies::add_member;
+use crate::armies::{add_member, stand_beside};
 use crate::artifact_effects::skill_power;
 use crate::bonuses;
 use crate::creatures::CreatureStats;
@@ -77,8 +77,13 @@ pub struct Aftermath {
     pub heroes: Vec<HeroGain>,
     /// Own creatures the resurrection skill brought back.
     pub resurrected: Vec<Stack>,
-    /// Creatures raised by necromancy.
+    /// Creatures raised by necromancy, also those who found no room.
     pub raised: Option<Stack>,
+    /// The raised had no room in a person's army, and stand beside it as a new one. The person
+    /// may choose who does: [`crate::exchange::Exchange::full_army`].
+    pub new_army: Option<ArmyId>,
+    /// The raised had no room, and no place either.
+    pub homeless: Option<Stack>,
     /// Heroes of the army that lost. The game makes them prisoners in the winner's
     /// nearest town; our state has no prisons yet, so they only stand here.
     pub fallen_heroes: Vec<Hero>,
@@ -177,8 +182,9 @@ pub fn settle(
         }
         if let Some((kind, count)) = necromancy(&hero, &bodies, worth) {
             let raised = Stack { creature: RAISED[kind], count };
-            if add_creatures(&mut won, raised, creatures) {
-                out.raised = Some(raised);
+            out.raised = Some(raised);
+            if !add_creatures(&mut won, raised, creatures) {
+                out.homeless = Some(raised);
             }
         }
     }
@@ -204,6 +210,7 @@ pub fn settle(
     let Some(escape) = result.escape else {
         out.removed.push(beaten.id);
         state.remove_army(beaten.id);
+        raised_stand_beside(state, winner, human, &mut out, creatures);
         return Ok(out);
     };
     for (color, gold) in [(beaten.owner, -escape.price), (paid, escape.price)] {
@@ -219,7 +226,18 @@ pub fn settle(
     let guests = magic::pupils(state, escape.refuge.town, Some(id));
     special_buildings::welcome(state, escape.refuge.town, &guests, tables);
     out.escaped = Some((id, escape));
+    raised_stand_beside(state, winner, human, &mut out, creatures);
     Ok(out)
+}
+
+/// The raised who found no room begin an army of their own, if there is a place for it. Only a
+/// person's: those of the computer are lost (`3fe830`).
+fn raised_stand_beside(state: &mut GameState, winner: ArmyId, human: bool, out: &mut Aftermath, creatures: &[CreatureStats]) {
+    let Some(raised) = out.homeless.filter(|_| human) else { return };
+    out.new_army = stand_beside(state, winner, &[raised], creatures);
+    if out.new_army.is_some() {
+        out.homeless = None;
+    }
 }
 
 /// An army leaves the battle for a town (`3fe690`, `3fe550`). It keeps what movement it has.

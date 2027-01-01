@@ -3,13 +3,14 @@
 //! Members can pass between two armies side by side, or between an army at the door of a
 //! town, mine or dwelling and its garrison. A passage brings together those at its two ends.
 
-use h4_state::army::{Army, ArmyId, Bonuses, MapArmy, Slot, SLOTS};
+use h4_state::army::{Army, ArmyId, Bonuses, MapArmy, Slot, Stack, SLOTS};
 use h4_state::map::{MapObject, ObjectId};
 use h4_state::{Color, GameState, Pos};
 
 use crate::bonuses;
+use crate::creatures::CreatureStats;
 use crate::exchange::{Exchange, Row};
-use crate::movement::{living, obstacle, step, Obstacle, DIRECTIONS};
+use crate::movement::{living, obstacle, raw_movement, step, Obstacle, DIRECTIONS};
 
 /// A player with so many armies can't have another one (`3e1d60`).
 pub(crate) const MOST_ARMIES: usize = 8;
@@ -128,6 +129,25 @@ pub(crate) fn place_beside(state: &GameState, army: &MapArmy) -> Option<Pos> {
     }
     let free = |at: &Pos| state.army_at(*at).is_none() && obstacle(state, army, *at) == Obstacle::None;
     (0..DIRECTIONS.len()).map(|direction| step(army.at, direction)).find(free)
+}
+
+/// Creatures without room in `army` begin an army of their own beside it, rested (`2b5670`). A
+/// garrison has them at its door. `None` if there is no place or the player has too many
+/// armies: they are lost then.
+pub(crate) fn stand_beside(state: &mut GameState, army: ArmyId, stacks: &[Stack], creatures: &[CreatureStats]) -> Option<ArmyId> {
+    let army = state.army(army)?;
+    let owner = army.owner;
+    let at = match army.garrison_of {
+        None => place_beside(state, army)?,
+        Some(_) if armies_of(state, owner) >= MOST_ARMIES => return None,
+        Some(object) => free_door(state, state.object(object)?)?,
+    };
+    let id = state.add_army(owner, at, Army::of(stacks));
+    let new = state.army_mut(id)?;
+    for (left, stack) in new.movement_left.iter_mut().zip(stacks) {
+        *left = raw_movement(&Slot::Creatures(*stack), creatures) as f32;
+    }
+    Some(id)
 }
 
 /// Move a member of an army of the current player, or `count` creatures of a stack, to its own

@@ -2,10 +2,9 @@
 //! troops of a town or a dwelling. The rules are [`h4_rules::exchange`]; here the window follows
 //! what has happened, and the map hears of it.
 
-use h4_rules::encounter::Joined;
 use h4_rules::exchange::{leave_homeless, Exchange, Place, Row};
 use h4_rules::{equipment, special_buildings};
-use h4_state::army::{ArmyId, Slot, SLOTS};
+use h4_state::army::{ArmyId, Slot, Stack, SLOTS};
 use h4_state::map::{Content, ObjectId};
 
 use super::{describe_stacks, hero_in, Play};
@@ -76,11 +75,11 @@ impl Play {
         self.show_rows(window);
     }
 
-    /// Creatures have come over to an army. If it had no room for all of them, the player
-    /// chooses who stays.
-    pub(super) fn choose_who_stays(&mut self, army: ArmyId, joined: &Joined) {
-        if joined.new_army.is_some() || !joined.lost.is_empty() {
-            let exchange = Exchange::full_army(&mut self.state, army, joined, &self.tables.creatures);
+    /// Creatures have joined an army. If it had no room for all of them, so that a `new_army`
+    /// stands beside or some are `lost`, the player chooses who stays.
+    pub(super) fn choose_who_stays(&mut self, army: ArmyId, new_army: Option<ArmyId>, lost: &[Stack]) {
+        if new_army.is_some() || !lost.is_empty() {
+            let exchange = Exchange::full_army(&mut self.state, army, new_army, lost, &self.tables.creatures);
             self.show_rows(exchange.map(|e| Window::FullArmy(Rows::new(e, (1, 0)))));
         }
     }
@@ -338,7 +337,7 @@ mod tests {
     use h4_formats::archive::{data_dir, Resources};
     use h4_rules::random::GlobalRandom;
     use h4_rules::tables::Tables;
-    use h4_state::army::{Army, Hero, Stack};
+    use h4_state::army::{Army, Hero};
     use h4_state::map::AdventureMap;
     use h4_state::{GameState, Player, Pos};
 
@@ -463,8 +462,9 @@ mod tests {
         with_play(|mut play, [first, second]| {
             // as after an offer: 7 of the ninth kind have found no room, and no tile either
             let newcomers = Stack { creature: 9, count: 7 };
-            let joined = Joined { stacks: vec![newcomers], lost: vec![newcomers], ..Joined::default() };
-            play.choose_who_stays(first, &joined);
+            play.choose_who_stays(first, None, &[newcomers]);
+            // a saved game doesn't know them
+            assert!(play.busy());
             assert!(matches!(play.window, Some(Window::FullArmy(_))));
             // the crossbowmen make room
             play.window_order(WindowOrder::Move { from: (0, 0), to: (1, 1), count: None });
@@ -476,9 +476,8 @@ mod tests {
             assert!(play.arrivals.is_empty());
 
             // now they stand beside as a new army, and all find room after all
-            let joined = Joined { stacks: vec![newcomers], new_army: Some(second), ..Joined::default() };
             play.message.clear();
-            play.choose_who_stays(first, &joined);
+            play.choose_who_stays(first, Some(second), &[]);
             play.window_order(WindowOrder::Give { slot: 1 });
             assert_eq!((count(&play, first, 1), count(&play, second, 1)), (0, 7));
             play.window_order(WindowOrder::MoveAll { from: 0 });

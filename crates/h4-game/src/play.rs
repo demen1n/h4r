@@ -412,7 +412,7 @@ impl Play {
     fn is_showing(&self) -> bool {
         // arrivals wait until the armies are no longer rearranged
         let armies_to_look_at = !self.arrivals.is_empty() && self.window.is_none();
-        armies_to_look_at || self.pending_attack.is_some() || self.pending_visit.is_some() || self.arrived.is_some() || self.assault.is_some() || self.meeting.is_some() || self.battle.is_some() || self.figures.values().any(Mover::is_moving)
+        armies_to_look_at || self.state.homeless.is_some() || self.pending_attack.is_some() || self.pending_visit.is_some() || self.arrived.is_some() || self.assault.is_some() || self.meeting.is_some() || self.battle.is_some() || self.figures.values().any(Mover::is_moving)
     }
 
     /// The figures to draw: those that the person at the screen sees.
@@ -1274,7 +1274,7 @@ impl Play {
                 joined.map_err(|e| e.to_string()).map(|joined| {
                     self.window = None;
                     self.tell_joined(army, other, None, approach, &joined);
-                    self.choose_who_stays(army, &joined);
+                    self.choose_who_stays(army, joined.new_army, &joined.lost);
                 })
             }
             (Window::EnemyRuns { army, other }, WindowOrder::LetRun) => {
@@ -1682,6 +1682,13 @@ impl Play {
         self.check_standing();
         if let Some(object) = fight.guarded.filter(|_| after.winner == Some(fight.attacker)) {
             self.pending_visit = Some((fight.attacker, object));
+        }
+        if after.new_army.is_some() {
+            self.figures_stale = true;
+        }
+        // a necromancer's army was full; whoever doesn't see the battle isn't asked
+        if let Some(winner) = after.winner.filter(|&id| heard && self.is_human_army(id) && !self.is_over()) {
+            self.choose_who_stays(winner, after.new_army, after.homeless.as_slice());
         }
     }
 

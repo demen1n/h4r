@@ -327,7 +327,7 @@ fn a_full_army_chooses_who_goes_into_the_new_one() {
     let mut game = full_charmer();
     let joined = game.accept(Approach::Charm).unwrap();
     assert!(joined.new_army.is_some() && joined.lost.is_empty());
-    let mut e = Exchange::full_army(&mut game.state, game.came, &joined, &game.tables.creatures).unwrap();
+    let mut e = Exchange::full_army(&mut game.state, game.came, joined.new_army, &joined.lost, &game.tables.creatures).unwrap();
     assert_eq!(stacks(e.army(&game.state, 0)), [(1, 7), (3, 7)]);
     // the newcomers stay instead of two old stacks, for nothing
     e.move_member(&mut game.state, (0, 0), (1, 1), None).unwrap();
@@ -354,7 +354,7 @@ fn without_a_place_for_a_new_army_the_rest_is_lost() {
     }
     let joined = game.accept(Approach::Charm).unwrap();
     assert_eq!((joined.new_army, joined.lost.len()), (None, 2));
-    let mut e = Exchange::full_army(&mut game.state, game.came, &joined, &game.tables.creatures).unwrap();
+    let mut e = Exchange::full_army(&mut game.state, game.came, joined.new_army, &joined.lost, &game.tables.creatures).unwrap();
     let before = game.state.clone();
     // a hero is not left behind, whoever is dragged
     assert_eq!(e.move_member(&mut game.state, (1, 0), (0, 4), None), Err(TransferError::HeroLost));
