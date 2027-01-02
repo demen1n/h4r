@@ -61,7 +61,7 @@ pub type Mark = (Pos, Option<Color>);
 /// Whose color an object has on the minimap and with its flag: `None` if it isn't something to
 /// own, `Some(None)` if nobody owns it yet.
 pub fn owner_shown(o: &MapObject) -> Option<Option<Color>> {
-    matches!(o.content, Content::Town(_) | Content::Mine { .. } | Content::Weekly { .. } | Content::Dwelling { .. }).then_some(o.owner)
+    matches!(o.content, Content::Town(_) | Content::Mine { .. } | Content::Weekly { .. } | Content::Dwelling { .. } | Content::Shipyard | Content::Lighthouse).then_some(o.owner)
 }
 
 /// The tiles of everything that can be owned. All tiles of the footprint count, also those one

@@ -112,7 +112,7 @@ impl Texts {
     }
 }
 
-fn fill(text: &str, values: &[(&str, &str)]) -> String {
+pub fn fill(text: &str, values: &[(&str, &str)]) -> String {
     let mut text = text.to_string();
     for (name, value) in values {
         let mut capital = name.to_string();

@@ -66,6 +66,7 @@ mod rings;
 mod saves;
 mod settings;
 mod settings_window;
+mod ship_window;
 mod skill_icons;
 mod skill_window;
 mod sounds;
@@ -223,6 +224,7 @@ impl Order {
     /// `skill N` (of the offered ones, from 0), `wear N` (of the backpack), `strip PLACE` `spells` (the book of a hero or a town), `bookmark N`, `turn PAGE`,
     /// `tavern`, `class N`, `gender`, `recruit` (the hero shown in the tavern), `exit N` (of a passage, from 0),
     /// `market` (also over a town), there `sell MATERIAL`, `buy MATERIAL` (its name or number), `amount STEPS` or `most`, and `agree`,
+    /// `shipyard` (of the town shown), there and in one of the map `agree` buys a ship,
     /// `charm` or `diplomacy` (take the creatures a hero has persuaded so), `run`, `fight` or `quick` (an enemy wants to run) or `close`;
     /// the menus and their windows take the orders of [`SystemOrder::parse`], `yes`, `no` and `close`;
     /// the main menu takes those of [`MenuOrder::parse`], and `mainmenu` leads there when the game is over. Anything else is skipped.
@@ -259,6 +261,7 @@ impl Order {
             "sell" => Some(WindowOrder::Sell(parse_material(words.get(1)?)?)),
             "buy" => Some(WindowOrder::Buy(parse_material(words.get(1)?)?)),
             "vortex" => Some(WindowOrder::Vortex),
+            "shipyard" => Some(WindowOrder::Shipyard),
             "class" => Some(WindowOrder::Choose(number(1)?)),
             "gender" => Some(WindowOrder::OtherGender),
             "recruit" => Some(WindowOrder::HireHero),
@@ -1525,7 +1528,7 @@ async fn main() {
         }
         let color = match play.hover(hover) {
             Hover::Walk => Color::new(1.0, 1.0, 1.0, 0.6),
-            Hover::Enter | Hover::OwnArmy => Color::new(0.4, 1.0, 0.5, 0.9),
+            Hover::Enter | Hover::Embark | Hover::OwnArmy => Color::new(0.4, 1.0, 0.5, 0.9),
             Hover::Attack => Color::new(1.0, 0.6, 0.1, 0.9),
             Hover::Cast => SPELL_TARGET,
             Hover::Blocked => Color::new(1.0, 0.3, 0.3, 0.6),
