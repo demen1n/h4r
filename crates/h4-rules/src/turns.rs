@@ -139,6 +139,7 @@ fn new_day(state: &mut GameState, tables: &Tables, rng: &mut GlobalRandom, event
             if let Slot::Hero(hero) = slot {
                 if !hero.dead {
                     hero.wounds = 0;
+                    hero.recharged = 0;
                     magic::new_day(hero);
                 }
             }

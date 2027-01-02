@@ -1,6 +1,6 @@
 //! Every installed map becomes a game state that makes sense. Skipped without the game.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 use h4_formats::adv_object::ObjectModel;
@@ -72,6 +72,7 @@ fn states_of_all_maps() {
     let mut on_objects = Vec::new();
     let (mut heroes, mut with_spells) = (0, 0);
     let mut standard = 0;
+    let mut academies: BTreeMap<(String, u8), i32> = BTreeMap::new();
     let (mut paths, mut unreachable_monsters) = (0, 0);
     let (mut grown, mut neutrals) = (0_i64, 0_i64);
     // without and with an attack at the end
@@ -109,13 +110,28 @@ fn states_of_all_maps() {
         armies += on_map;
 
         // What the rules know about must be understood, and have a way in.
-        const KNOWN: [&str; 22] = [
+        const KNOWN: [&str; 28] = [
             "town", "random_town", "mine", "windmill", "campfire", "material_pile", "random_material_pile",
             "creature_dwelling", "random_creature_dwelling", "artifact", "medicine_wagon", "magic_gem",
             "fountain", "movement_booster", "oyster", "clover_field", "dolphin_school", "faerie_ring", "rainbow", "buoy",
             "blattner_stone", "idol_of_fortune",
+            "school", "temple", "random_temple", "mana_recharger", "pathfinder", "tree_of_knowledge",
         ];
         for o in &state.objects {
+            if let Content::Academy(academy) = &o.content {
+                *academies.entry((o.model.clone(), academy.kind as u8)).or_insert(0) += 1;
+                // the skills that the map has chosen come before all others
+                let chosen = o.map_index.map(|i| &body.objects[i].kind).and_then(|kind| match kind {
+                    ObjectKind::Placed(p) => p.school_skills,
+                    _ => None,
+                });
+                let chosen = chosen.map_or(0, |[_, first]| first);
+                let taken = academy.skills.iter().filter(|&&s| chosen >> s & 1 == 1).count();
+                let different: BTreeSet<u8> = academy.skills.iter().copied().collect();
+                if taken != academy.skills.len().min(chosen.count_ones() as usize) || different.len() != academy.skills.len() {
+                    failures.push(format!("{name}: {} teaches {:?}, and was told {chosen:b}", o.model, academy.skills));
+                }
+            }
             if KNOWN.contains(&o.type_name.as_str()) && o.content == Content::Plain {
                 failures.push(format!("{name}: nothing known about {} {} at {:?}", o.type_name, o.model, o.at));
             }
@@ -259,6 +275,7 @@ fn states_of_all_maps() {
         }
     }
     println!("{heroes} heroes, {with_spells} know spells");
+    println!("places that teach new skills: {academies:?}");
     println!("the only team with towns wins on {standard} maps");
     println!("{} maps, {armies} armies, {blocked_tiles} blocked tiles", files.len());
     println!("{towns} towns, {odd_towns} with a building of another town type");

@@ -74,10 +74,14 @@ pub struct Hero {
     pub spells: BTreeSet<u8>,
     /// Spell points left; how many there can be is a rule (`HeroStats::spell_points`).
     pub spell_points: i32,
+    /// How much of all its spell points wells and pools of the map have given back today, in
+    /// percent: together they don't give more than the best of them (the game's `+0x7e8`).
+    pub recharged: i32,
     /// Permanent bonuses in table units (1 attack = one point of the creature table):
     /// what the map gave the hero, later also visited places.
     pub bonuses: HeroBonuses,
-    /// Towns and their buildings that have already made the hero better: each does it once.
+    /// Towns and their buildings that have already made the hero better: each does it once. Also
+    /// the schools of the map, with the number of the lesson (`h4_rules::academies`).
     pub taught_in: BTreeSet<(ObjectId, usize)>,
     /// What the hero wears (`h4_rules::artifacts::KEYWORDS`), by place: the first
     /// [`EQUIPMENT`] names of `h4_rules::artifacts::SLOTS`. Only this works.
@@ -114,6 +118,7 @@ impl Hero {
             skills: BTreeMap::new(),
             spells: BTreeSet::new(),
             spell_points: 0,
+            recharged: 0,
             bonuses: HeroBonuses::default(),
             taught_in: BTreeSet::new(),
             equipped: [None; EQUIPMENT],
@@ -143,6 +148,8 @@ pub enum Boost {
     Morale,
     /// Movement points of the member itself, in its own units, every day.
     Movement,
+    /// This terrain (`crate::map::terrain`) is like its native one.
+    NativeLand(u8),
 }
 
 /// Who gave a bonus. A member can't have two from the same source, and the game doesn't look
@@ -165,6 +172,10 @@ pub enum BonusSource {
     Buoy,
     BlattnerStone,
     IdolOfFortune,
+    /// A temple of this alignment (0 life .. 4 nature): each alignment is a source of its own.
+    Temple { alignment: u8 },
+    /// A lodge, hut or camp that lends horses for this terrain.
+    Pathfinders { terrain: u8 },
 }
 
 /// Something a member of an army has for a while.
@@ -191,6 +202,18 @@ impl Bonuses {
     /// All it has of this kind together.
     pub fn sum(&self, boost: Boost) -> i32 {
         self.list.iter().filter(|b| b.boost == boost).map(|b| b.amount).sum()
+    }
+
+    /// The terrains that bonuses make as good as the native one.
+    pub fn native_lands(&self) -> impl Iterator<Item = u8> + '_ {
+        self.list.iter().filter_map(|b| match b.boost {
+            Boost::NativeLand(terrain) => Some(terrain),
+            _ => None,
+        })
+    }
+
+    pub fn is_at_home_on(&self, terrain: u8) -> bool {
+        self.native_lands().any(|land| land == terrain)
     }
 
     pub fn has_from(&self, source: BonusSource) -> bool {

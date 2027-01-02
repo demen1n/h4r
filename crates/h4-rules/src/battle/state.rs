@@ -39,7 +39,7 @@ use crate::random::{CombatDice, CombatRandom};
 use crate::spells::SpellTable;
 
 /// Version of our JSON fixture, not the original game's saved-battle format.
-pub const SNAPSHOT_VERSION: u32 = 21;
+pub const SNAPSHOT_VERSION: u32 = 22;
 
 /// Stable within one battle. Also the occupant ID in the collision grid and the
 /// ID passed to combat dice. IDs are never vector indices or adventure army IDs.
@@ -109,6 +109,8 @@ pub struct Body {
     /// army's member, [`crate::bonuses`]).
     pub luck: i32,
     pub morale: i32,
+    /// Terrains that a bonus of the map makes native to it (`2535d0`).
+    pub at_home_on: Vec<u8>,
     /// So many hits more will do nothing to it (an artifact, `+0xa6c`).
     pub absorbs_hits: i32,
     /// Magic resistance a hero has from the towns of its player, percent (`+0x384` of the
@@ -147,6 +149,7 @@ impl Body {
             abilities: Vec::new(),
             luck: 0,
             morale: 0,
+            at_home_on: Vec::new(),
             absorbs_hits: 0,
             dampening: 0,
             pending_poison: 0,
@@ -718,6 +721,7 @@ impl BattleState {
                 let bonuses = &source.army.bonuses[slot];
                 body.luck = bonuses.sum(Boost::Luck);
                 body.morale = bonuses.sum(Boost::Morale);
+                body.at_home_on = bonuses.native_lands().collect();
                 army.slots[slot] = Some(id);
                 units.push(BattleUnit {
                     id,

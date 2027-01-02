@@ -138,9 +138,10 @@ pub struct Footing {
 
 impl BattleUnit {
     /// The unit is at home on this terrain (`1f5e00`). A hero never is by itself, only by
-    /// artifacts (`331b30`).
+    /// artifacts (`331b30`). Horses that pathfinders have lent help both.
     pub fn is_native(&self, terrain: u8) -> bool {
         self.has_effect(effect::TERRAIN_WALK)
+            || self.body.at_home_on.contains(&terrain)
             || match &self.kind {
                 UnitKind::Creature { stats, .. } => is_native_terrain(stats.alignment, terrain),
                 UnitKind::Hero { hero, .. } => {

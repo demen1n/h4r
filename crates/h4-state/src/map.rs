@@ -186,6 +186,14 @@ pub enum Content {
     /// A library or a veterans' guild: for gold, one of the skills a hero has gets better.
     /// Bit i = skill i; `otherwise` is for a hero whom `first` can't help.
     School { first: u64, otherwise: u64 },
+    /// Teaches heroes skills that they don't have yet.
+    Academy(Academy),
+    /// Every hero can gain a level here once, for gems or for gold.
+    KnowledgeTree { wants_gems: bool },
+    /// Gives every hero back so many percent of all its spell points a day.
+    ManaWell { percent: i32 },
+    /// Gives one hero twice its spell points, and then rests for so many days.
+    ManaVortex { days_left: u32 },
     /// Everybody who comes gets a bonus for a while: luck, morale or movement.
     Bonus(BonusSource),
     /// A fountain that puts these spells on every hero for the next battle.
@@ -233,6 +241,26 @@ pub enum Lookout {
     /// A hut of the magi: what is around every eye of the same color
     /// (`h4_rules::vision::MAGI_COLORS`, not a player's color).
     Hut { color: usize },
+}
+
+/// A place that teaches new skills.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Academy {
+    pub kind: AcademyKind,
+    /// It is a witch's hut, a school of magic or a magic university, and not the one for warriors.
+    pub magic: bool,
+    /// The skills that fell to it when the game began (`h4_rules::hero_stats::SKILLS`).
+    pub skills: Vec<u8>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AcademyKind {
+    /// The hut of a witch or a beastmaster: one skill, for nothing.
+    Hut,
+    /// A hero learns one of two skills, once in each school.
+    School,
+    /// Four skills, as many as a hero can pay for.
+    University,
 }
 
 /// A creature bank.

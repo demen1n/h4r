@@ -21,7 +21,7 @@
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap, HashSet};
 
-use h4_state::army::{Army, ArmyId, Boost, Hero, MapArmy, Slot, SLOTS};
+use h4_state::army::{Army, ArmyId, Bonuses, Boost, Hero, MapArmy, Slot, SLOTS};
 use h4_state::fog::Sight;
 use h4_state::map::{Door, MapObject, ObjectId, Tile};
 use h4_state::ship::Aboard;
@@ -78,30 +78,34 @@ pub fn is_native_terrain(alignment: usize, terrain: u8) -> bool {
 /// Cost of a step for one creature (method of `t_creature`, rva `23d520`): on its
 /// native terrain 50 less, but never below 100.
 pub fn creature_move_cost(creature: &CreatureStats, terrain: u8) -> i32 {
+    if is_native_terrain(creature.alignment, terrain) { native_cost(terrain) } else { terrain_cost(terrain) }
+}
+
+/// What a step costs on a terrain that is native to a creature, or made so by a bonus.
+fn native_cost(terrain: u8) -> i32 {
     let cost = terrain_cost(terrain);
-    if is_native_terrain(creature.alignment, terrain) && cost > 100 {
-        (cost - 50).max(100)
-    } else {
-        cost
-    }
+    if cost > 100 { (cost - 50).max(100) } else { cost }
 }
 
 /// Cost of a step on `terrain` for the whole army (method of
 /// `t_creature_array`, rva `23f960`): the slowest creature decides, then any member that helps the army
 /// (a hero with Pathfinding) can bring it down. Heroes don't count in the first part.
 pub fn army_move_cost(army: &Army, creatures: &[CreatureStats], terrain: u8) -> i32 {
-    let slowest_creature = army
-        .stacks()
-        .filter(|s| s.count > 0)
-        .map(|s| match creatures.get(s.creature) {
+    let members = || army.slots.iter().zip(&army.bonuses).filter_map(|(slot, bonuses)| Some((slot.as_ref()?, bonuses)));
+    let slowest_creature = members()
+        .filter_map(|(slot, bonuses)| match slot {
+            Slot::Creatures(s) if s.count > 0 => Some((s, bonuses.is_at_home_on(terrain))),
+            _ => None,
+        })
+        .map(|(s, at_home)| match creatures.get(s.creature) {
+            Some(c) if at_home => native_cost(terrain).min(creature_move_cost(c, terrain)),
             Some(c) => creature_move_cost(c, terrain),
             None => terrain_cost(terrain),
         })
         .max();
     let mut cost = slowest_creature.unwrap_or_else(|| terrain_cost(terrain));
-    for (slot, bonuses) in army.slots.iter().zip(&army.bonuses) {
-        let Some(slot) = slot else { continue };
-        cost = cost.min(slot_army_move_cost(slot, terrain));
+    for (slot, bonuses) in members() {
+        cost = cost.min(slot_army_move_cost(slot, bonuses, terrain));
         // the spell makes every land as easy as grass (`2536f0`)
         if bonuses.spells.contains(&map_magic::PATHFINDING) {
             cost = cost.min(100);
@@ -125,12 +129,12 @@ fn pathfinding(hero: &Hero) -> usize {
 
 /// What one member makes the army pay (a virtual method of each member): the terrain cost for
 /// creatures; for a living hero, less by their Pathfinding, but not below 100, and 100 on a
-/// terrain that an artifact makes easy (rva `331ac0`).
-fn slot_army_move_cost(slot: &Slot, terrain: u8) -> i32 {
+/// terrain that an artifact or a bonus makes easy (rva `331ac0`).
+fn slot_army_move_cost(slot: &Slot, bonuses: &Bonuses, terrain: u8) -> i32 {
     let cost = terrain_cost(terrain);
     match slot {
         Slot::Hero(h) if cost > 100 && !h.dead => {
-            let easy = worn_effects(h).iter().any(|&(_, does)| does == Does::EasyTerrain(terrain));
+            let easy = bonuses.is_at_home_on(terrain) || worn_effects(h).iter().any(|&(_, does)| does == Does::EasyTerrain(terrain));
             if easy { 100 } else { (cost - PATHFINDING_REDUCTION[pathfinding(h)]).max(100) }
         }
         _ => cost,

@@ -19,6 +19,7 @@
 //! - [`encounter`]: two armies meet: who is won over without a fight, and who runs away.
 //! - [`neutral_turn`]: what armies that belong to nobody do between two days.
 //! - [`armies`]: moving creatures and heroes between armies and garrisons.
+//! - [`academies`], [`teachers`]: places that teach heroes; [`mana`]: those that refresh them.
 //! - [`objects`]: visiting mines, chests and mills, and what they bring.
 //! - [`towns`]: building, hiring and growth in towns.
 //! - [`save`]: our own saved games.
@@ -32,6 +33,7 @@
 //! - [`obstruction`]: clearing ways to parts of the field the scenery cut off.
 
 pub mod abilities;
+pub mod academies;
 pub mod armies;
 pub mod artifact_effects;
 pub mod artifacts;
@@ -51,6 +53,7 @@ pub mod hero_stats;
 pub mod heroes;
 pub mod leaving;
 pub mod magic;
+pub mod mana;
 pub mod map_ai;
 pub mod map_battle;
 pub mod map_magic;

@@ -11,11 +11,13 @@
 use std::collections::HashMap;
 
 use h4_formats::archive::Resources;
+use h4_rules::academies;
 use h4_rules::creatures::{KEYWORDS, TOWN_TYPES};
 use h4_rules::encounter::Approach;
 use h4_rules::exchange::{Place, Thing};
 use h4_rules::heroes::CLASSES;
 use h4_rules::magic::LEVELS;
+use h4_rules::mana;
 use h4_rules::passages;
 use h4_rules::ships;
 use h4_rules::special_buildings;
@@ -38,6 +40,7 @@ use crate::hire_window::{draw_told, told_closed, HireWindow, Offer, Told};
 use crate::magic_window::MagicWindow;
 use crate::market_window::{Counter, MarketWindow};
 use crate::minimap::Minimap;
+use crate::places_window::{show_academy, speech, tree_question};
 use crate::portraits::{PortraitSize, Portraits};
 use crate::ship_window::ShipWindow;
 use crate::skill_window::SkillWindow;
@@ -80,6 +83,10 @@ pub enum Window {
     Altar { army: ArmyId, object: ObjectId, skill: u8 },
     /// Which heroes pay for a lesson in a library or a veterans' guild.
     School { army: ArmyId, object: ObjectId },
+    /// What the hero in `slot` can learn in a hut, a school or a university.
+    Academy { army: ArmyId, object: ObjectId, slot: usize },
+    /// Which hero gets what a tree of knowledge or a mana vortex of the map gives.
+    Place { army: ArmyId, object: ObjectId },
     /// Where to go through a passage: one of [`h4_rules::passages::exits`].
     Passage { army: ArmyId, object: ObjectId },
     /// The guards of a creature bank (the army `guards`): attack them?
@@ -201,6 +208,8 @@ pub enum WindowOrder {
     /// offered skills, or this bookmark of a spell book, or a class in the tavern, or an exit
     /// of a passage.
     Choose(usize),
+    /// One of the lessons of a school, by number.
+    TakeLesson(usize),
     Learn,
     /// The hero whose book is open casts this spell on the map.
     Cast(u8),
@@ -215,9 +224,9 @@ pub enum WindowOrder {
 
 /// Size of all windows, in units; the smallest screen has just that.
 const SIZE: Vec2 = vec2(800., 600.);
-const PANEL: Paint = Paint::new(0.09, 0.07, 0.05, 0.97);
-const BUTTON: Paint = Paint::new(0.3, 0.2, 0.08, 1.);
-const HOVERED: Paint = Paint::new(0.48, 0.36, 0.17, 1.);
+pub const PANEL: Paint = Paint::new(0.09, 0.07, 0.05, 0.97);
+pub const BUTTON: Paint = Paint::new(0.3, 0.2, 0.08, 1.);
+pub const HOVERED: Paint = Paint::new(0.48, 0.36, 0.17, 1.);
 
 /// Buildings stand in rows of four on the game's picture.
 const COLUMNS: usize = 4;
@@ -356,6 +365,30 @@ impl WindowArt {
             Window::School { army, object } => {
                 let title = format!("A lesson costs {SCHOOL_FEE} gold: who learns?");
                 self.show_heroes(pupils(scene, army, object), &title, scene, ui, corner)
+            }
+            Window::Academy { army, object, slot } => match scene.state.object(object).map(|o| &o.content) {
+                Some(Content::Academy(academy)) => {
+                    show_academy((army, slot), object, academy, scene, &mut self.portraits, self.army.texts(), ui)
+                }
+                _ => None,
+            },
+            Window::Place { army, object } => {
+                let here = scene.state.object(object)?;
+                let members = &scene.state.army(army)?.army;
+                let texts = self.army.texts();
+                let ((name, words), slots) = match here.content {
+                    Content::KnowledgeTree { wants_gems } => {
+                        (tree_question(here, wants_gems, scene, texts), academies::pupils(scene.state, army, object))
+                    }
+                    _ => (speech(here, "initial", scene, texts).unwrap_or_default(), mana::drinkers(members, &here.content)),
+                };
+                let words_at = Rect::new(corner.x, corner.y + 90., 800., 100.);
+                ui.screen.fill(words_at, PANEL);
+                scene.fonts.title.draw_centered(&ui.screen, &name, Rect::new(words_at.x, words_at.y + 10., 800., 30.), Ink::light(YELLOW));
+                let below = Rect::new(words_at.x + 20., words_at.y + 48., 760., 52.);
+                scene.fonts.text.draw_in(&ui.screen, &words, below, Align::Center, Ink::light(LIGHTGRAY));
+                let heroes = living_heroes(scene, &[army]).into_iter().filter(|c| slots.contains(&c.slot)).collect();
+                self.show_heroes(heroes, "", scene, ui, corner)
             }
             Window::Passage { object, .. } => show_exits(object, scene, ui, corner),
             Window::Bank { guards, .. } => self.show_guards(guards, scene, ui, corner),
@@ -610,7 +643,7 @@ fn inset(r: Rect, by: f32) -> Rect {
     Rect::new(r.x + by, r.y + by, r.w - 2. * by, r.h - 2. * by)
 }
 
-fn text_button(ui: &mut Ui, scene: &Scene, id: impl Into<h4_ui::WidgetId>, area: Rect, label: &str) -> bool {
+pub fn text_button(ui: &mut Ui, scene: &Scene, id: impl Into<h4_ui::WidgetId>, area: Rect, label: &str) -> bool {
     let response = ui.clickable(id, area);
     ui.screen.fill(area, if response.hovered || response.focused { HOVERED } else { BUTTON });
     scene.fonts.text.draw_centered(&ui.screen, label, area, Ink::light(WHITE));

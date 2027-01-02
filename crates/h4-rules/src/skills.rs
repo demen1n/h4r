@@ -21,7 +21,7 @@ use crate::tables::Tables;
 /// The first nine skills are primary; each has three secondary ones.
 pub const PRIMARY: u8 = 9;
 /// A hero has at most this many primary skills.
-const MAX_PRIMARY: usize = 5;
+pub const MAX_PRIMARY: usize = 5;
 /// The highest mastery, grandmaster.
 const MAX_MASTERY: u8 = 4;
 /// How many skills are offered at a level.
@@ -76,7 +76,7 @@ pub fn requirements(skill: u8, mastery: u8) -> Vec<Skill> {
     needs.into_iter().filter_map(|(skill, needs)| Some(Skill { skill, mastery: (*needs.get(usize::from(mastery))?)? })).collect()
 }
 
-fn primary_count(skills: &BTreeMap<u8, u8>) -> usize {
+pub(crate) fn primary_count(skills: &BTreeMap<u8, u8>) -> usize {
     skills.range(..PRIMARY).count()
 }
 
@@ -85,7 +85,7 @@ fn next_mastery(skills: &BTreeMap<u8, u8>, skill: u8) -> u8 {
     skills.get(&skill).map_or(0, |m| m + 1)
 }
 
-fn meets(skills: &BTreeMap<u8, u8>, wanted: Skill) -> bool {
+pub(crate) fn meets(skills: &BTreeMap<u8, u8>, wanted: Skill) -> bool {
     requirements(wanted.skill, wanted.mastery).iter().all(|n| skills.get(&n.skill).is_some_and(|&m| m >= n.mastery))
 }
 
@@ -193,7 +193,8 @@ impl SkillTable {
         SkillTable { texts: Vec::new(), weights: (0..CLASSES.len()).map(of_class).collect() }
     }
 
-    fn weight(&self, class: usize, skill: u8) -> i32 {
+    /// How often heroes of a class are offered the skill; 0: never.
+    pub fn weight(&self, class: usize, skill: u8) -> i32 {
         self.weights.get(class).and_then(|w| w.get(usize::from(skill))).copied().unwrap_or(0)
     }
 

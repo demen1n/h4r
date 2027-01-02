@@ -22,6 +22,7 @@ use crate::creature_picture::CreaturePicture;
 use crate::fonts::write_fitting;
 use crate::map_panel::with_thousands;
 use crate::number_bar::{NumberBar, Range};
+use crate::places_window;
 use crate::portraits::{PortraitSize, Portraits};
 use crate::texts::Texts;
 use crate::town_window::for_hire;
@@ -53,6 +54,8 @@ pub enum Told {
     Empty(usize),
     /// Nobody could be hired from all the dwellings together.
     NobodyHired(TownError),
+    /// What a place of the map says: the key of the text ([`crate::places_window`]).
+    Place(&'static str),
     /// So many came from each dwelling.
     Hired([i32; DWELLINGS]),
 }
@@ -455,6 +458,10 @@ fn words_of(told: Told, object: Option<ObjectId>, scene: &Scene, texts: &Texts) 
         Told::Building(b) => {
             let info = town.and_then(|t| scene.tables.buildings.info(t.town_type, b));
             return info.map_or(("?".into(), String::new()), |i| (i.name.clone(), i.help.clone()));
+        }
+        Told::Place(key) => {
+            let object = object.and_then(|id| scene.state.object(id));
+            return object.and_then(|o| places_window::speech(o, key, scene, texts)).unwrap_or_default();
         }
         Told::NoDwellings => texts.get("town.castle_no_dwellings").into(),
         Told::NoRoom(creature) if town.is_some() => texts.fill("no_room.town", &[("creatures", many(creature))]),
