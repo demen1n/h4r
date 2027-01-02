@@ -144,7 +144,7 @@ impl BattleScreen {
             places,
             acting: None,
             left: false,
-            grid: false,
+            grid: settings.grid,
             long_log: false,
             log: Vec::new(),
             clock: 0.,
@@ -161,6 +161,10 @@ impl BattleScreen {
         self.options.is_some() || self.leaving.is_open()
     }
 
+    pub fn has_grid(&self) -> bool {
+        self.grid
+    }
+
     /// No action is being played.
     pub fn is_still(&self) -> bool {
         !self.view.is_playing()
@@ -171,7 +175,9 @@ impl BattleScreen {
     pub fn update(&mut self, res: &Resources, battle: &mut MapBattle, dt: f32) -> Result<bool, String> {
         self.clock += dt;
         if self.view.is_playing() {
-            self.view.update(res, &battle.battle, dt);
+            // the animations are timed for the usual speed
+            let speed = self.settings.speed as f32 / h4_battle_view::playback::SPEED as f32;
+            self.view.update(res, &battle.battle, dt * speed);
             return Ok(false);
         }
         self.since_action += dt;
