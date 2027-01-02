@@ -452,6 +452,16 @@ impl Distances {
         beside.filter_map(|from| self.with_last_step(state, from, at)).min()
     }
 
+    /// The nearest free tile beside this one and the movement points to come there: to meet an
+    /// own army.
+    pub fn beside(&self, at: Pos) -> Option<(i32, Pos)> {
+        let tiles = DIRECTIONS.iter().map(|&(dr, dc)| Pos { row: at.row + dr, col: at.col + dc, ..at });
+        let near = tiles.filter(|&tile| self.search.covers(tile)).filter_map(|tile| {
+            Some((i32::try_from(self.search.best[self.search.index(tile)]).ok()?, tile))
+        });
+        near.min_by_key(|&(far, _)| far)
+    }
+
     fn with_last_step(&self, state: &GameState, from: Pos, to: Pos) -> Option<i32> {
         if !self.search.covers(from) {
             return None;
