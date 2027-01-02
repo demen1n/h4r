@@ -2,7 +2,7 @@
 //! are hired, or go to another place.
 
 use h4_formats::archive::Resources;
-use h4_ui::{Layers, Screen, Ui};
+use h4_ui::{Layers, Screen, Ui, WidgetId};
 use macroquad::prelude::{is_key_down, is_key_pressed, KeyCode, Rect};
 
 pub struct NumberBar(Layers);
@@ -38,16 +38,21 @@ impl NumberBar {
 
     /// The number that the mouse chooses in this frame, if it is another one.
     pub fn ask(&self, place: Rect, range: Range, ui: &mut Ui) -> Option<i32> {
+        self.ask_one(0, place, range, ui)
+    }
+
+    /// The same where a window has several bars: each has a `number`.
+    pub fn ask_one(&self, number: usize, place: Rect, range: Range, ui: &mut Ui) -> Option<i32> {
         let Parts { less, more, track, thumb } = self.parts(place)?;
         let mut new = range.now;
-        if ui.clickable("number_less", less).clicked {
+        if ui.clickable(WidgetId("number_less", number), less).clicked {
             new -= 1;
         }
-        if ui.clickable("number_more", more).clicked {
+        if ui.clickable(WidgetId("number_more", number), more).clicked {
             new += 1;
         }
         // (a click beside the thumb moves it by a fifth in the game)
-        if ui.clickable("number_track", track).held {
+        if ui.clickable(WidgetId("number_track", number), track).held {
             let along = ((ui.pointer().x - track.x - thumb / 2.) / (track.w - thumb).max(1.)).clamp(0., 1.);
             new = range.least + (along * (range.most - range.least) as f32).round() as i32;
         }

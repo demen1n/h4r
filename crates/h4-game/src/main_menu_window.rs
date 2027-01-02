@@ -20,11 +20,11 @@ use crate::windows::COLORS;
 /// The main menu is painted for three sizes of the screen.
 const SETS: [(&str, Vec2); 3] = [("0800", vec2(800., 600.)), ("1024", vec2(1024., 768.)), ("1280", vec2(1280., 1024.))];
 /// The buttons: their pictures, the key of their text, and what they do if they do anything.
-/// Options and the game over a network don't exist yet.
+/// The game over a network doesn't exist yet.
 const BUTTONS: [(&str, &str, Option<MenuOrder>); 5] = [
     ("New_Game", "new_game.main_menu", Some(MenuOrder::NewGame)),
     ("Load_Game", "load_game.main_menu", Some(MenuOrder::LoadGame)),
-    ("Options", "options.main_menu", None),
+    ("Options", "options.main_menu", Some(MenuOrder::Options)),
     ("Network", "multiplayer.main_menu", None),
     ("Quit", "quit.main_menu", Some(MenuOrder::Quit)),
 ];

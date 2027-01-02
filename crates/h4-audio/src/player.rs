@@ -32,8 +32,22 @@ pub struct Settings {
     pub music: f32,
 }
 
+/// What a volume in percent does to a sample, by the game's scale (`45d440`): every halving
+/// takes ten decibels away, which the ear hears as half as loud.
+fn volume(percent: u32) -> f32 {
+    match percent {
+        0 => 0.,
+        percent => gain((1000. * (percent.min(100) as f32 / 100.).log2()) as i32),
+    }
+}
+
 impl Settings {
     pub const SILENT: Settings = Settings { sound: 0., music: 0. };
+
+    /// From 0 to 100.
+    pub fn from_percent(sound: u32, music: u32) -> Settings {
+        Settings { sound: volume(sound), music: volume(music) }
+    }
 
     /// From the environment:
     /// - `H4_SOUND_VOLUME`, `H4_MUSIC_VOLUME` - percent, 100 if not given;
@@ -47,18 +61,17 @@ impl Settings {
         if var("H4_SCREENSHOT").is_some() || var("H4_MUTE").is_some_and(|v| v != "0") {
             return Settings::SILENT;
         }
-        let volume = |name: &str| match var(name) {
-            None => 1.,
+        let percent = |name: &str| match var(name) {
+            None => 100,
             Some(text) => match text.trim().trim_end_matches('%').parse::<u32>() {
-                // The ear hears half the loudness at a quarter of the power, hence the square.
-                Ok(percent) => (percent.min(100) as f32 / 100.).powi(2),
+                Ok(percent) => percent,
                 Err(_) => {
                     log::warn!("{name}: a number from 0 to 100 is expected, not {text:?}");
-                    1.
+                    100
                 }
             },
         };
-        Settings { sound: volume("H4_SOUND_VOLUME"), music: volume("H4_MUSIC_VOLUME") }
+        Settings::from_percent(percent("H4_SOUND_VOLUME"), percent("H4_MUSIC_VOLUME"))
     }
 }
 
@@ -73,12 +86,17 @@ enum Order {
     LoopVolume(u64, f32),
     EndLoop(u64),
     Music(Option<String>),
+    Volumes(Settings),
 }
 
 /// Plays sounds and music, or quietly does nothing if it can't.
 pub struct Audio {
-    /// `None`: nothing is to be heard.
+    /// `None`: nothing has to be heard yet, or nothing can be.
     orders: Option<Sender<Order>>,
+    /// Where the sounds are, while the thread hasn't been started: who wants silence needs
+    /// neither the thread nor the device.
+    waiting: Option<PathBuf>,
+    settings: Settings,
     loops: u64,
     music: Option<String>,
 }
@@ -87,20 +105,41 @@ impl Audio {
     /// Start playing sounds from the game's archives in `data_dir`. Returns at once; what
     /// goes wrong is told in the log.
     pub fn start(data_dir: &Path, settings: Settings) -> Audio {
-        if settings == Settings::SILENT {
-            return Audio::silent();
+        let mut audio = Audio { waiting: Some(data_dir.to_path_buf()), ..Audio::silent() };
+        audio.set_volumes(settings);
+        audio
+    }
+
+    /// Silent for good, whatever is set later.
+    pub fn silent() -> Audio {
+        Audio { orders: None, waiting: None, settings: Settings::SILENT, loops: 0, music: None }
+    }
+
+    /// Louder or quieter from now on. Can be called every frame.
+    pub fn set_volumes(&mut self, settings: Settings) {
+        if settings == self.settings {
+            return;
         }
+        self.settings = settings;
+        match self.waiting.take() {
+            Some(dir) => self.begin(dir),
+            None => self.order(Order::Volumes(settings)),
+        }
+    }
+
+    /// The first time that anything is to be heard. Sounds repeated since before then stay
+    /// unheard until they begin again; the music comes in.
+    fn begin(&mut self, dir: PathBuf) {
         let (orders, inbox) = channel();
-        let dir = data_dir.to_path_buf();
+        let settings = self.settings;
         let thread = std::thread::Builder::new().name("audio".into()).spawn(move || run(&dir, settings, &inbox));
         if let Err(e) = &thread {
             log::warn!("no sound: {e}");
         }
-        Audio { orders: thread.is_ok().then_some(orders), loops: 0, music: None }
-    }
-
-    pub fn silent() -> Audio {
-        Audio { orders: None, loops: 0, music: None }
+        self.orders = thread.is_ok().then_some(orders);
+        if self.music.is_some() {
+            self.order(Order::Music(self.music.clone()));
+        }
     }
 
     fn order(&self, order: Order) {
@@ -262,6 +301,7 @@ impl Worker {
                 let track = name.and_then(|name| self.track(name));
                 lock(&self.mixer).set_music(track);
             }
+            Order::Volumes(Settings { sound, music }) => lock(&self.mixer).set_volumes(sound, music),
         }
     }
 
@@ -349,12 +389,33 @@ mod tests {
     #[test]
     fn volumes_from_the_environment() {
         assert_eq!(settings(&[]), Settings { sound: 1., music: 1. });
-        assert_eq!(settings(&[("H4_SOUND_VOLUME", "50"), ("H4_MUSIC_VOLUME", "0")]), Settings { sound: 0.25, music: 0. });
+        assert_eq!(settings(&[("H4_SOUND_VOLUME", "50"), ("H4_MUSIC_VOLUME", "0")]), Settings::from_percent(50, 0));
         assert_eq!(settings(&[("H4_SOUND_VOLUME", "900"), ("H4_MUSIC_VOLUME", "loud")]), Settings { sound: 1., music: 1. });
         assert_eq!(settings(&[("H4_MUTE", "0")]), Settings { sound: 1., music: 1. });
         for quiet in [("H4_MUTE", "1"), ("H4_SCREENSHOT", "out.png")] {
             assert_eq!(settings(&[quiet, ("H4_SOUND_VOLUME", "100")]), Settings::SILENT);
         }
+    }
+
+    #[test]
+    fn percents_are_heard_as_in_the_game() {
+        assert_eq!(Settings::from_percent(100, 0), Settings { sound: 1., music: 0. });
+        // ten decibels less for every halving
+        let Settings { sound, music } = Settings::from_percent(50, 25);
+        assert!((sound - 0.316).abs() < 0.001 && (music - 0.1).abs() < 0.001, "{sound} {music}");
+    }
+
+    #[test]
+    fn the_thread_starts_when_something_is_to_be_heard() {
+        let mut audio = Audio::start(Path::new("no such folder"), Settings::SILENT);
+        audio.set_music(Some("tune"));
+        assert!(audio.orders.is_none());
+        audio.set_volumes(Settings::from_percent(50, 50));
+        assert!(audio.orders.is_some() && audio.waiting.is_none());
+        // silent for good stays so
+        let mut audio = Audio::silent();
+        audio.set_volumes(Settings::from_percent(50, 50));
+        assert!(audio.orders.is_none());
     }
 
     #[test]
@@ -443,6 +504,12 @@ mod tests {
         assert_eq!(lock(&mixer).voice_count(), 1);
         assert_eq!(listen(10), [0.5; 20]);
         assert_eq!(worker.library.complained.len(), 2);
+        listen(200);
+        // the volume of effects, and back
+        worker.obey(Order::Volumes(Settings { sound: 0.5, music: 1. }));
+        listen(1);
+        worker.obey(Order::Play(vec!["loud".into()]));
+        assert_eq!(listen(10), [0.25; 20]);
         listen(200);
 
         // the music is shorter than what is kept ready: it starts over

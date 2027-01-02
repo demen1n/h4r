@@ -68,6 +68,7 @@ use crate::hire_window::{Offer, Told};
 use crate::leave_window::Places;
 use crate::mover::Mover;
 use crate::magic_window::BOOKMARKS;
+use crate::settings::{self, Key, Settings};
 use crate::sounds::{GameSounds, MapSound, Scene, Walker, WindowSound};
 use crate::tavern_window::Guest;
 use crate::windows::{color_name, describe, gem_effect, passage_name, standing_line, town_name, Window, WindowOrder};
@@ -75,8 +76,8 @@ use crate::world::Pos;
 
 pub mod map_spells;
 
-/// How much faster than people's armies the computer's walk on screen.
-const COMPUTER_WALKS_FASTER: f32 = 4.;
+/// An army this fast, in percent, arrives in the next frame.
+const AT_ONCE: u32 = 100_000;
 
 /// Creatures for the message line: "5 pikeman, 3 squire".
 fn describe_stacks(stacks: &[Stack]) -> String {
@@ -165,10 +166,14 @@ struct Fight {
 }
 
 /// How battles are played.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy)]
 pub struct BattleSettings {
     /// The computer plays every battle, without showing it.
     pub auto: bool,
+    /// How fast what happens is shown, in percent.
+    pub speed: u32,
+    /// The cells of the field are drawn.
+    pub grid: bool,
     /// Orders come from a script: the battle screen doesn't pause for anybody to see.
     pub unattended: bool,
     /// Then the results window stays open all the same, for a screenshot of it.
@@ -236,6 +241,9 @@ pub struct Play {
     /// The first click shows the way and the second sends the army, as in the game; otherwise
     /// one click sends it and no way is ever shown.
     pub two_clicks: bool,
+    /// How fast people's and the computer's armies walk, in percent.
+    army_speed: u32,
+    enemy_speed: u32,
     /// The last thing that happened, for the status line.
     pub message: String,
     /// What the person at the screen may see.
@@ -295,8 +303,10 @@ impl Play {
             level_wanted: None,
             battle: None,
             battle_data,
-            battle_settings: BattleSettings::default(),
+            battle_settings: BattleSettings { auto: false, speed: 150, grid: false, unattended: false, show_results: false },
             two_clicks: true,
+            army_speed: 150,
+            enemy_speed: 600,
             message: String::new(),
             turn_began: false,
             heard: Vec::new(),
@@ -756,16 +766,32 @@ impl Play {
         self.pending_attack = Some((attacker, defender));
     }
 
+    /// What a person has chosen. A battle that is on screen goes on as it began.
+    pub fn use_settings(&mut self, settings: &Settings) {
+        let on = |key: Key| settings.is_on(key);
+        self.two_clicks = on(Key::ShowPath);
+        self.army_speed = settings.get(Key::ArmySpeed);
+        self.enemy_speed = settings.get(Key::EnemySpeed);
+        self.battle_settings.auto = on(Key::QuickCombat);
+        self.battle_settings.speed = settings.get(Key::CombatSpeed);
+        self.battle_settings.grid = on(Key::CombatGrid);
+    }
+
+    /// Whether the battle on screen shows its grid, if there is one.
+    pub fn battle_grid(&self) -> Option<bool> {
+        Some(self.battle.as_ref()?.screen.as_ref()?.has_grid())
+    }
+
     /// Animate the figures, start a battle once its attacker has arrived, and play it.
     pub fn update(&mut self, res: &Resources, actors: &Actors, looks: &ArmyLooks, dt: f32) {
         // battles, visits and the computer's moves change the game below
         if self.busy() {
             self.route = None;
         }
-        // people watch the armies of the computer, but needn't wait long for them
-        let hurry = if self.others_move() { COMPUTER_WALKS_FASTER } else { 1. };
+        let speed = if self.others_move() { self.enemy_speed } else { self.army_speed };
         for f in self.figures.values_mut() {
-            f.update(res, dt * hurry);
+            f.speed = if speed == settings::NOT_SHOWN { AT_ONCE } else { speed };
+            f.update(res, dt);
         }
         self.look();
         if self.changing_seats || self.level_wanted.is_some() {

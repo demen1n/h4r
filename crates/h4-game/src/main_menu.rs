@@ -46,6 +46,7 @@ pub enum MenuOrder {
     /// The buttons of the main menu.
     NewGame,
     LoadGame,
+    Options,
     Quit,
     /// A line of the list of maps, from 0.
     Choose(usize),
@@ -64,7 +65,7 @@ pub enum MenuOrder {
 }
 
 impl MenuOrder {
-    /// `newgame`, `loadgame`, `quitgame` (the buttons); in the list `map N` or `map NAME` and
+    /// `newgame`, `loadgame`, `options`, `quitgame` (the buttons); in the list `map N` or `map NAME` and
     /// `sort COLUMN` (see [`Column::parse`]), `next`; for the chosen map `human COLOR`,
     /// `difficulty N`, `guards`, `begin`; `back` in both.
     pub fn parse(s: &str) -> Option<MenuOrder> {
@@ -73,6 +74,7 @@ impl MenuOrder {
         Some(match word {
             "newgame" => MenuOrder::NewGame,
             "loadgame" => MenuOrder::LoadGame,
+            "options" => MenuOrder::Options,
             "quitgame" => MenuOrder::Quit,
             "map" => rest.parse().map_or_else(|_| MenuOrder::Find(rest.into()), MenuOrder::Choose),
             "sort" => MenuOrder::Sort(Column::parse(rest)?),
@@ -179,6 +181,7 @@ impl MainMenu {
                 system.carry_out(SystemOrder::Open(Menu::New));
             }
             (MenuPage::Title, MenuOrder::LoadGame) => system.open_files(Purpose::Load),
+            (MenuPage::Title, MenuOrder::Options) => system.open_options(),
             (MenuPage::Title, MenuOrder::Quit) => return Some(Outcome::Quit),
             // the second click on a line is like the button
             (MenuPage::Maps, MenuOrder::Choose(index)) if self.chosen == Some(index) => self.open_setup(),
@@ -244,6 +247,7 @@ impl MainMenu {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::settings::Options;
     use crate::map_list::tests::entry;
     use crate::saves::tests::saves_for;
 
@@ -257,7 +261,7 @@ mod tests {
     }
 
     fn orders(menu: &mut MainMenu, script: &str) -> Option<Outcome> {
-        let mut system = System::new(saves_for("main-menu"));
+        let mut system = System::new(saves_for("main-menu"), Options::for_test());
         script.split(';').map(|s| menu.carry_out(MenuOrder::parse(s).unwrap(), &mut system)).last().flatten()
     }
 
@@ -311,7 +315,7 @@ mod tests {
     #[test]
     fn the_buttons_open_the_windows_of_the_system() {
         let mut menu = MainMenu::new("no such folder".into(), false);
-        let mut system = System::new(saves_for("main-menu-buttons"));
+        let mut system = System::new(saves_for("main-menu-buttons"), Options::for_test());
         assert_eq!(menu.carry_out(MenuOrder::NewGame, &mut system), None);
         assert!(system.is_open());
         menu.carry_out(MenuOrder::LoadGame, &mut system);

@@ -49,22 +49,28 @@ pub struct Now<'a> {
     pub rng: &'a GlobalRandom,
 }
 
+/// A variable of the environment with a path.
+fn path_from_env(name: &str) -> Option<PathBuf> {
+    std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from)
+}
+
+/// The folder for our files, by the custom of the system.
+pub fn our_folder() -> PathBuf {
+    let home = || path_from_env("HOME").unwrap_or_default();
+    let data = if cfg!(windows) {
+        path_from_env("APPDATA").unwrap_or_default()
+    } else if cfg!(target_os = "macos") {
+        home().join("Library/Application Support")
+    } else {
+        path_from_env("XDG_DATA_HOME").unwrap_or_else(|| home().join(".local/share"))
+    };
+    data.join("h4r")
+}
+
 impl Saves {
-    /// The folder for our files, by the custom of the system; `H4_SAVES` overrides it.
+    /// The usual folder; `H4_SAVES` overrides it.
     pub fn usual() -> Saves {
-        let var = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
-        if let Some(chosen) = var("H4_SAVES") {
-            return Saves::in_folder(chosen);
-        }
-        let home = || var("HOME").unwrap_or_default();
-        let data = if cfg!(windows) {
-            var("APPDATA").unwrap_or_default()
-        } else if cfg!(target_os = "macos") {
-            home().join("Library/Application Support")
-        } else {
-            var("XDG_DATA_HOME").unwrap_or_else(|| home().join(".local/share"))
-        };
-        Saves::in_folder(data.join("h4r").join("saves"))
+        Saves::in_folder(path_from_env("H4_SAVES").unwrap_or_else(|| our_folder().join("saves")))
     }
 
     pub fn in_folder(folder: PathBuf) -> Saves {

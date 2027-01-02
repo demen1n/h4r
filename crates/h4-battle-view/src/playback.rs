@@ -34,7 +34,8 @@ use h4_rules::effects::effect;
 use h4_rules::missiles::{self, Missile};
 
 /// The combat speed setting in percent: the game's default (VA `0xa75d9c`).
-const SPEED: u32 = 150;
+/// Whoever wants another one passes time faster or slower.
+pub const SPEED: u32 = 150;
 
 /// Seconds between two moves of a missile (`3a3bc0`): 5 s / speed in percent, whole ms.
 const MISSILE_TICK: f32 = (5000 / SPEED) as f32 / 1000.;

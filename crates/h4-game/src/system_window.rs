@@ -12,6 +12,7 @@ use macroquad::prelude::*;
 
 use crate::leave_window::draw_frame;
 use crate::map_panel::scrolled_to;
+use crate::settings_window::SettingsWindow;
 use crate::saves::{Entry, LAST_TURN, QUICK, THIS_TURN};
 use crate::system::{Files, Item, Menu, Page, Purpose, Question, System, SystemOrder};
 use crate::texts::Texts;
@@ -53,6 +54,7 @@ pub struct SystemWindow {
     bar: Scrollbar,
     flags: Layers,
     difficulties: Layers,
+    settings: SettingsWindow,
     texts: Texts,
     /// The first line of the list on screen.
     first: usize,
@@ -119,6 +121,7 @@ impl SystemWindow {
             bar: Scrollbar::load(res)?,
             flags: Layers::load(res, "icons.flags.55")?,
             difficulties: Layers::load(res, "icons.difficulty_60")?,
+            settings: SettingsWindow::load(res)?,
             texts: Texts::load(res)?,
             first: 0,
             chosen: None,
@@ -149,6 +152,7 @@ impl SystemWindow {
                 self.show_menu(*menu, button(*menu), fonts, covered, ui, &mut orders);
             }
             Some(Page::Files(files)) => self.show_files(files, fonts, covered, ui, &mut orders),
+            Some(Page::Options(_)) => self.settings.show(&system.options, &self.texts, fonts, covered, ui, &mut orders),
             Some(Page::Scenario) => self.show_scenario(game, fonts, covered, ui, &mut orders),
             None => {}
         }

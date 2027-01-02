@@ -17,7 +17,7 @@
 |---|---|---|
 | `new_game` | `new_game.main_menu` | свиток `36e6d0` |
 | `load_game` | `load_game.main_menu` | окно загрузки |
-| `options` | `options.main_menu` | свиток: установки, рекорды, авторы, ролик (по ключам `main_menu_*.misc`; код не читан) |
+| `options` | `options.main_menu` | свиток: установки, рекорды, авторы, ролик (по ключам `main_menu_*.misc`; код не читан). У нас — сразу окно настроек (`system_menu.md`) |
 | `network` | `multiplayer.main_menu` | сетевая игра |
 | `quit` | `quit.main_menu` | выход |
 
