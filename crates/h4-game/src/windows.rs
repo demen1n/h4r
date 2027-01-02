@@ -35,6 +35,7 @@ use crate::eyes::Eyes;
 use crate::fonts::Fonts;
 use crate::hire_window::{draw_told, told_closed, HireWindow, Offer, Told};
 use crate::magic_window::MagicWindow;
+use crate::market_window::{Counter, MarketWindow};
 use crate::minimap::Minimap;
 use crate::portraits::{PortraitSize, Portraits};
 use crate::skill_window::SkillWindow;
@@ -97,6 +98,8 @@ pub enum Window {
     Heal { army: ArmyId, slot: usize, spell: u8 },
     /// What the mage guild of a town teaches.
     Guild { town: ObjectId, page: usize },
+    /// The marketplace, or a trading post of the map.
+    Market(Counter),
     /// Who can be hired in the tavern of a town.
     Tavern { town: ObjectId, guest: Guest },
     /// The game is over; without a team nobody has won.
@@ -109,6 +112,7 @@ impl Window {
         match *self {
             Window::Buildings { town } | Window::Guild { town, .. } | Window::Tavern { town, .. } | Window::Vortex { town } => Some(town),
             Window::Troops { town, .. } | Window::HireAll { town, .. } => Some(town),
+            Window::Market(Counter { town, .. }) => town,
             Window::Hire(Offer { object, .. }) => matches!(state.object(object)?.content, Content::Town(_)).then_some(object),
             _ => None,
         }
@@ -127,7 +131,8 @@ pub enum WindowOrder {
     /// The window with all dwellings of the town, or the one of this dwelling.
     HireAll,
     OpenDwelling(usize),
-    /// Everybody from all dwellings that there is room and money for.
+    /// Everybody from all dwellings that there is room and money for; in the market, as much as
+    /// can be paid for.
     HireMost,
     /// A member of the player's army goes to the other one or into the garrison, to its own kind
     /// or else into the first empty slot; or one of them comes to the army.
@@ -141,7 +146,7 @@ pub enum WindowOrder {
     DivideNext,
     /// Ask how many creatures go.
     Divide { from: Place, to: Place },
-    /// So many are to be at the new place, or to be hired.
+    /// So many are to be at the new place, or to be hired, or so many steps of the market's rate.
     Amount(i32),
     /// Yes to the open question.
     Agree,
@@ -176,6 +181,9 @@ pub enum WindowOrder {
     Spells,
     Tavern,
     Vortex,
+    /// In the market: this material is given, or wanted.
+    Sell(usize),
+    Buy(usize),
     /// In the tavern: the hero shown is hired, or one of the other gender is shown.
     HireHero,
     OtherGender,
@@ -222,6 +230,7 @@ pub struct WindowArt {
     encounter: EncounterWindow,
     town: TownWindow,
     hire: HireWindow,
+    market: MarketWindow,
 }
 
 /// What windows are drawn with and from.
@@ -272,6 +281,7 @@ impl WindowArt {
             encounter: EncounterWindow::load(res)?,
             town: TownWindow::load(res)?,
             hire: HireWindow::load(res)?,
+            market: MarketWindow::load(res)?,
         })
     }
 
@@ -280,7 +290,7 @@ impl WindowArt {
     pub fn show(&mut self, window: Window, scene: &Scene, minimap: &mut Minimap, ui: &mut Ui) -> Option<WindowOrder> {
         // the windows of a town lie over it
         if let Some(town) = window.within_town(scene.state) {
-            let purse_twice = matches!(window, Window::Buildings { .. } | Window::HireAll { .. } | Window::Hire(_));
+            let purse_twice = matches!(window, Window::Buildings { .. } | Window::HireAll { .. } | Window::Hire(_) | Window::Market(_));
             self.town.draw_behind(town, !purse_twice, &mut self.rows, scene, &mut self.portraits, minimap, ui.screen);
         }
         let corner = ((ui.screen.size - SIZE) / 2.).max(Vec2::ZERO).floor();
@@ -309,6 +319,7 @@ impl WindowArt {
                 self.magic.show_book((army, slot), (bookmark, page), scene, ui)
             }
             Window::Tavern { town, guest } => self.tavern.show(town, guest, scene, &mut self.portraits, ui),
+            Window::Market(counter) => self.market.show(counter, scene, self.army.texts(), ui),
             Window::Guild { town, page } => self.magic.show_guild(town, page, scene, ui),
             Window::Gem { army, gem, .. } => {
                 let title = format!("{}: which hero?", gem_effect(gem));

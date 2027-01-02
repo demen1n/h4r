@@ -40,6 +40,7 @@ pub enum Choice {
     Quit,
     /// What the map is about.
     Scenario,
+    Marketplace,
     Options,
     /// To the list of maps.
     NewScenario,
@@ -67,7 +68,7 @@ const GAME_ITEMS: [Item; 11] = [
     item("scenario_information", Some(KeyCode::I), Some(Choice::Scenario)),
     item("kingdom_overview", Some(KeyCode::K), None),
     item("quests", Some(KeyCode::Q), None),
-    item("marketplace", Some(KeyCode::M), None),
+    item("marketplace", Some(KeyCode::M), Some(Choice::Marketplace)),
     item("thieves_guild", Some(KeyCode::G), None),
     item("trade", Some(KeyCode::R), None),
     item("view_world", Some(KeyCode::V), None),
@@ -203,6 +204,8 @@ pub enum Deed {
     /// Away from this game, to the list of maps or to the main menu.
     NewScenario,
     MainMenu,
+    /// Trade: a window of the game, not of the menus.
+    Marketplace,
     Quit,
 }
 
@@ -344,6 +347,10 @@ impl System {
             Choice::Restart => self.question = Some(Question::Restart),
             Choice::Quit => self.question = Some(Question::Quit),
             Choice::Scenario => self.page = Some(Page::Scenario),
+            Choice::Marketplace => {
+                self.close();
+                return Some(Deed::Marketplace);
+            }
             Choice::Options => self.open_options(),
             Choice::NewScenario if !self.in_game => return Some(Deed::NewScenario),
             Choice::NewScenario => self.question = Some(Question::NewScenario),
@@ -501,6 +508,13 @@ mod tests {
         assert!(matches!(system.question(), Some(Question::Notice(_))));
         assert_eq!(orders(&mut system, &format!("yes;file {old};confirm")), None);
         assert_eq!(orders(&mut system, "yes"), Some(Deed::Load(system.saves.path("old"))));
+    }
+
+    #[test]
+    fn the_marketplace_closes_the_menu() {
+        let mut system = system("market");
+        assert_eq!(orders(&mut system, "gamemenu;item marketplace"), Some(Deed::Marketplace));
+        assert!(!system.is_open());
     }
 
     #[test]

@@ -2,8 +2,8 @@
 //! original's panels (#114, #115) for now.
 
 use h4_formats::archive::Resources;
-use h4_ui::TextFont;
-use macroquad::prelude::Color;
+use h4_ui::{Ink, Screen, TextFont};
+use macroquad::prelude::{Color, Rect};
 
 /// Behind text that lies over a picture.
 pub const BAND: Color = Color::new(0., 0., 0., 0.55);
@@ -23,5 +23,14 @@ impl Fonts {
             title: TextFont::load(res, "prose_antique.20")?,
             text: TextFont::load(res, "prose_antique.16")?,
         })
+    }
+}
+
+/// One line in the middle of its place, in a font of this height, or a smaller one if the place
+/// is too narrow for it. `fonts`: the largest first.
+pub fn write_fitting(fonts: &[TextFont], screen: &Screen, text: &str, place: Rect, height: f32, ink: Ink) {
+    let fits = |font: &&TextFont| font.line_height() <= height + 2. && font.width(text) <= place.w;
+    if let Some(font) = fonts.iter().find(fits).or(fonts.last()) {
+        font.draw_centered(screen, text, place, ink);
     }
 }
