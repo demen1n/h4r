@@ -195,8 +195,11 @@ impl MainMenuWindow {
         }
         // whose game it is; in the lower left corner whatever the window
         if let Some(place) = layers.place("Copywright_Text") {
-            let at = Rect::new(place.x, screen.size.y - (SETS[number].1.y - place.y), place.w, place.h);
-            self.small.draw_in(&screen, self.texts.get("x2_copyright.main_menu"), at, Align::Left, Ink::light(WHITE));
+            let text = self.texts.get("x2_copyright.main_menu");
+            // the Russian text is a line longer than its place, and grows upwards
+            let height = (self.small.lines(text, place.w) as f32 * self.small.line_height()).max(place.h);
+            let bottom = screen.size.y - (SETS[number].1.y - place.bottom());
+            self.small.draw_in(&screen, text, Rect::new(place.x, bottom - height, place.w, height), Align::Left, Ink::light(WHITE));
         }
     }
 
@@ -217,8 +220,7 @@ impl MainMenuWindow {
             orders.push(MenuOrder::Sort(Column::Name));
         }
         let ink = if look == ButtonLook::Released { Ink::PLAIN } else { Ink { color: POINTED_TEXT, shadow: None } };
-        let name = self.texts.help("file_open", "scenarios").map_or("", |help| &help.name);
-        fonts.title.draw_centered(&screen, name, title, ink);
+        fonts.title.draw_centered(&screen, self.help("scenarios"), title, ink);
         for (i, (name, column)) in COLUMNS.iter().enumerate() {
             let (look, clicked) = press(ui, ("sort", i), place(&format!("{name}_Released")), true, covered);
             let picture = match (look, name) {
@@ -287,7 +289,7 @@ impl MainMenuWindow {
         let mut button = |name: &'static str, text: &str, order: MenuOrder, enabled: bool| {
             self.large_button(place(name).point(), name, text, enabled, covered, fonts, ui, || orders.push(order));
         };
-        button("Back_Button", self.texts.get("scene_info_back.misc"), MenuOrder::Back, true);
+        button("Back_Button", self.help("cancel"), MenuOrder::Back, true);
         button("Begin_Button", self.texts.get("new_map_next.misc"), MenuOrder::Next, menu.map().is_some());
         if covered || maps.is_empty() {
             return;
@@ -340,7 +342,7 @@ impl MainMenuWindow {
         let corner = middle_of(window, &screen);
         let place = |name: &str| window.place(name).unwrap_or_default().offset(corner);
         window.draw(&screen, "background", corner);
-        for (name, key) in [("Color_Title", "color.new_game"), ("Name_Title", "name.new_game"), ("Team_Title", "new_map_team.misc")] {
+        for (name, key) in [("Color_Title", "color.new_game"), ("Alignment_Title", "alignment.new_game"), ("Name_Title", "name.new_game"), ("Team_Title", "new_map_team.misc")] {
             self.small.draw_centered(&screen, self.texts.get(key), place(name), Ink::PLAIN);
         }
         let Some(map) = menu.map() else { return };
@@ -398,9 +400,8 @@ impl MainMenuWindow {
         let mut button = |name: &'static str, text: &str, order: MenuOrder, enabled: bool| {
             self.large_button(place(name).point(), name, text, enabled, covered, fonts, ui, || orders.push(order));
         };
-        button("Back_Button", self.texts.get("scene_info_back.misc"), MenuOrder::Back, true);
-        let begin = self.texts.help("file_open", "begin").map_or("begin", |help| &help.name);
-        button("Begin_Button", begin, MenuOrder::Begin, menu.is_ready());
+        button("Back_Button", self.help("cancel"), MenuOrder::Back, true);
+        button("Begin_Button", self.help("begin"), MenuOrder::Begin, menu.is_ready());
     }
 
     /// One color: its flag with the sign of its towns, who plays it, and its team.
@@ -454,6 +455,11 @@ impl MainMenuWindow {
         if clicked {
             act();
         }
+    }
+
+    /// What the game calls an element of these windows.
+    fn help(&self, element: &'static str) -> &str {
+        self.texts.help("file_open", element).map_or(element, |help| &help.name)
     }
 
     /// A text in the usual font, or in a smaller one if it is long.
@@ -533,7 +539,7 @@ mod tests {
             has("dialog.new_game", &[&format!("Map_{line}")]);
         }
         let setup = [
-            "background", "Color_Title", "Name_Title", "Team_Title", "Player_1", "Player_6", "Player_Background", "Player_Flag", "Player_Name",
+            "background", "Color_Title", "Alignment_Title", "Name_Title", "Team_Title", "Player_1", "Player_6", "Player_Background", "Player_Flag", "Player_Name",
             "human_checkbox", "Team_Flag", "victory_loss_Condition", "Map_Description", "Creature_Guard_Released", "Creature_Guard_Highlighted_Pressed",
             "creature_guard_text", "Player_Difficulty", "Player_Difficulty_Box", "Difficulty_Text", "Left_Released", "Right_Disabled", "Turn_Duration", "Back_Button", "Begin_Button",
         ];
@@ -545,13 +551,13 @@ mod tests {
         has("icons.flags.38", &["Random", "team_1", "team_6"]);
         has("button.checkbox", &["Released", "Highlighted", "Pressed", "Highlighted_Pressed", "Disabled"]);
         let keys = [
-            "x2_copyright.main_menu", "color.new_game", "name.new_game", "player.new_game", "computer.new_game", "new_map_team.misc", "new_map_next.misc",
-            "new_map_win_condition.misc", "new_map_loss_condition.misc", "new_map_guards_move.misc", "new_map_turn_length_11.misc", "scene_info_back.misc",
+            "x2_copyright.main_menu", "color.new_game", "alignment.new_game", "name.new_game", "player.new_game", "computer.new_game", "new_map_team.misc", "new_map_next.misc",
+            "new_map_win_condition.misc", "new_map_loss_condition.misc", "new_map_guards_move.misc", "new_map_turn_length_11.misc", 
         ];
         for key in keys.into_iter().chain(BUTTONS.iter().map(|&(_, key, _)| key)) {
             assert_ne!(texts.get(key), key, "no text {key}");
         }
-        for element in ["scenarios", "begin"] {
+        for element in ["scenarios", "begin", "cancel"] {
             assert!(texts.help("file_open", element).is_some(), "{element}");
         }
     }

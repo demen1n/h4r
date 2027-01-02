@@ -592,8 +592,10 @@ async fn main_menu(menu: &mut MainMenu, art: &mut MainMenuWindow, common: Common
         let mut input = Input::read();
         let mut menu_orders = std::mem::take(&mut clicked);
         let mut system_orders = std::mem::take(&mut clicked_in_system);
-        idle = if orders.is_empty() && menu_orders.is_empty() && system_orders.is_empty() { idle + 1 } else { 0 };
-        match orders.pop() {
+        // a script waits until the last click has done its work and shows
+        let order = if menu_orders.is_empty() && system_orders.is_empty() { orders.pop() } else { None };
+        idle = if orders.is_empty() && order.is_none() { idle + 1 } else { 0 };
+        match order {
             Some(Order::Mouse(x, y)) => {
                 scripted_mouse = Some(vec2(x as f32, y as f32));
                 (input.pressed, input.released) = (true, true);
