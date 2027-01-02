@@ -16,3 +16,4 @@ h4-ui = { path = "../h4-ui" }
 h4-battle-view = { path = "../h4-battle-view" }
 h4-state = { path = "../h4-state" }
 macroquad = "0.4"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }

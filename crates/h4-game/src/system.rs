@@ -1,0 +1,471 @@
+//! The menus of the adventure map and what they lead to: saving, loading, beginning again and
+//! leaving. Here is only what is open and what an order does to it; the pictures and the mouse
+//! are in [`crate::system_window`].
+//!
+//! Every click and key becomes a [`SystemOrder`], the same as one from a script. What changes
+//! the game itself comes out as a [`Deed`], and the main loop does it.
+
+use std::path::PathBuf;
+
+use macroquad::prelude::KeyCode;
+
+use crate::saves::{can_be_in_name, check_name, Entry, Saves, LONGEST_NAME};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Menu {
+    System,
+    Game,
+}
+
+/// A line of a menu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Item {
+    /// Its text in `strings.Text`; scripts call it so too.
+    pub key: &'static str,
+    /// The letter in `strings.Text` (`<key>.hot_keys`).
+    pub letter: Option<KeyCode>,
+    /// `None`: what it is for doesn't exist here yet.
+    pub choice: Option<Choice>,
+}
+
+/// What the lines of the menus do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Choice {
+    Load,
+    Save,
+    Restart,
+    Quit,
+    Scenario,
+}
+
+const fn item(key: &'static str, letter: Option<KeyCode>, choice: Option<Choice>) -> Item {
+    Item { key, letter, choice }
+}
+
+/// In the order of the exe (`4a5ca0`). There is one more, "retire", only among several people.
+const SYSTEM_ITEMS: [Item; 8] = [
+    item("new_scenario", Some(KeyCode::N), None),
+    item("new_campaign", Some(KeyCode::C), None),
+    item("load_game", Some(KeyCode::L), Some(Choice::Load)),
+    item("save_game", Some(KeyCode::S), Some(Choice::Save)),
+    item("restart_game", Some(KeyCode::R), Some(Choice::Restart)),
+    item("options", Some(KeyCode::O), None),
+    item("main_menu", Some(KeyCode::M), None),
+    item("quit", Some(KeyCode::X), Some(Choice::Quit)),
+];
+
+/// The same for the game menu (`4ba490`).
+const GAME_ITEMS: [Item; 11] = [
+    item("scenario_information", Some(KeyCode::I), Some(Choice::Scenario)),
+    item("kingdom_overview", Some(KeyCode::K), None),
+    item("quests", Some(KeyCode::Q), None),
+    item("marketplace", Some(KeyCode::M), None),
+    item("thieves_guild", Some(KeyCode::G), None),
+    item("trade", Some(KeyCode::R), None),
+    item("view_world", Some(KeyCode::V), None),
+    item("view_puzzle", Some(KeyCode::P), None),
+    item("dig_treasure", Some(KeyCode::D), None),
+    item("view_caravans", Some(KeyCode::A), None),
+    item("replay_turn", Some(KeyCode::L), None),
+];
+
+impl Menu {
+    pub fn items(self) -> &'static [Item] {
+        match self {
+            Menu::System => &SYSTEM_ITEMS,
+            Menu::Game => &GAME_ITEMS,
+        }
+    }
+}
+
+/// What the list of saved games is open for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Purpose {
+    Load,
+    Save,
+    SaveAndQuit,
+}
+
+/// The window with the list of saved games.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Files {
+    pub purpose: Purpose,
+    pub entries: Vec<Entry>,
+    /// A line of the list.
+    pub chosen: Option<usize>,
+    /// The name to save under, as far as it is typed.
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Page {
+    Menu(Menu),
+    Files(Files),
+    /// What the map is about and how it is won.
+    Scenario,
+}
+
+/// What has to be answered first. It lies over the page.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Question {
+    /// There is a saved game with this name.
+    Overwrite { name: String, quit: bool },
+    Delete(String),
+    /// The game that is being played will be lost.
+    Load(String),
+    Restart,
+    /// Besides yes and no one can save first.
+    Quit,
+    /// Nothing to answer: something has gone wrong.
+    Notice(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SystemOrder {
+    Open(Menu),
+    /// A line of the open menu, by its key.
+    Item(String),
+    /// A line of the list of saved games, from 0.
+    File(usize),
+    /// The whole name to save under.
+    Name(String),
+    /// A letter is added to the name, or the last one goes.
+    Type(char),
+    Erase,
+    /// Save or load what is chosen.
+    Confirm,
+    /// Ask whether to delete the chosen file.
+    Delete,
+    Answer(bool),
+    /// Instead of an answer to [`Question::Quit`].
+    SaveAndQuit,
+    /// Away with the question, or else back to the game.
+    Close,
+}
+
+impl SystemOrder {
+    /// `system` and `gamemenu` (the two menus), `item KEY` (of the open one, such as
+    /// `item save_game`), `file N`, `name TEXT`, `confirm`, `delete`, `savequit`. `yes`, `no` and
+    /// `close` are the same words as elsewhere, see [`System::answer`].
+    pub fn parse(s: &str) -> Option<SystemOrder> {
+        let (word, rest) = s.trim().split_once(' ').unwrap_or((s.trim(), ""));
+        let rest = rest.trim();
+        match word {
+            "system" => Some(SystemOrder::Open(Menu::System)),
+            "gamemenu" => Some(SystemOrder::Open(Menu::Game)),
+            "item" => Some(SystemOrder::Item(rest.to_string())),
+            "file" => rest.parse().ok().map(SystemOrder::File),
+            "name" => Some(SystemOrder::Name(rest.to_string())),
+            "confirm" => Some(SystemOrder::Confirm),
+            "delete" => Some(SystemOrder::Delete),
+            "savequit" => Some(SystemOrder::SaveAndQuit),
+            _ => None,
+        }
+    }
+}
+
+/// What is to be done with the game itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Deed {
+    Save { name: String, quit: bool },
+    Load(PathBuf),
+    Restart,
+    Quit,
+}
+
+/// What is open over the map, if anything.
+pub struct System {
+    pub saves: Saves,
+    page: Option<Page>,
+    question: Option<Question>,
+}
+
+impl System {
+    pub fn new(saves: Saves) -> System {
+        System { saves, page: None, question: None }
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.page.is_some()
+    }
+
+    /// A name is being typed.
+    pub fn is_naming(&self) -> bool {
+        matches!(&self.page, Some(Page::Files(files)) if files.saves())
+    }
+
+    pub fn page(&self) -> Option<&Page> {
+        self.page.as_ref()
+    }
+
+    pub fn question(&self) -> Option<&Question> {
+        self.question.as_ref()
+    }
+
+    /// Back to the game.
+    pub fn close(&mut self) {
+        (self.page, self.question) = (None, None);
+    }
+
+    /// Say that something has gone wrong; what was open stays below.
+    pub fn tell(&mut self, notice: String) {
+        log::warn!("{notice}");
+        self.question = Some(Question::Notice(notice));
+    }
+
+    /// An order changes what is open; what it does to the game is returned. A question has to
+    /// be answered before anything else.
+    pub fn carry_out(&mut self, order: SystemOrder) -> Option<Deed> {
+        if let Some(question) = self.question.take() {
+            return self.answer(question, order);
+        }
+        match order {
+            SystemOrder::Open(menu) => self.page = Some(Page::Menu(menu)),
+            SystemOrder::Close => self.close(),
+            SystemOrder::Item(key) => self.choose(&key),
+            order => {
+                if let Some(Page::Files(files)) = &mut self.page {
+                    self.question = files.carry_out(order);
+                    // nothing to ask: a new name
+                    if let Some(Question::Overwrite { name, quit }) = self.question.take_if(|q| q.is_needless(&self.saves)) {
+                        return Some(Deed::Save { name, quit });
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    fn answer(&mut self, question: Question, order: SystemOrder) -> Option<Deed> {
+        let yes = match order {
+            SystemOrder::Answer(yes) => yes,
+            SystemOrder::Close => false,
+            SystemOrder::SaveAndQuit if question == Question::Quit => {
+                self.open_files(Purpose::SaveAndQuit);
+                return None;
+            }
+            _ => {
+                self.question = Some(question); // still open
+                return None;
+            }
+        };
+        if !yes {
+            return None;
+        }
+        match question {
+            Question::Overwrite { name, quit } => Some(Deed::Save { name, quit }),
+            Question::Load(name) => Some(Deed::Load(self.saves.path(&name))),
+            Question::Restart => Some(Deed::Restart),
+            Question::Quit => Some(Deed::Quit),
+            Question::Delete(name) => {
+                let deleted = self.saves.delete(&name);
+                if let Some(Page::Files(files)) = &mut self.page {
+                    files.entries = self.saves.list();
+                    files.chosen = None;
+                }
+                if let Err(e) = deleted {
+                    self.tell(e);
+                }
+                None
+            }
+            Question::Notice(_) => None,
+        }
+    }
+
+    /// A line of the open menu.
+    fn choose(&mut self, key: &str) {
+        let Some(Page::Menu(menu)) = self.page else { return };
+        let Some(choice) = menu.items().iter().find(|item| item.key == key).and_then(|item| item.choice) else {
+            log::warn!("{key:?} is not in this menu or doesn't work yet");
+            return;
+        };
+        match choice {
+            Choice::Load => self.open_files(Purpose::Load),
+            Choice::Save => self.open_files(Purpose::Save),
+            Choice::Restart => self.question = Some(Question::Restart),
+            Choice::Quit => self.question = Some(Question::Quit),
+            Choice::Scenario => self.page = Some(Page::Scenario),
+        }
+    }
+
+    fn open_files(&mut self, purpose: Purpose) {
+        let entries = self.saves.list();
+        self.page = Some(Page::Files(Files { purpose, entries, chosen: None, name: String::new() }));
+    }
+}
+
+impl Question {
+    /// There is nothing to overwrite after all.
+    fn is_needless(&self, saves: &Saves) -> bool {
+        matches!(self, Question::Overwrite { name, .. } if !saves.exists(name))
+    }
+}
+
+impl Files {
+    pub fn saves(&self) -> bool {
+        self.purpose != Purpose::Load
+    }
+
+    /// Whether the button to save or to load does anything.
+    pub fn is_ready(&self) -> bool {
+        match self.purpose {
+            Purpose::Load => self.chosen_entry().is_some_and(|entry| entry.about.is_ok()),
+            Purpose::Save | Purpose::SaveAndQuit => check_name(&self.name).is_ok(),
+        }
+    }
+
+    pub fn chosen_entry(&self) -> Option<&Entry> {
+        self.entries.get(self.chosen?)
+    }
+
+    /// What has to be asked now.
+    fn carry_out(&mut self, order: SystemOrder) -> Option<Question> {
+        match order {
+            // the second click on a line is like the button
+            SystemOrder::File(index) if self.chosen == Some(index) => return self.confirm(),
+            SystemOrder::File(index) => {
+                self.chosen = Some(index).filter(|&i| i < self.entries.len());
+                // the game's own saves are not for overwriting
+                if let Some(entry) = self.chosen_entry().filter(|entry| check_name(&entry.name).is_ok()) {
+                    self.name = entry.name.clone();
+                }
+            }
+            SystemOrder::Name(name) if self.saves() => self.name = name,
+            SystemOrder::Type(c) if self.saves() && can_be_in_name(c) && self.name.chars().count() < LONGEST_NAME => self.name.push(c),
+            SystemOrder::Erase => {
+                self.name.pop();
+            }
+            SystemOrder::Delete => return self.chosen_entry().map(|entry| Question::Delete(entry.name.clone())),
+            SystemOrder::Confirm => return self.confirm(),
+            _ => {}
+        }
+        None
+    }
+
+    fn confirm(&self) -> Option<Question> {
+        if self.saves() {
+            let quit = self.purpose == Purpose::SaveAndQuit;
+            return Some(match check_name(&self.name) {
+                Ok(()) => Question::Overwrite { name: self.name.clone(), quit },
+                Err(e) => Question::Notice(format!("Not saved: {e}.")),
+            });
+        }
+        let entry = self.chosen_entry()?;
+        Some(match &entry.about {
+            Ok(_) => Question::Load(entry.name.clone()),
+            Err(e) => Question::Notice(format!("{}: {e}.", entry.name)),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::saves::tests::{saves_for, write};
+    use crate::saves::THIS_TURN;
+
+    /// A folder with one good game of day 7 and one file that isn't a game.
+    fn system(test: &str) -> System {
+        let saves = saves_for(test);
+        write(&saves, "old", 7);
+        std::fs::write(saves.path("broken"), "{").unwrap();
+        System::new(saves)
+    }
+
+    /// Orders as a script writes them; what the last one does to the game.
+    fn orders(system: &mut System, script: &str) -> Option<Deed> {
+        script.split(';').map(|s| {
+            let order = match s {
+                "yes" | "no" => SystemOrder::Answer(s == "yes"),
+                "close" => SystemOrder::Close,
+                s => SystemOrder::parse(s).unwrap(),
+            };
+            system.carry_out(order)
+        }).last().flatten()
+    }
+
+    /// The line of the list with this name.
+    fn line(system: &System, name: &str) -> usize {
+        let Some(Page::Files(files)) = system.page() else { panic!("no list is open") };
+        files.entries.iter().position(|e| e.name == name).unwrap()
+    }
+
+    #[test]
+    fn saving_asks_only_before_overwriting() {
+        let mut system = system("overwrite");
+        let save = |name: &str, quit| Some(Deed::Save { name: name.into(), quit });
+        assert_eq!(orders(&mut system, "system;item save_game;name new one;confirm"), save("new one", false));
+        // the page stays until the game has been saved
+        assert!(system.is_open());
+        assert_eq!(orders(&mut system, "name old;confirm"), None);
+        assert_eq!(system.question(), Some(&Question::Overwrite { name: "old".into(), quit: false }));
+        assert_eq!(orders(&mut system, "no"), None);
+        assert_eq!(orders(&mut system, "confirm;yes"), save("old", false));
+        // a bad name and one of the game's own are refused
+        for name in ["../old", "", THIS_TURN] {
+            assert_eq!(orders(&mut system, &format!("name {name};confirm")), None);
+            assert!(matches!(system.question(), Some(Question::Notice(_))), "{name}");
+            orders(&mut system, "close");
+        }
+        assert!(system.is_open(), "only the notice was closed");
+        orders(&mut system, "close");
+        assert!(!system.is_open());
+    }
+
+    #[test]
+    fn names_are_typed() {
+        let mut system = system("typing");
+        orders(&mut system, "system;item save_game");
+        for c in "Бой/\u{8}1!".chars() {
+            system.carry_out(SystemOrder::Type(c));
+        }
+        system.carry_out(SystemOrder::Erase);
+        assert_eq!(system.carry_out(SystemOrder::Confirm), Some(Deed::Save { name: "Бой1".into(), quit: false }));
+    }
+
+    #[test]
+    fn loading_asks_first_and_refuses_broken_files() {
+        let mut system = system("load");
+        assert_eq!(orders(&mut system, "system;item load_game;confirm"), None);
+        assert_eq!(system.question(), None, "nothing is chosen");
+        let (old, broken) = (line(&system, "old"), line(&system, "broken"));
+        assert_eq!(orders(&mut system, &format!("file {broken};confirm")), None);
+        assert!(matches!(system.question(), Some(Question::Notice(_))));
+        assert_eq!(orders(&mut system, &format!("yes;file {old};confirm")), None);
+        assert_eq!(orders(&mut system, "yes"), Some(Deed::Load(system.saves.path("old"))));
+    }
+
+    #[test]
+    fn files_are_deleted_after_a_question() {
+        let mut system = system("delete");
+        orders(&mut system, "system;item load_game");
+        let broken = line(&system, "broken");
+        orders(&mut system, &format!("file {broken};delete;no"));
+        assert!(system.saves.exists("broken"));
+        orders(&mut system, "delete;yes");
+        assert!(!system.saves.exists("broken") && system.saves.exists("old"));
+        assert_eq!(line(&system, "old"), 0);
+    }
+
+    #[test]
+    fn leaving_and_beginning_again_are_asked_about() {
+        let mut system = system("quit");
+        assert_eq!(orders(&mut system, "system;item quit"), None);
+        assert_eq!(orders(&mut system, "no"), None);
+        assert_eq!(orders(&mut system, "item quit;yes"), Some(Deed::Quit));
+        assert_eq!(orders(&mut system, "item quit;savequit;name last;confirm"), Some(Deed::Save { name: "last".into(), quit: true }));
+        assert_eq!(orders(&mut system, "close;system;item restart_game"), None);
+        assert_eq!(orders(&mut system, "yes"), Some(Deed::Restart));
+        // what we don't have yet does nothing
+        assert_eq!(orders(&mut system, "item options"), None);
+        assert_eq!((system.page(), system.question()), (Some(&Page::Menu(Menu::System)), None));
+    }
+
+    #[test]
+    fn letters_of_a_menu_are_different() {
+        for menu in [Menu::System, Menu::Game] {
+            let letters: Vec<_> = menu.items().iter().filter_map(|item| item.letter).collect();
+            assert!((1..letters.len()).all(|i| !letters[..i].contains(&letters[i])), "{menu:?}");
+        }
+    }
+}
