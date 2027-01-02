@@ -1560,3 +1560,39 @@ async fn main() {
         next_frame().await;
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_the_environment_asks_for_begins_without_the_menu() {
+        let with = |set: &'static str, menu| starts_at_once(move |name| name == set, menu);
+        assert!(!with("", None));
+        assert!(!with("H4_FOG", None), "only says how the game looks");
+        for name in ["H4_MAP", "H4_LOAD", "H4_ORDERS", "H4_SCREENSHOT", "H4_START", "H4_SEED", "H4_HUMANS"] {
+            assert!(with(name, None), "{name}");
+            assert!(!with(name, Some("1")), "{name}");
+        }
+    }
+
+    #[test]
+    fn people_play_the_colors_asked_for() {
+        let map = map_list::tests::entry("map", 76, &[false, true, true], &[1, 2, 4]).header;
+        assert_eq!(human_colors(&map, None), Ok(vec![1]));
+        assert_eq!(human_colors(&map, Some("all")), Ok(vec![1, 2]));
+        assert_eq!(human_colors(&map, Some("2")), Ok(vec![2]));
+        assert!(human_colors(&map, Some("0")).is_err() && human_colors(&map, Some("")).is_err());
+    }
+
+    /// The words of the main menu don't hide those of the game, nor the other way round.
+    #[test]
+    fn orders_of_the_menu_are_understood() {
+        let menu = ["newgame", "loadgame", "quitgame", "map 3", "map Beyond the lake", "sort size", "next", "back", "human 1", "difficulty 2", "guards", "begin"];
+        for order in menu {
+            assert!(matches!(Order::parse(order), Some(Order::Menu(_))), "{order}");
+        }
+        assert_eq!(Order::parse("mainmenu"), Some(Order::Window(WindowOrder::MainMenu)));
+        assert_eq!(Order::parse("sort colour"), None);
+    }
+}
