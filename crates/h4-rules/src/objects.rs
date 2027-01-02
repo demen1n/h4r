@@ -6,17 +6,20 @@
 //! ([`crate::movement::MoveEvent::Entered`]). If somebody hostile guards it, there is a
 //! battle first; the winner calls [`visit`] again.
 //!
-//! Those that teach are in [`crate::teachers`], those that help for a while in
-//! [`crate::bonuses`]. Not here yet: everything else one can visit (temples, towers...).
+//! Those that teach are in [`crate::teachers`] and [`crate::academies`], those that help for a
+//! while in [`crate::bonuses`], those that give back spell points in [`crate::mana`]. Not here
+//! yet: everything else one can visit (the sphinx, quests...).
 
 use h4_state::army::{Army, ArmyId, Boost, Hero, Skill, Slot};
 use h4_state::map::{Content, Gem, ObjectId};
 use h4_state::{Color, GameState, Pos, Resources};
 
+use crate::academies;
 use crate::magic;
+use crate::mana;
 use crate::artifact_effects::{worn_effects, Does};
 use crate::banks;
-use crate::bonuses;
+use crate::bonuses::{self, Prayer};
 use crate::battle::outcome::{give_experience, HeroGain};
 use crate::equipment;
 use crate::hero_stats::skill;
@@ -61,6 +64,16 @@ pub enum VisitEvent {
     /// A library or a veterans' guild: [`teachers::attend_school`] with each hero the player
     /// pays for.
     SchoolChoice { object: ObjectId },
+    /// A place that teaches new skills: [`academies::take_lesson`].
+    AcademyChoice { object: ObjectId },
+    /// A tree of knowledge: [`academies::use_tree`] with each hero the player pays for.
+    TreeChoice { object: ObjectId },
+    /// A mana vortex: [`mana::use_vortex`] with the hero the player chooses.
+    VortexChoice { object: ObjectId },
+    /// A well has given spell points to the heroes in these slots.
+    Recharged { heroes: Vec<usize> },
+    /// The army has prayed in a temple.
+    Prayed(Prayer),
     /// A hero knows a skill, or knows it better.
     SkillLearned { hero_slot: usize, skill: Skill },
     /// A shrine taught a hero its spell.
@@ -193,7 +206,7 @@ fn enter(state: &mut GameState, army: ArmyId, object: ObjectId, tables: &Tables,
                 _ => vec![VisitEvent::GemChoice { object, gem }],
             }
         }
-        Content::Bonus(source) => vec![bonuses::visit(state, army, source, rng)],
+        Content::Bonus(source) => vec![bonuses::visit(state, army, source, &tables.creatures, rng)],
         Content::HeroFountain { spells } => vec![bonuses::drink(state, army, &spells)],
         Content::Passage { passage, .. } => vec![passages::enter(state, army, object, passage)],
         // its guards are beaten
@@ -231,6 +244,11 @@ fn enter(state: &mut GameState, army: ArmyId, object: ObjectId, tables: &Tables,
             }
             teachers::visit(state, army, object, tables)
         }
+        Content::Academy(_) | Content::KnowledgeTree { .. } | Content::ManaWell { .. } | Content::ManaVortex { .. } if hero.is_none() => {
+            vec![VisitEvent::NeedsHero]
+        }
+        Content::Academy(_) | Content::KnowledgeTree { .. } => vec![academies::visit(state, army, object)],
+        Content::ManaWell { .. } | Content::ManaVortex { .. } => vec![mana::visit(state, army, object)],
         Content::Mine { .. } | Content::Town(_) | Content::Dwelling { .. } | Content::Weekly { .. } => {
             if owner == Some(color) {
                 return match content {
@@ -345,6 +363,7 @@ pub fn new_day(state: &mut GameState, tables: &Tables, rng: &mut GlobalRandom) {
                 *stock += tables.creatures.get(*creature).map_or(0, |c| c.weekly_growth);
             }
             Content::Bank(_) => banks::new_day(state, id, tables, rng),
+            Content::ManaVortex { days_left } => *days_left = days_left.saturating_sub(1),
             Content::Weekly { days_left, .. } => {
                 *days_left = days_left.saturating_sub(1);
                 if *days_left == 0 {

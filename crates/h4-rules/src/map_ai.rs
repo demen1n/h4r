@@ -21,10 +21,11 @@
 //! - every army goes where it gets the most for the time and the losses it takes. All is
 //!   counted in gold, by rough prices.
 
+use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 
-use h4_state::army::{Army, ArmyId, Boost, MapArmy, Slot, Stack, SLOTS};
-use h4_state::map::{Content, MapObject, ObjectId};
+use h4_state::army::{Army, ArmyId, Boost, Hero, MapArmy, Slot, Stack, SLOTS};
+use h4_state::map::{Academy, Content, MapObject, ObjectId};
 use h4_state::town::{Town, DWELLINGS};
 use h4_state::{Color, GameState, Pos};
 
@@ -38,7 +39,7 @@ use crate::objects::{self, VisitEvent};
 use crate::random::GlobalRandom;
 use crate::tables::Tables;
 use crate::towns::{self, building, TownError};
-use crate::{heroes, passages, tavern, teachers, vision};
+use crate::{academies, heroes, magic, mana, passages, tavern, teachers, vision};
 
 /// What the computer player wants to do.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -118,6 +119,11 @@ const MORALE_POINT: f64 = 0.007;
 /// gold. Our guesses: enough to turn aside, not enough to cross the map for it.
 const HERO_SPELL: f64 = 0.1;
 const MOVEMENT_VALUE: f64 = 0.1;
+/// What horses for one kind of terrain, a level for a hero and a spell point are worth, in gold.
+/// Also ours.
+const HORSES_VALUE: f64 = 200.;
+const LEVEL_VALUE: f64 = 2500.;
+const SPELL_POINT_VALUE: f64 = 20.;
 /// What a town is worth in gold: to take, or to keep.
 const TOWN_VALUE: f64 = 30_000.;
 /// A rival threatens a town that it can reach in so many days.
@@ -796,12 +802,13 @@ fn object_value(state: &GameState, color: Color, army: &MapArmy, object: &MapObj
             if teachers::pupils(state, army.id, object.id, tables).is_empty() { 0. } else { 2500. }
         }
         Content::Bonus(source) => {
-            let takers = bonuses::takers(&army.army, *source);
+            let takers = bonuses::takers(&army.army, *source, &tables.creatures);
             let helped: f64 = takers.iter().filter_map(|&slot| army.army.slots[slot].as_ref()).map(|m| worth(m, tables)).sum();
             // a few recruits who have joined since don't make the whole army come again
             if helped < strength(&army.army, tables) / 2. {
                 return 0.;
             }
+            let has_from_here = || army.army.bonuses.iter().any(|b| b.has_from(*source));
             match bonuses::gives(*source) {
                 // The game's own computer reckons so: a point of luck is a fortieth of the army
                 // that gets it (`1192d0`), a point of morale 0.007 of it (`1193f0`).
@@ -814,10 +821,24 @@ fn object_value(state: &GameState, color: Color, army: &MapArmy, object: &MapObj
                 Gives::LuckOrMorale => helped * GOLD_PER_EXPERIENCE * (LUCK_POINT + MORALE_POINT) / 2.,
                 // Ours. An army that still has it needn't come again, and one with nothing to
                 // do would stand at a watering hole every morning.
-                Gives::Movement { days, .. } if days < 7 || army.army.bonuses.iter().any(|b| b.has_from(*source)) => 0.,
+                Gives::Movement { days, .. } if days < 7 || has_from_here() => 0.,
                 Gives::Movement { amount, days } => f64::from(amount) * f64::from(days) * MOVEMENT_VALUE,
+                Gives::NativeLand { .. } => if has_from_here() { 0. } else { HORSES_VALUE },
+                // most get a point, some two
+                Gives::Faith { .. } => helped * GOLD_PER_EXPERIENCE * MORALE_POINT * 1.5,
             }
         }
+        Content::Academy(academy) => {
+            let fee = academies::fee(academy.kind);
+            // as with the other schools, some gold has to be left for the troops
+            let wanted = gold >= fee * 2 && living_heroes(&army.army).any(|(_, hero)| best_lesson(hero, object.id, academy, tables).is_some());
+            if wanted { 2500. } else { 0. }
+        }
+        Content::KnowledgeTree { wants_gems } => {
+            if can_feed_tree(state, color, *wants_gems) && !academies::pupils(state, army.id, object.id).is_empty() { LEVEL_VALUE } else { 0. }
+        }
+        Content::ManaWell { percent } => living_heroes(&army.army).map(|(_, hero)| mana_value(hero, mana::from_well(hero, *percent))).sum(),
+        Content::ManaVortex { days_left: 0 } => living_heroes(&army.army).map(|(_, hero)| mana_value(hero, mana::from_vortex(hero))).fold(0., f64::max),
         Content::HeroFountain { spells } => {
             let drinkers = bonuses::drinkers(&army.army, spells);
             let helped = drinkers.iter().filter_map(|&slot| army.army.slots[slot].as_ref()).map(|m| worth(m, tables));
@@ -830,6 +851,36 @@ fn object_value(state: &GameState, color: Color, army: &MapArmy, object: &MapObj
         // the rest is for heroes
         _ => 0.,
     }
+}
+
+fn living_heroes(army: &Army) -> impl Iterator<Item = (usize, &Hero)> {
+    army.slots.iter().enumerate().filter_map(|(slot, member)| match member {
+        Some(Slot::Hero(hero)) if !hero.dead => Some((slot, hero)),
+        _ => None,
+    })
+}
+
+/// The lesson that suits a hero best, by what its class is offered most often when it gains a
+/// level. `None`: there is nothing for it here. A skill that its class never gets would only
+/// take the room of a better one.
+fn best_lesson(hero: &Hero, place: ObjectId, academy: &Academy, tables: &Tables) -> Option<usize> {
+    let lessons = academies::lessons(hero, place, academy).into_iter().enumerate();
+    let suits = lessons.filter(|(_, lesson)| lesson.open.is_ok());
+    let suits = suits.map(|(i, lesson)| (tables.skills.weight(hero.current_class(), lesson.skill.skill), i));
+    // the first of equals
+    suits.filter(|&(weight, _)| weight > 0).max_by_key(|&(weight, i)| (weight, Reverse(i))).map(|(_, i)| i)
+}
+
+/// A player can pay for a level from a tree of knowledge and has as much left.
+fn can_feed_tree(state: &GameState, color: Color, wants_gems: bool) -> bool {
+    let has = state.player(color).map_or([0; 7], |p| p.resources);
+    towns::affordable(&has, &academies::tree_price(wants_gems), 2) == 2
+}
+
+/// What so many spell points are worth to a hero. For a few of them it doesn't turn aside: they
+/// come back overnight, and it would stand at the well every morning.
+fn mana_value(hero: &Hero, points: i32) -> f64 {
+    if points * 3 < magic::most_points(hero).max(1) { 0. } else { f64::from(points) * SPELL_POINT_VALUE }
 }
 
 /// Visit an object as [`objects::visit`] does, and answer what it asks, except where to go
@@ -877,17 +928,54 @@ pub fn visit(
                     }
                 }
             }
+            VisitEvent::AcademyChoice { object } => {
+                for hero_slot in academies::pupils(state, army, object) {
+                    // a university has several lessons for the same hero
+                    while let Some(lesson) = lesson_to_take(state, army, object, hero_slot, tables) {
+                        let Ok(skill) = academies::take_lesson(state, army, object, hero_slot, lesson, rng) else { break };
+                        events.push(VisitEvent::SkillLearned { hero_slot, skill });
+                    }
+                }
+            }
+            VisitEvent::TreeChoice { object } => {
+                for hero_slot in academies::pupils(state, army, object) {
+                    let color = state.army(army).and_then(|a| a.owner);
+                    let Some(Content::KnowledgeTree { wants_gems }) = state.object(object).map(|o| &o.content) else { break };
+                    if !color.is_some_and(|color| can_feed_tree(state, color, *wants_gems)) {
+                        break;
+                    }
+                    if let Err(e) = academies::use_tree(state, army, object, hero_slot) {
+                        log::error!("BUG: a tree of knowledge refuses a hero it has chosen: {e}");
+                    }
+                }
+            }
+            VisitEvent::VortexChoice { object } => {
+                let gain = |hero: &Hero| mana::from_vortex(hero);
+                let thirsty = state.army(army).and_then(|a| living_heroes(&a.army).max_by_key(|&(slot, hero)| (gain(hero), Reverse(slot))));
+                if let Some(slot) = thirsty.map(|(slot, _)| slot) {
+                    mana::use_vortex(state, army, object, slot);
+                }
+            }
             other => events.push(other),
         }
     }
     events
 }
 
+/// The lesson that the hero in a slot takes next, if its player still has gold for other things.
+fn lesson_to_take(state: &GameState, army: ArmyId, object: ObjectId, slot: usize, tables: &Tables) -> Option<usize> {
+    let Content::Academy(academy) = &state.object(object)?.content else { return None };
+    let army = state.army(army)?;
+    let gold = state.player(army.owner?)?.resources[0];
+    let Some(Slot::Hero(hero)) = &army.army.slots[slot] else { return None };
+    if gold < academies::fee(academy.kind) * 2 { None } else { best_lesson(hero, object, academy, tables) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::creatures::CreatureStats;
-    use h4_state::army::{BonusSource, Hero};
+    use h4_state::army::BonusSource;
     use h4_state::map::{AdventureMap, Door};
     use h4_state::Player;
 

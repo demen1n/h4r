@@ -11,7 +11,8 @@ pub const SKILL_RESURRECTION: u8 = 23;
 pub const SKILL_NECROMANCY: u8 = 29;
 
 /// The game has no experience table past this level.
-const LAST_LEVEL: u32 = 70;
+/// Nobody gets higher.
+pub const LAST_LEVEL: u32 = 70;
 
 /// Percent of the own losses that come back, by mastery (VA `0x989234`).
 const RESURRECTION_PERCENT: [i32; 5] = [20, 30, 40, 45, 50];

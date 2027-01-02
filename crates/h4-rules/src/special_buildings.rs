@@ -10,6 +10,7 @@ use h4_state::{Color, GameState};
 use crate::battle::outcome::raise_level;
 use crate::bonuses;
 use crate::magic;
+use crate::mana::{self, VORTEX_REST};
 use crate::tables::Tables;
 use crate::towns::building::{
     ABBEY, ACADEMY, ARENA, GRAIL, GROVE, MAGIC_DAMPENER, MANA_VORTEX, NECROMANCY_AMPLIFIER, RAINBOW, STABLES, TRAINING_GROUNDS, TREASURY,
@@ -23,9 +24,6 @@ pub const TEACHERS: [usize; 4] = [GROVE, ARENA, ACADEMY, TRAINING_GROUNDS];
 /// (`495b30`).
 pub const HELPERS: [(usize, BonusSource); 3] =
     [(STABLES, BonusSource::Stables), (ABBEY, BonusSource::Abbey), (RAINBOW, BonusSource::Rainbow)];
-
-/// Days between two uses of a mana vortex (`49e390`).
-const VORTEX_REST: u32 = 7;
 
 /// What heroes got by coming to a town.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -93,11 +91,11 @@ pub fn use_vortex(state: &mut GameState, id: ObjectId, army: ArmyId, slot: usize
     }
     let member = state.army_mut(army).and_then(|a| a.army.slots.get_mut(slot));
     let Some(Some(Slot::Hero(hero))) = member else { return Err(TownError::NoSuchHero) };
-    let points = magic::most_points(hero) * 2;
-    if hero.dead || hero.spell_points >= points {
+    let points = mana::from_vortex(hero);
+    if points == 0 {
         return Err(TownError::NoSuchHero);
     }
-    hero.spell_points = points;
+    hero.spell_points += points;
     if let Some(Content::Town(town)) = state.object_mut(id).map(|o| &mut o.content) {
         town.days_to_vortex = VORTEX_REST;
     }

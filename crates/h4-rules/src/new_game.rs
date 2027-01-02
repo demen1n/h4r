@@ -10,16 +10,18 @@ use h4_formats::adv_object::{ObjectModel, TriggerEdges};
 use h4_formats::map::MapFile;
 use h4_formats::map_army::{self, Stack as MapStack};
 use h4_formats::map_body::{ObjectKind, Placed};
-use h4_state::army::{Army, Errand, Hero, HeroBonuses, Patrol, Slot, Stack, SLOTS};
+use h4_state::army::{Army, BonusSource, Errand, Hero, HeroBonuses, Patrol, Slot, Stack, SLOTS};
 use h4_state::map::{terrain, AdventureMap, Content, Door, Gem, MapObject, ObjectId, Tile};
 use h4_state::{Color, GameState, Player, Pos, Resources};
 
+use crate::academies;
 use crate::banks;
 use crate::battle::rewards::experience_for_level;
 use crate::bonuses;
 use crate::creatures::{KEYWORDS, TOWN_TYPES};
 use crate::objects::STOCK_UNIT;
 use crate::magic::GuildDraw;
+use crate::mana;
 use crate::passages;
 use crate::placement::{ArmyPlacement, Placement, Placements};
 use crate::random::GlobalRandom;
@@ -191,6 +193,9 @@ pub fn from_map(
                 if let Content::Town(town) = &mut content {
                     town.guild = guilds.draw(town.town_type, p.guild.as_ref(), rng);
                 }
+                if let Some(academy) = academies::draw(&p.type_name, &p.major, p.school_skills, state.allowed_skills, rng) {
+                    content = academy;
+                }
                 if let Some((school, level)) = shrine_of(p, placement) {
                     let spell = guilds.draw_shrine(school, level, p.shrine_spells.as_ref(), rng);
                     content = spell.map_or(Content::Plain, |spell| Content::Shrine { spell });
@@ -347,6 +352,9 @@ fn content_of(
         }
         // there are nine primary skills
         Some(&Placement::Teacher { skill, .. }) => return alone(Content::Teacher { skill: skill as u8 }),
+        Some(&Placement::Temple { alignment, .. }) => {
+            return alone(Content::Bonus(BonusSource::Temple { alignment: alignment as u8 }))
+        }
         _ => {}
     }
     match p.type_name.as_str() {
@@ -396,6 +404,7 @@ fn content_of(
         other => {
             let known = bonuses::content_of(other, &p.major).or_else(|| vision::content_of(other, &p.major));
             let known = known.or_else(|| passages::content_of(other, &p.major, p.name.as_deref()));
+            let known = known.or_else(|| mana::content_of(other, &p.major));
             alone(known.unwrap_or(Content::Plain))
         }
     }

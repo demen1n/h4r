@@ -20,10 +20,10 @@ use crate::towns;
 pub const SCHOOL_FEE: i32 = 2000;
 
 /// Primary skills from this one on are schools of magic.
-const FIRST_MAGIC: u8 = 4;
+pub(crate) const FIRST_MAGIC: u8 = 4;
 
-/// `Hero::taught_in` counts by building of a town; a school on the map has just one lesson.
-const LESSON: usize = 0;
+/// `Hero::taught_in` counts by building of a town; most places on the map have just one lesson.
+pub(crate) const LESSON: usize = 0;
 
 /// Why a hero can't be taught.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,7 +45,7 @@ impl std::fmt::Display for LessonError {
 impl std::error::Error for LessonError {}
 
 /// The school with this name in the game's files (`35b8d0`, `4c9b40`), with the skills the map
-/// gives it, or its usual ones. `None` for the other kinds, which aren't done yet.
+/// gives it, or its usual ones. The other kinds are in [`crate::academies`].
 pub fn school(kind: &str, stored: Option<[u64; 2]>) -> Option<Content> {
     let magic = match kind {
         "library" => true,
@@ -121,7 +121,7 @@ pub(crate) fn visit(state: &mut GameState, army: ArmyId, object: ObjectId, table
     }
 }
 
-fn hero_mut(state: &mut GameState, army: ArmyId, slot: usize) -> Option<&mut Hero> {
+pub(crate) fn hero_mut(state: &mut GameState, army: ArmyId, slot: usize) -> Option<&mut Hero> {
     match state.army_mut(army)?.army.slots.get_mut(slot)? {
         Some(Slot::Hero(hero)) => Some(hero),
         _ => None,
@@ -207,6 +207,6 @@ mod tests {
         // the set that is tried first wins
         let combat = school_lessons(&pupil, 1 << 1, otherwise);
         assert_eq!(combat, [Skill { skill: 1, mastery: 1 }]);
-        assert!(school("magic_university", None).is_none());
+        assert!(school("magic_university", None).is_none(), "that one teaches new skills");
     }
 }
