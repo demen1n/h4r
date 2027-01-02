@@ -5,7 +5,7 @@ mod common;
 
 use std::path::{Path, PathBuf};
 
-use h4_formats::map::{search_tiles_start, MapFile};
+use h4_formats::map::{search_tiles_start, MapFile, MapHeader};
 use h4_formats::map_army::Stack;
 use h4_formats::map_body::{ObjectKind, Placed, RandomLink};
 
@@ -20,6 +20,14 @@ fn collect(dir: &Path, out: &mut Vec<PathBuf>) {
         } else if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("h4c")) {
             out.push(p);
         }
+    }
+}
+
+#[test]
+fn only_maps_have_a_header_of_a_map() {
+    let campaign = b"H4CAMPAIGN\x16\0\0\0\x01rest";
+    for file in [&b""[..], b"H4CAMP", b"not a map of the game at all", campaign, b"H4CAMPAIGN\x16\0\0\0\0not packed"] {
+        assert!(MapHeader::read_file(file).is_err());
     }
 }
 
@@ -43,6 +51,9 @@ fn maps_read_through_objects_to_tiles() {
                 continue;
             }
         };
+        // what the list of maps reads is the same header
+        let header = MapHeader::read_file(std::fs::File::open(path).unwrap()).unwrap();
+        assert_eq!(format!("{header:?}"), format!("{:?}", map.header), "{name}");
         let body = match &map.body {
             Ok(b) => b,
             Err(e) => {
