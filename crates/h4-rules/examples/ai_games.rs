@@ -18,6 +18,9 @@ use h4_state::Standing;
 /// Nobody has won by this day: the game counts as one without an end.
 const LAST_DAY: u32 = 200;
 
+/// Seed, last day, who has won, gold left to the richer side, what happened.
+type Played = (u32, u32, Standing, i32, Counts);
+
 fn main() {
     let mut args = std::env::args().skip(1);
     let games: u32 = args.next().map_or(12, |n| n.parse().expect("a number of games"));
@@ -27,7 +30,7 @@ fn main() {
 
     // every core takes the next seed nobody has played yet
     let next = AtomicU32::new(first);
-    let played: Mutex<Vec<(u32, u32, Standing, i32, Counts)>> = Mutex::new(Vec::new());
+    let played: Mutex<Vec<Played>> = Mutex::new(Vec::new());
     let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
     std::thread::scope(|scope| {
         for _ in 0..threads {
