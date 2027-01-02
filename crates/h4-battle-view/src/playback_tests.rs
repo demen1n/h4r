@@ -88,7 +88,7 @@ fn battle_on(
         at: Pos { level: 0, row: 3, col: 4 },
         army: Army::of(&[Stack { creature, count }]),
         movement_left: [0.; SLOTS],
-        growth_remainder: [0; SLOTS], garrison_of: None, goal: None,
+        growth_remainder: [0; SLOTS], garrison_of: None, goal: None, ship: None,
     };
     let mut state = BattleState::from_armies(&army(10, attackers), &army(20, defenders), &stats, field, 4321).unwrap();
     let ids: Vec<_> = state.units().iter().map(|u| u.id).collect();

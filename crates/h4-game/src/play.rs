@@ -42,6 +42,7 @@ use h4_rules::neutral_turn::NeutralTurn;
 use h4_rules::objects::{self, VisitEvent};
 use h4_rules::random::GlobalRandom;
 use h4_rules::passages;
+use h4_rules::ships;
 use h4_rules::skills;
 use h4_rules::special_buildings::{self, Gift};
 use h4_rules::standing::{self, StandingEvent};
@@ -104,6 +105,8 @@ pub enum Hover {
     Attack,
     /// A building or a chest that can be entered.
     Enter,
+    /// A ship to board, or land to go ashore.
+    Embark,
     /// Another army of the player: select it, or exchange troops if it stands beside.
     OwnArmy,
     /// The spell that is being aimed may hit whoever stands there.
@@ -193,6 +196,9 @@ pub struct Play {
     /// One figure per army on the shown level. A `BTreeMap` so they are always visited in
     /// the same order.
     figures: BTreeMap<ArmyId, Mover>,
+    /// The ships on the shown level that nobody is on. They never move, and change together with
+    /// the figures: a ship stays in its place until whoever boards it has come.
+    boats: Vec<Mover>,
     /// The army the player moves.
     selected: Option<ArmyId>,
     /// The way that arrows show now. Finding one takes a while on a large map, so it is kept
@@ -284,6 +290,7 @@ impl Play {
             rng,
             level,
             figures: BTreeMap::new(),
+            boats: Vec::new(),
             selected: None,
             route: None,
             aiming: None,
@@ -389,6 +396,10 @@ impl Play {
         for id in shown.map(|a| a.id).collect::<Vec<_>>() {
             self.rebuild_figure(id, actors, looks);
         }
+        let boats = self.state.ships.iter().filter(|ship| ship.at.level == self.level);
+        self.boats = boats
+            .filter_map(|ship| Some(Mover::new(actors.get(&ArmyLooks::ship(ship.hull)?)?, view_pos(ship.at), "e")))
+            .collect();
     }
 
     /// Give every army on the map its figure again, after armies came, went or changed.
@@ -405,7 +416,10 @@ impl Play {
     /// Make the army's figure anew: its model shows who leads it now.
     fn rebuild_figure(&mut self, id: ArmyId, actors: &Actors, looks: &ArmyLooks) {
         let Some(a) = self.state.army(id) else { return };
-        let name = looks.actor(&a.army);
+        let name = match a.ship {
+            Some(ship) => ArmyLooks::ship(ship.hull),
+            None => looks.actor(&a.army),
+        };
         let Some(actor) = name.as_deref().and_then(|n| actors.get(n)) else {
             log::warn!("army at ({}, {}): no model for {}", a.at.col, a.at.row, describe(&a.army));
             return;
@@ -445,7 +459,9 @@ impl Play {
 
     /// The figures to draw: those that the person at the screen sees.
     pub fn figures(&self) -> impl Iterator<Item = &Mover> {
-        self.figures.iter().filter(|(&id, figure)| self.sees_figure(id, figure)).map(|(_, figure)| figure)
+        let boats = self.boats.iter().filter(|boat| self.eyes.visible(state_pos(self.level, boat.tile)));
+        let armies = self.figures.iter().filter(|(&id, figure)| self.sees_figure(id, figure)).map(|(_, figure)| figure);
+        boats.chain(armies)
     }
 
     fn sees_figure(&self, id: ArmyId, figure: &Mover) -> bool {
@@ -699,6 +715,9 @@ impl Play {
         match events.last() {
             Some(MoveEvent::OutOfMovement { .. }) => self.message = "no movement left today".into(),
             Some(MoveEvent::Blocked { .. }) => self.message = "the way is blocked".into(),
+            Some(MoveEvent::Boarded { .. }) => self.message = format!("the army is aboard{}", self.day_lost(id)),
+            Some(MoveEvent::Landed { .. }) => self.message = format!("the army is ashore{}", self.day_lost(id)),
+            Some(MoveEvent::ShipTaken { .. }) => self.message = "the ship is yours now".into(),
             Some(&(MoveEvent::Noticed { enemy, .. } | MoveEvent::Held { enemy, .. })) => {
                 let who = self.state.army(enemy).map(|a| describe(&a.army)).unwrap_or_default();
                 self.message = format!("the army stops before {who}");
@@ -706,6 +725,12 @@ impl Play {
             _ => {}
         }
         self.show_walk(id, events);
+    }
+
+    /// Why an army that has just changed between ship and shore stands still.
+    fn day_lost(&self, id: ArmyId) -> &'static str {
+        let left = self.state.army(id).map_or(0, |a| movement::movement_left(a, &self.tables.creatures));
+        if left > 0 { "" } else { ", its movement for today is spent" }
     }
 
     /// The army has walked in the state: its figure follows, and what the way leads to waits
@@ -719,6 +744,14 @@ impl Play {
         for e in events {
             match e {
                 MoveEvent::Stepped { to, .. } => steps.push(view_pos(to)),
+                // it walks onto the ship, and then only the ship is seen
+                MoveEvent::Boarded { at, .. } => {
+                    steps.push(view_pos(at));
+                    self.figures_stale = true;
+                }
+                // The ship doesn't climb ashore: once it has come, the army stands on land. (Ours;
+                // how the game shows it isn't known.)
+                MoveEvent::Landed { .. } | MoveEvent::ShipTaken { .. } => self.figures_stale = true,
                 MoveEvent::OutOfMovement { .. }
                 | MoveEvent::Blocked { .. }
                 | MoveEvent::Noticed { .. }
@@ -791,6 +824,9 @@ impl Play {
             self.route = None;
         }
         let speed = if self.others_move() { self.enemy_speed } else { self.army_speed };
+        for boat in &mut self.boats {
+            boat.update(res, dt);
+        }
         for f in self.figures.values_mut() {
             f.speed = if speed == settings::NOT_SHOWN { AT_ONCE } else { speed };
             f.update(res, dt);
@@ -1025,6 +1061,7 @@ impl Play {
                     let names: Vec<&str> = spells.iter().map(|&s| self.spell_name(s)).collect();
                     said.push(format!("on the heroes in their next battle: {}", names.join(", ")));
                 }
+                VisitEvent::Shipyard { object } => self.window = Some(Window::Shipyard { object, army: Some(army) }),
                 VisitEvent::TradingPost { .. } => self.show_market(Market::TradingPost, None),
                 VisitEvent::ExitChoice { object } => self.window = Some(Window::Passage { army, object }),
                 VisitEvent::Carried { to } => {
@@ -1231,6 +1268,13 @@ impl Play {
                     Ok(())
                 }
             },
+            WindowOrder::Shipyard => match self.state.object(town).map(|o| &o.content) {
+                Some(Content::Town(t)) if t.built.contains(ships::SHIPYARD) => {
+                    self.window = Some(Window::Shipyard { object: town, army: None });
+                    Ok(())
+                }
+                _ => Err("there is no shipyard in this town".into()),
+            },
             WindowOrder::MarchOut => self.march_out(town),
             _ => return None,
         })
@@ -1377,6 +1421,11 @@ impl Play {
                 self.show_town(town);
                 Ok(())
             }
+            (Window::Shipyard { object, army }, WindowOrder::Agree) => self.buy_ship(object, army),
+            (Window::Shipyard { .. }, WindowOrder::Refuse) => {
+                self.step_back();
+                Ok(())
+            }
             (Window::Gem { army, object, .. }, WindowOrder::Choose(slot)) => {
                 self.window = None;
                 let events = objects::use_gem(&mut self.state, army, object, slot);
@@ -1451,6 +1500,15 @@ impl Play {
             }
             _ => Err(format!("{order:?} is not for this window")),
         }
+    }
+
+    /// A new ship, in the water beside the shipyard. The window of a town comes back.
+    fn buy_ship(&mut self, object: ObjectId, army: Option<ArmyId>) -> Result<(), String> {
+        let at = ships::buy(&mut self.state, object, army, &self.tables.creatures).map_err(|e| e.to_string())?;
+        self.figures_stale = true;
+        self.step_back();
+        self.message = format!("a new ship lies at {},{}", at.col, at.row);
+        Ok(())
     }
 
     fn hero_name(&self, army: ArmyId, slot: usize) -> &str {
@@ -1913,7 +1971,10 @@ impl Play {
         let ground = self.selected_figure().map(|f| state_pos(self.level, f.tile)).and_then(|at| self.state.map.tile(at));
         let walker = self.figures.iter().find(|(&id, figure)| figure.is_moving() && self.sees_figure(id, figure)).and_then(|(&id, figure)| {
             let (cols, rows) = ((figure.tile.col - middle.col) as f32, (figure.tile.row - middle.row) as f32);
-            Some(Walker { id, army: &self.state.army(id)?.army, distance: cols.hypot(rows) })
+            let army = self.state.army(id)?;
+            // whoever has just stepped onto a ship has walked there
+            let at_sea = army.ship.is_some() && !self.figures_stale;
+            Some(Walker { id, army: &army.army, at_sea, distance: cols.hypot(rows) })
         });
         let scene = Scene {
             in_battle: self.in_battle(),
@@ -1944,6 +2005,9 @@ impl Play {
         }
         if there.is_none() {
             if let Some(object) = movement::enterable_at(&self.state, at) {
+                if !movement::has_door_for(&self.state, army, object) {
+                    return Hover::Blocked;
+                }
                 let guarded = movement::hostile_garrison(&self.state, object.id, army.owner).is_some();
                 return if guarded { Hover::Attack } else { Hover::Enter };
             }
@@ -1953,6 +2017,7 @@ impl Play {
             // that somebody hides there must not show
             Obstacle::Enemy(_) if there.is_none() => Hover::Walk,
             Obstacle::Enemy(_) => Hover::Attack,
+            Obstacle::Ship | Obstacle::Shore => Hover::Embark,
             Obstacle::Impassable | Obstacle::Friend(_) => Hover::Blocked,
         }
     }
@@ -1965,7 +2030,11 @@ impl Play {
             return self.state.map.tile(at).filter(|t| t.inside).map(|_| "unknown land".into());
         }
         if let Some(a) = self.state.army_at(at).filter(|a| self.eyes.see(&self.state, a, at)) {
-            return Some(format!("{}: {}", owner(a.owner), describe(&a.army)));
+            let aboard = if a.ship.is_some() { " on a ship" } else { "" };
+            return Some(format!("{}: {}{aboard}", owner(a.owner), describe(&a.army)));
+        }
+        if let Some(ship) = self.state.ship_at(at).filter(|_| self.eyes.visible(at)) {
+            return Some(format!("{}: an empty ship", owner(ship.owner)));
         }
         let o = movement::enterable_at(&self.state, at)?;
         // guards can be counted only while somebody looks
@@ -1974,7 +2043,12 @@ impl Play {
             None => String::new(),
         };
         Some(match o.content {
-            Content::Town(_) | Content::Mine { .. } | Content::Dwelling { .. } | Content::Weekly { .. } => {
+            Content::Town(_)
+            | Content::Mine { .. }
+            | Content::Dwelling { .. }
+            | Content::Weekly { .. }
+            | Content::Shipyard
+            | Content::Lighthouse => {
                 format!("{} ({}{guards})", object_name(o), owner(o.owner))
             }
             _ => object_name(o),
@@ -1988,7 +2062,7 @@ impl Play {
         let selected = self.selected.filter(|_| !self.changing_seats);
         if let Some(a) = selected.and_then(|id| s.army(id)) {
             let left = movement::movement_left(a, &self.tables.creatures);
-            let full = movement::max_movement(&a.army, &self.tables.creatures);
+            let full = movement::max_movement(a, &self.tables.creatures);
             line += &format!("   {}   move {left}/{full}", describe(&a.army));
         }
         line
@@ -2042,6 +2116,8 @@ fn object_name(o: &h4_state::map::MapObject) -> String {
             format!("dwelling: {} {there}", KEYWORDS.get(*creature).unwrap_or(&"?"))
         }
         Content::Pile { material, amount } => format!("{amount} {}", MATERIALS[*material]),
+        Content::Shipyard => "shipyard".into(),
+        Content::Lighthouse => "lighthouse".into(),
         Content::Campfire { .. } => "campfire".into(),
         Content::Chest { .. } => "treasure chest".into(),
         Content::Wagon { .. } => "medicine wagon".into(),

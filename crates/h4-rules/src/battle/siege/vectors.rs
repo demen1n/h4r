@@ -96,7 +96,7 @@ fn map_army_of(id: u32, count: usize) -> MapArmy {
         movement_left: [0.; SLOTS],
         growth_remainder: [0; SLOTS],
         garrison_of: None,
-        goal: None,
+        goal: None, ship: None,
     }
 }
 

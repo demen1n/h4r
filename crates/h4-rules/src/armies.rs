@@ -4,13 +4,13 @@
 //! town, mine or dwelling and its garrison. A passage brings together those at its two ends.
 
 use h4_state::army::{Army, ArmyId, Bonuses, MapArmy, Slot, Stack, SLOTS};
-use h4_state::map::{MapObject, ObjectId};
+use h4_state::map::{MapObject, ObjectId, Tile};
 use h4_state::{Color, GameState, Pos};
 
 use crate::bonuses;
 use crate::creatures::CreatureStats;
 use crate::exchange::{Exchange, Row};
-use crate::movement::{living, obstacle, raw_movement, step, Obstacle, DIRECTIONS};
+use crate::movement::{living, raw_movement, step, DIRECTIONS};
 
 /// A player with so many armies can't have another one (`3e1d60`).
 pub(crate) const MOST_ARMIES: usize = 8;
@@ -127,7 +127,8 @@ pub(crate) fn place_beside(state: &GameState, army: &MapArmy) -> Option<Pos> {
     if armies_of(state, army.owner) >= MOST_ARMIES {
         return None;
     }
-    let free = |at: &Pos| state.army_at(*at).is_none() && obstacle(state, army, *at) == Obstacle::None;
+    // whoever leaves a ship begins on the shore
+    let free = |at: &Pos| state.army_at(*at).is_none() && state.map.tile(*at).is_some_and(Tile::is_walkable);
     (0..DIRECTIONS.len()).map(|direction| step(army.at, direction)).find(free)
 }
 

@@ -10,13 +10,14 @@
 
 use h4_state::army::{Army, ArmyId, Bonuses, Hero, MapArmy, Slot, Stack, SLOTS};
 use h4_state::map::ObjectId;
+use h4_state::ship::{Aboard, EmptyShip};
 use h4_state::{GameState, Pos};
 
 use crate::armies::{self, free_door, own_army, own_object, TransferError};
 use crate::artifacts::ArtifactInfo;
 use crate::creatures::CreatureStats;
 use crate::movement::{living, raw_movement, terrain_cost};
-use crate::{bonuses, equipment, passages};
+use crate::{bonuses, equipment, passages, ships};
 
 /// Where a row of members is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -185,7 +186,7 @@ impl Exchange {
                 });
                 // it is not on the map, so no army has its id
                 let id = ArmyId(0);
-                state.homeless = Some(MapArmy { id, owner, at, army, movement_left, growth_remainder: [0; SLOTS], garrison_of: None, goal: None });
+                state.homeless = Some(MapArmy { id, owner, at, army, movement_left, growth_remainder: [0; SLOTS], garrison_of: None, goal: None, ship: None });
                 Row::Homeless
             }
         };
@@ -360,7 +361,7 @@ impl Exchange {
             if has_sworn(state, source_row) || has_sworn(state, target_row) && (coming.stack().is_none() || displaces) {
                 return Err(TransferError::Sworn);
             }
-            coming.walk(self.costs[to.0])?;
+            coming.walk(self.cost_for(state, &coming, to.0))?;
         }
         match displaced {
             None => {
@@ -377,13 +378,23 @@ impl Exchange {
                     return Err(TransferError::NoRoom);
                 }
                 if changes_row {
-                    there.walk(self.costs[from.0])?;
+                    there.walk(self.cost_for(state, &there, from.0))?;
                 }
                 members[to.0][to.1] = Some(coming);
                 members[from.0][from.1] = Some(there);
             }
         }
         Ok(())
+    }
+
+    /// What it costs a member to come into a row. Between a ship and the shore it takes all the
+    /// movement that is left, and at least a step (`2469d4`). Whoever goes back gets it again.
+    fn cost_for(&self, state: &GameState, member: &Member, to: usize) -> f32 {
+        let at_sea = |row: usize| match self.row(row) {
+            Some(Row::Tile(at)) => army_in(state, Row::Tile(at)).is_some_and(|a| a.ship.is_some()) || state.ship_at(at).is_some(),
+            _ => false,
+        };
+        if at_sea(0) != at_sea(1) { self.costs[to].max(member.movement) } else { self.costs[to] }
     }
 
     /// Everybody in both rows.
@@ -435,14 +446,24 @@ impl Exchange {
             let id = army_in(state, place).map(|a| a.id);
             if members.iter().all(Option::is_none) {
                 self.paid[row] = [0.; SLOTS];
-                if let Some(id) = id {
-                    state.remove_army(id);
+                // a ship whose whole army went ashore stays
+                let left = id.and_then(|id| state.remove_army(id));
+                if let Some((army, ship)) = left.and_then(|army| army.ship.map(|ship| (army, ship))) {
+                    state.ships.push(EmptyShip { at: army.at, owner: army.owner, hull: ship.hull });
                 }
                 continue;
             }
             let id = match (id, place) {
                 (Some(id), _) => id,
-                (None, Row::Tile(at)) => state.add_army(owner, at, Army::default()),
+                (None, Row::Tile(at)) => {
+                    let ship = state.take_ship(at);
+                    let id = state.add_army(owner, at, Army::default());
+                    if let Some(army) = state.army_mut(id) {
+                        army.ship = ship.map(|ship| Aboard { hull: ship.hull, lighthouse: false });
+                    }
+                    ships::look_for_lights(state);
+                    id
+                }
                 // the object was there when the exchange began
                 (None, Row::Garrison(object)) => state.add_garrison(object, Army::default()).ok_or(TransferError::NotYours)?,
                 (None, Row::Homeless) => continue, // done above
@@ -523,6 +544,8 @@ fn check_row(state: &GameState, row: Row) -> Result<(), TransferError> {
         Row::Homeless => Err(TransferError::NotYours),
         Row::Tile(at) => match state.army_at(at) {
             Some(army) => own_army(state, army.id).map(|_| ()),
+            // nobody can begin an army in the water
+            None if state.map.tile(at).is_some_and(|t| t.is_open_water()) && state.ship_at(at).is_none() => Err(TransferError::NoRoom),
             None => Ok(()),
         },
     }

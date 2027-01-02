@@ -63,7 +63,9 @@ pub struct MapObject {
 pub enum ObjectKind {
     /// A creature army or hero walking on the map (`t_army`).
     /// `patrol` is `None` if the map says nothing about it.
-    Army { owner: u8, army: Army, events: OwnedEvents, patrol: Option<Patrol> },
+    /// `ship`: it is at sea, on a ship of this town type (0..6). Without anybody in it, it is an
+    /// empty ship.
+    Army { owner: u8, army: Army, events: OwnedEvents, patrol: Option<Patrol>, ship: Option<u8> },
     /// Anything placed from an `adv_object.*` model.
     Placed(Placed),
 }
@@ -318,6 +320,9 @@ fn read_patrol_settings(r: &mut Reader) -> Result<Patrol> {
     Ok(Patrol { kind: r.u8()? as i8, radius: r.u8()? as i8 })
 }
 
+/// What the file says of an army on foot.
+const NO_SHIP: u8 = 0xff;
+
 /// The map reader of `t_army` (rva `123a10`), versions up to 9.
 fn read_map_army(r: &mut Reader) -> Result<ObjectKind> {
     let at = r.pos;
@@ -337,12 +342,17 @@ fn read_map_army(r: &mut Reader) -> Result<ObjectKind> {
         _ => read_patrol(r)?,
     };
     let events = if version >= 6 { read_owned_events(r, 3)? } else { OwnedEvents::default() };
-    for v in 7..=9 {
+    let ship = match if version >= 7 { r.u8()? } else { NO_SHIP } {
+        NO_SHIP => None,
+        hull if hull < 6 => Some(hull),
+        other => return bad(format!("map army: unknown ship {other} at {at:#x}")),
+    };
+    for v in 8..=9 {
         if version >= v {
             r.u8()?;
         }
     }
-    Ok(ObjectKind::Army { owner, army, events, patrol })
+    Ok(ObjectKind::Army { owner, army, events, patrol, ship })
 }
 
 /// Object types whose map reader is the base one (that of `t_adventure_object`,

@@ -9,6 +9,10 @@ use h4_formats::archive::Resources;
 use h4_rules::creatures::KEYWORDS;
 use h4_rules::heroes;
 use h4_state::army::Army;
+use h4_state::ship::HULLS;
+
+/// Kinds of ships by the type of the town that builds them.
+const SHIPS: [&str; HULLS] = ["life", "order", "death", "chaos", "nature", "might"];
 
 /// Finds the `adv_actor` that shows an army.
 pub struct ArmyLooks {
@@ -25,6 +29,12 @@ impl ArmyLooks {
             .map(|n| (normalize(n), n.to_string()))
             .collect();
         ArmyLooks { creatures }
+    }
+
+    /// The `adv_actor` of a ship: an army at sea looks like its ship, whoever is on it, and so
+    /// does an empty one (`120b10`).
+    pub fn ship(hull: usize) -> Option<String> {
+        SHIPS.get(hull).map(|kind| format!("ships.{kind}"))
     }
 
     /// The `adv_actor` of the army's leader: its first living hero, or else its first creature

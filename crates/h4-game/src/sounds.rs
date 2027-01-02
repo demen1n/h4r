@@ -98,6 +98,8 @@ impl WindowSound {
             Window::Town { town: id, .. } | Window::Buildings { town: id } | Window::Guild { town: id, .. } | Window::Tavern { town: id, .. } => town(id),
             Window::Troops { town: id, .. } | Window::HireAll { town: id, .. } => town(id),
             Window::Hire(Offer { object, .. }) | Window::Notice { object, .. } => hiring(object),
+            // the game's numbers of these melodies are mixed up: a shipyard has got that of the shrine
+            Window::Shipyard { object, .. } => town(object).or(Some(WindowSound::Melody("shrine"))),
             // only a trading post has a melody (`73ca0`)
             Window::Market(Counter { market: Market::TradingPost, .. }) => Some(WindowSound::Melody("marketplace")),
             Window::Market(Counter { town: id, .. }) => town(id?),
@@ -134,6 +136,7 @@ pub struct Scene<'a> {
 pub struct Walker<'a> {
     pub id: ArmyId,
     pub army: &'a Army,
+    pub at_sea: bool,
     /// How far from the middle of the screen it is, in cells.
     pub distance: f32,
 }
@@ -187,7 +190,7 @@ impl GameSounds {
                 audio.end_loop(old);
             }
             self.walking = walker.map(|w| {
-                let sound = steps_of(w.army).map(|name| audio.play_loop(vec![name]));
+                let sound = steps_of(w.army, w.at_sea).map(|name| audio.play_loop(vec![name]));
                 Steps { who: w.id, sound, level: 0 }
             });
         }
@@ -237,8 +240,12 @@ fn name_of(sound: MapSound) -> String {
     }
 }
 
-/// The sound of an army walking: that of its leader, who is seen too. All heroes ride.
-fn steps_of(army: &Army) -> Option<String> {
+/// The sound of an army walking: that of its ship, or of its leader, who is seen too. All heroes
+/// ride.
+fn steps_of(army: &Army, at_sea: bool) -> Option<String> {
+    if at_sea {
+        return Some("hero ship.walk".into());
+    }
     if army.heroes().any(|h| !h.dead) {
         return Some("hero horse.walk".into());
     }
@@ -287,8 +294,8 @@ mod tests {
     #[test]
     fn steps_of_an_army() {
         let wolves = KEYWORDS.iter().position(|&k| k == "wolf").unwrap();
-        assert_eq!(steps_of(&Army::of(&[Stack { creature: wolves, count: 3 }])).as_deref(), Some("wolf.walk"));
-        assert_eq!(steps_of(&Army::of(&[])), None);
+        assert_eq!(steps_of(&Army::of(&[Stack { creature: wolves, count: 3 }]), false).as_deref(), Some("wolf.walk"));
+        assert_eq!(steps_of(&Army::of(&[]), false), None);
     }
 
     #[test]
@@ -310,7 +317,7 @@ mod tests {
         let res = Resources::open(dir).unwrap();
         let melodies =
             ["recruit", "mana", "treasure_chest", "creature_bank", "power_up", "university", "military", "level_up", "portal", "shrine"];
-        let mut names: Vec<String> = vec!["hero horse.walk".into(), "end_turn".into()];
+        let mut names: Vec<String> = vec!["hero horse.walk".into(), "hero ship.walk".into(), "end_turn".into()];
         names.extend((1..=BATTLE_MUSIC).map(|n| format!("combat.music.{n}")));
         names.extend(GROUND_MUSIC.map(|name| format!("terrain.{name}")));
         names.extend(TOWN_MUSIC.map(|name| format!("town.{name}")));
