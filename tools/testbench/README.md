@@ -611,6 +611,15 @@ initializer that builds the lists runs whole; the kind of each effect is asked f
 virtual method. Only the spell records are the fixture's.
 
 ```sh
+.venv/bin/python tools/testbench/sea_finds.py --exe bin/heroes4.exe \
+  --out crates/h4-rules/tests/sea_finds_vectors.tsv
+```
+
+`sea_finds.py`: what is in flotsam (`31ad60`) and in a sea chest (`69330`), both executed whole for
+200 states of the generator each; only the choice of the artifact is left out
+(`decomp/sea_finds.md`).
+
+```sh
 .venv/bin/python tools/testbench/text_wrap.py --exe bin/heroes4.exe \
   --out crates/h4-formats/tests/fixtures/text_wrap.tsv
 ```
