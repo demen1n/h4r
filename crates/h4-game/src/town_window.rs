@@ -12,6 +12,7 @@
 use h4_formats::archive::Resources;
 use h4_rules::exchange::Exchange;
 use h4_rules::magic::LEVELS;
+use h4_rules::ships;
 use h4_rules::towns::{self, building};
 use h4_state::map::{Content, ObjectId};
 use h4_state::town::{Town, DWELLINGS};
@@ -81,6 +82,7 @@ pub fn on_click(town: usize, number: usize) -> WindowOrder {
         building::MAGE_GUILD_1..GUILD_END => WindowOrder::Spells,
         b if building::LIBRARIES.contains(&b) => WindowOrder::Spells,
         building::TAVERN => WindowOrder::Tavern,
+        ships::SHIPYARD => WindowOrder::Shipyard,
         building::MANA_VORTEX if towns::building(town, number).is_some() => WindowOrder::Vortex,
         other => WindowOrder::Describe(other),
     }
@@ -484,8 +486,9 @@ mod tests {
         leads(0, &[19], WindowOrder::OpenDwelling(7));
         leads(0, &[20, 24, 25, 26], WindowOrder::Spells);
         leads(0, &[9], WindowOrder::Tavern);
+        leads(0, &[6], WindowOrder::Shipyard);
         leads(3, &[36], WindowOrder::Vortex);
-        for b in [6, 7, 8, 10, 11, 27, 30, 42] {
+        for b in [7, 8, 10, 11, 27, 30, 42] {
             assert_eq!(on_click(0, b), WindowOrder::Describe(b));
         }
     }

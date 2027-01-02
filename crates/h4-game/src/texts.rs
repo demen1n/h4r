@@ -123,7 +123,7 @@ pub fn with_capital(word: &str) -> String {
     letters.next().map_or(String::new(), |first| first.to_uppercase().chain(letters).collect())
 }
 
-fn fill(text: &str, values: &[(&str, &str)]) -> String {
+pub fn fill(text: &str, values: &[(&str, &str)]) -> String {
     let mut text = text.to_string();
     for (name, value) in values {
         let mut capital = name.to_string();

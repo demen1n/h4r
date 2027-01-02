@@ -532,6 +532,43 @@ mod tests {
     }
 
     #[test]
+    fn a_ship_is_bought_from_a_town_and_from_a_shipyard() {
+        with_play(|mut play, [first, _]| {
+            let water = |col| Pos { level: 0, row: 6, col };
+            for col in 3..7 {
+                play.state.map.tile_mut(water(col)).unwrap().terrain = h4_state::map::terrain::WATER;
+            }
+            let town = put(&mut play, Content::Town(town_with(&[])));
+            play.open_object(town, Some(first));
+            play.window_order(WindowOrder::Shipyard);
+            assert!(matches!(play.window, Some(Window::Town { .. })), "there is none");
+            if let Content::Town(town) = &mut play.state.object_mut(town).unwrap().content {
+                town.built.insert(h4_rules::ships::SHIPYARD);
+            }
+            play.window_order(WindowOrder::Shipyard);
+            play.window_order(WindowOrder::Refuse);
+            assert!(play.state.ships.is_empty() && matches!(play.window, Some(Window::Town { .. })));
+            play.window_order(WindowOrder::Shipyard);
+            play.window_order(WindowOrder::Agree);
+            assert_eq!((play.state.ships.len(), gold(&play)), (1, 0));
+            assert!(matches!(play.window, Some(Window::Town { .. })));
+            play.window_order(WindowOrder::Close);
+
+            // on the map only a message is left, and the next one is too expensive: the window stays
+            play.state.players[0].resources[0] = 1000;
+            let yard = put(&mut play, Content::Shipyard);
+            for _ in 0..2 {
+                play.tell_visit(first, vec![h4_rules::objects::VisitEvent::Shipyard { object: yard }]);
+                play.window_order(WindowOrder::Agree);
+            }
+            assert_eq!((play.state.ships.len(), gold(&play)), (2, 0));
+            assert!(matches!(play.window, Some(Window::Shipyard { .. })));
+            play.window_order(WindowOrder::Close);
+            assert!(play.window.is_none());
+        });
+    }
+
+    #[test]
     fn the_windows_of_a_town_lead_back_to_it() {
         with_play(|mut play, [first, _]| {
             let town = put(&mut play, Content::Town(town_with(&[building::TAVERN, building::DWELLING])));

@@ -197,10 +197,10 @@ const TEMPLE_MODELS: [&str; 5] = [
 ];
 
 // creature ids the code treats specially (see `creatures::KEYWORDS`)
-const MERMAID: usize = 38;
+pub(crate) const MERMAID: usize = 38;
 const PEASANT: usize = 47;
 const PIRATE: usize = 50;
-const SEA_MONSTER: usize = 52;
+pub(crate) const SEA_MONSTER: usize = 52;
 
 /// The answer of the "random object kind" (rva `75c950`) in the game's terms: an alignment
 /// 0..=5, 6 "anything", 7 "ask me later" (a town not chosen yet).

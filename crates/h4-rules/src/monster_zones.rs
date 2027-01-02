@@ -15,7 +15,7 @@ use h4_state::map::AdventureMap;
 use h4_state::{GameState, Pos};
 
 use crate::creatures::CreatureStats;
-use crate::movement::{hostile, living, step, DIRECTIONS};
+use crate::movement::{hostile, is_at_sea, living, step, DIRECTIONS};
 use crate::vision::{army_scouting, army_stealth};
 
 /// How many tiles a zone reaches from its army.
@@ -76,11 +76,17 @@ impl Zones {
         counts: impl Fn(&MapArmy) -> bool,
     ) -> Zones {
         let mut zones = Zones::empty(state.map.size, walker.at.level);
+        // The zones of armies on land end at the water, and those at sea at the shore. Those at
+        // sea have none here yet, so there nobody is stopped.
+        if is_at_sea(state, walker) {
+            return zones;
+        }
         // goes through all objects of the map: only if there is a zone to draw
         let mut ground = None;
         let stealth = army_stealth(&walker.army);
         for army in &state.armies {
             let enemy = army.garrison_of.is_none()
+                && !is_at_sea(state, army)
                 && army.at.level == walker.at.level
                 && hostile(state, walker.owner, army.owner)
                 && living(&army.army).next().is_some();

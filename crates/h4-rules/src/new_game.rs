@@ -12,6 +12,7 @@ use h4_formats::map_army::{self, Stack as MapStack};
 use h4_formats::map_body::{ObjectKind, Placed};
 use h4_state::army::{Army, BonusSource, Errand, Hero, HeroBonuses, Patrol, Slot, Stack, SLOTS};
 use h4_state::map::{terrain, AdventureMap, Content, Door, Gem, MapObject, ObjectId, Tile};
+use h4_state::ship::{Aboard, EmptyShip, HULLS};
 use h4_state::{Color, GameState, Player, Pos, Resources};
 
 use crate::academies;
@@ -23,10 +24,11 @@ use crate::objects::STOCK_UNIT;
 use crate::magic::GuildDraw;
 use crate::mana;
 use crate::passages;
-use crate::placement::{ArmyPlacement, Placement, Placements};
+use crate::placement::{ArmyPlacement, Placement, Placements, MERMAID, SEA_MONSTER};
 use crate::random::GlobalRandom;
 use crate::skills;
 use crate::spells::SCHOOLS;
+use crate::ships;
 use crate::tables::Tables;
 use crate::teachers;
 use crate::timed_events;
@@ -168,14 +170,19 @@ pub fn from_map(
         let placement = placements.objects.get(i).and_then(Option::as_ref);
         let members = placements.armies.get(&i);
         match &o.kind {
-            ObjectKind::Army { owner: color, army, patrol, .. } => {
+            ObjectKind::Army { owner: color, army, patrol, ship, .. } => {
                 let army = army_of(army, members);
+                let (owner, hull) = (owner(*color), ship.map(usize::from));
                 if !army.is_empty() {
-                    let owner = owner(*color);
                     let id = state.add_army(owner, at, army);
+                    if let Some(army) = state.army_mut(id) {
+                        army.ship = hull.map(|hull| Aboard { hull, lighthouse: false });
+                    }
                     if owner.is_none() {
                         state.patrols.insert(id, patrol_of(*patrol, at));
                     }
+                } else if let Some(hull) = hull {
+                    state.ships.push(EmptyShip { at, owner, hull });
                 }
             }
             ObjectKind::Placed(p) if matches!(p.type_name.as_str(), "random_monster" | "random_random_monster") => {
@@ -184,6 +191,13 @@ pub fn from_map(
                     let stacks: Vec<Stack> = stacks.iter().map(|&(creature, count)| Stack { creature, count }).collect();
                     let id = state.add_army(None, at, Army::of(&stacks));
                     state.patrols.insert(id, patrol_of(p.patrol, at));
+                    // pirates have a ship, the creatures of the sea swim (`3f3a83`)
+                    let at_sea = state.map.tile(at).is_some_and(Tile::is_water);
+                    let first = stacks.first().map(|s| s.creature).filter(|&c| at_sea && c != MERMAID && c != SEA_MONSTER);
+                    let hull = first.and_then(|c| tables.creatures.get(c)).map(|c| c.alignment.min(HULLS - 1));
+                    if let Some(army) = state.army_mut(id) {
+                        army.ship = hull.map(|hull| Aboard { hull, lighthouse: false });
+                    }
                 }
             }
             ObjectKind::Placed(p) => {
@@ -237,9 +251,22 @@ pub fn from_map(
         }
     }
     passages::join_tunnels(&mut state);
+    forbid_inland_shipyards(&mut state);
+    ships::look_for_lights(&mut state);
     prepare_heroes(&mut state, tables, rng);
     state.standard_victory = standard_victory(map, &state);
     Ok(state)
+}
+
+/// A town that has no place for ships can't build a shipyard (`49aef0`).
+fn forbid_inland_shipyards(state: &mut GameState) {
+    let towns = state.objects.iter().filter(|o| matches!(o.content, Content::Town(_)));
+    let inland: Vec<ObjectId> = towns.filter(|o| !ships::is_by_the_sea(state, o)).map(|o| o.id).collect();
+    for id in inland {
+        if let Some(Content::Town(town)) = state.object_mut(id).map(|o| &mut o.content) {
+            town.forbidden.insert(ships::SHIPYARD);
+        }
+    }
 }
 
 /// How a neutral army patrols (`123a10`, a random monster `3f36a0`): it guards its place if the
@@ -384,6 +411,8 @@ fn content_of(
             let skill = (0u8..).zip(TEACHERS).find(|(_, t)| *t == p.major);
             alone(skill.map_or(Content::Plain, |(skill, _)| Content::Teacher { skill }))
         }
+        "shipyard" => alone(Content::Shipyard),
+        "lighthouse" => alone(Content::Lighthouse),
         "creature_bank" => alone(banks::new_bank(&p.major, tables).map_or(Content::Plain, Content::Bank)),
         "school" => alone(teachers::school(&p.major, p.school_skills).unwrap_or(Content::Plain)),
         "creature_dwelling" => {

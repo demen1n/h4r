@@ -19,6 +19,7 @@ use h4_rules::heroes::CLASSES;
 use h4_rules::magic::LEVELS;
 use h4_rules::mana;
 use h4_rules::passages;
+use h4_rules::ships;
 use h4_rules::special_buildings;
 use h4_rules::teachers::{self, SCHOOL_FEE};
 use h4_rules::tables::Tables;
@@ -41,6 +42,7 @@ use crate::market_window::{Counter, MarketWindow};
 use crate::minimap::Minimap;
 use crate::places_window::{show_academy, speech, tree_question};
 use crate::portraits::{PortraitSize, Portraits};
+use crate::ship_window::ShipWindow;
 use crate::skill_window::SkillWindow;
 use crate::tavern_window::{Guest, TavernWindow};
 use crate::town_window::{name_on_ribbon, TownWindow};
@@ -107,6 +109,8 @@ pub enum Window {
     Guild { town: ObjectId, page: usize },
     /// The marketplace, or a trading post of the map.
     Market(Counter),
+    /// A ship is for sale in the shipyard of a town, or in one of the map where this army is.
+    Shipyard { object: ObjectId, army: Option<ArmyId> },
     /// Who can be hired in the tavern of a town.
     Tavern { town: ObjectId, guest: Guest },
     /// The game is over; without a team nobody has won.
@@ -120,7 +124,7 @@ impl Window {
             Window::Buildings { town } | Window::Guild { town, .. } | Window::Tavern { town, .. } | Window::Vortex { town } => Some(town),
             Window::Troops { town, .. } | Window::HireAll { town, .. } => Some(town),
             Window::Market(Counter { town, .. }) => town,
-            Window::Hire(Offer { object, .. }) => matches!(state.object(object)?.content, Content::Town(_)).then_some(object),
+            Window::Hire(Offer { object, .. }) | Window::Shipyard { object, .. } => matches!(state.object(object)?.content, Content::Town(_)).then_some(object),
             _ => None,
         }
     }
@@ -155,8 +159,9 @@ pub enum WindowOrder {
     Divide { from: Place, to: Place },
     /// So many are to be at the new place, or to be hired, or so many steps of the market's rate.
     Amount(i32),
-    /// Yes to the open question.
+    /// Yes to the open question, or no (from a question over a town back to the town).
     Agree,
+    Refuse,
     /// All of a row go to the other one, or the rows change places.
     MoveAll { from: usize },
     SwapRows,
@@ -188,6 +193,8 @@ pub enum WindowOrder {
     Spells,
     Tavern,
     Vortex,
+    /// The shipyard of the town shown.
+    Shipyard,
     /// In the market: this material is given, or wanted.
     Sell(usize),
     Buy(usize),
@@ -240,6 +247,7 @@ pub struct WindowArt {
     town: TownWindow,
     hire: HireWindow,
     market: MarketWindow,
+    ships: ShipWindow,
 }
 
 /// What windows are drawn with and from.
@@ -291,6 +299,7 @@ impl WindowArt {
             town: TownWindow::load(res)?,
             hire: HireWindow::load(res)?,
             market: MarketWindow::load(res)?,
+            ships: ShipWindow::load(res)?,
         })
     }
 
@@ -329,6 +338,7 @@ impl WindowArt {
             }
             Window::Tavern { town, guest } => self.tavern.show(town, guest, scene, &mut self.portraits, ui),
             Window::Market(counter) => self.market.show(counter, scene, self.army.texts(), ui),
+            Window::Shipyard { object, .. } => self.ships.show(object, scene, self.army.texts(), ui),
             Window::Guild { town, page } => self.magic.show_guild(town, page, scene, ui),
             Window::Gem { army, gem, .. } => {
                 let title = format!("{}: which hero?", gem_effect(gem));
@@ -485,6 +495,9 @@ impl WindowArt {
             }
             if response.clicked && state == Err(TownError::AlreadyBuilt) && b == building::MANA_VORTEX {
                 order = Some(WindowOrder::Vortex);
+            }
+            if response.clicked && state == Err(TownError::AlreadyBuilt) && b == ships::SHIPYARD {
+                order = Some(WindowOrder::Shipyard);
             }
             let keyword = towns::building(town.town_type, b).map_or("", |b| b.keyword);
             if let (Some(pictures), Some(place)) = (pictures.as_ref(), self.buildings.place("thumbnail")) {

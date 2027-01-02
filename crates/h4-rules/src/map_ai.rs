@@ -39,7 +39,7 @@ use crate::objects::{self, VisitEvent};
 use crate::random::GlobalRandom;
 use crate::tables::Tables;
 use crate::towns::{self, building, TownError};
-use crate::{academies, heroes, magic, mana, passages, tavern, teachers, vision};
+use crate::{academies, heroes, magic, mana, passages, ships, tavern, teachers, vision};
 
 /// What the computer player wants to do.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -455,7 +455,7 @@ impl MapAi {
         }
         // nor does it go out to a stronger one who waits at the door
         let waiting = armies::free_door(state, object).and_then(|at| {
-            let outside = MapArmy { at, garrison_of: None, goal: None, ..garrison.clone() };
+            let outside = MapArmy { at, garrison_of: None, goal: None, ship: None, ..garrison.clone() };
             let zones = Zones::around(state, &outside, &tables.creatures, |_| true);
             state.army(zones.holder(state, at)?)
         });
@@ -521,7 +521,7 @@ impl MapAi {
         let distances = Distances::from_army(state, army.id, &tables.creatures)?;
         let (left, day) = (
             movement_left(army, &tables.creatures),
-            f64::from(movement::max_movement(&army.army, &tables.creatures).max(1)),
+            f64::from(movement::max_movement(army, &tables.creatures).max(1)),
         );
         let score = |value: f64, guards: f64, from_rival: bool, distance: i32, at: Pos| {
             let enough = if from_rival { enough_for_rival(state.day) } else { SURE_TO_WIN };
@@ -700,7 +700,7 @@ fn threats(state: &GameState, color: Color, tables: &Tables) -> Vec<Threat> {
     let mut threats = Vec::new();
     let rivals = state.armies.iter().filter(|a| a.owner.is_some() && a.garrison_of.is_none() && hostile(state, Some(color), a.owner));
     for rival in rivals {
-        let reach = f64::from(movement::max_movement(&rival.army, &tables.creatures)) * THREAT_DAYS;
+        let reach = f64::from(movement::max_movement(rival, &tables.creatures)) * THREAT_DAYS;
         let towns = state.objects.iter().filter(|o| o.owner == Some(color) && matches!(o.content, Content::Town(_)));
         let near = movement::past_zones(state, rival.id, towns, &tables.creatures);
         threats.extend(near.into_iter().filter(|&(_, far)| f64::from(far) <= reach).map(|(town, _)| Threat { town, rival: rival.id }));
@@ -717,7 +717,7 @@ fn danger_near(state: &GameState, color: Color, at: Pos, days: f64, tables: &Tab
             && a.garrison_of.is_none()
             && a.at.level == at.level
             && hostile(state, Some(color), a.owner)
-            && f64::from(tiles * 100) <= f64::from(movement::max_movement(&a.army, &tables.creatures)) * days
+            && f64::from(tiles * 100) <= f64::from(movement::max_movement(a, &tables.creatures)) * days
     };
     state.armies.iter().filter(near).map(|a| strength(&a.army, tables)).fold(0., f64::max)
 }
@@ -730,6 +730,8 @@ fn building_value(town: &Town, number: usize, gold: i32) -> i32 {
         b if is_dwelling(b) => 60 + (b - building::DWELLING) as i32,
         b if opens_the_way(town, b) => WORTH_SAVING,
         building::TAVERN => 40,
+        // it doesn't sail yet
+        ships::SHIPYARD => 0,
         // for the rest there has to be gold to spare
         _ if gold > 20_000 => 10,
         _ => 0,
@@ -763,7 +765,8 @@ fn object_value(state: &GameState, color: Color, army: &MapArmy, object: &MapObj
     let gold = state.player(color).map_or(0, |p| p.resources[0]);
     match &object.content {
         // passages count by what is behind them: the distances lead through
-        Content::Plain | Content::Passage { .. } => 0.,
+        // the computer doesn't sail yet
+        Content::Plain | Content::Passage { .. } | Content::Shipyard | Content::Lighthouse => 0.,
         Content::Town(_) if own => {
             let waiting = state.garrison(object.id).map_or(0., |g| strength(&g.army, tables));
             let waiting = if waiting < strength(&army.army, tables) * WORTH_TURNING_BACK { 0. } else { waiting };

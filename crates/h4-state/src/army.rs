@@ -5,6 +5,7 @@
 //! too (wandering monsters, or troops sent off on their own).
 
 use crate::map::ObjectId;
+use crate::ship::Aboard;
 use crate::{Color, Pos};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -310,6 +311,9 @@ pub struct MapArmy {
     /// army too (`1232c0`).
     #[serde(default)]
     pub goal: Option<Pos>,
+    /// The ship it is on. Then it stands on water; an army without one never does.
+    #[serde(default)]
+    pub ship: Option<Aboard>,
 }
 
 #[cfg(test)]

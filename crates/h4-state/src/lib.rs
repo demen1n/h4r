@@ -8,6 +8,7 @@
 //! - [`fog`]: what each team has seen of the map.
 //! - [`town`]: what is inside a town.
 //! - [`army`]: creature stacks, heroes and armies walking on the map.
+//! - [`ship`]: ships, with an army on board and without.
 //!
 //! What's here is the minimum for a first end-to-end scenario (a hero walks, fights a
 //! monster, the result is written back). Fields get added as rules need them.
@@ -15,17 +16,19 @@
 pub mod army;
 pub mod fog;
 pub mod map;
+pub mod ship;
 pub mod town;
 
 use army::{Army, ArmyId, MapArmy, Patrol};
 use fog::Sight;
 use map::{AdventureMap, Content, MapObject, ObjectId};
+use ship::EmptyShip;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 /// Version of the state layout. Saved games will store it, so an old save can be told
 /// apart from a new one; raise it whenever a field changes meaning or is added.
-pub const VERSION: u32 = 20;
+pub const VERSION: u32 = 21;
 
 /// Player color as in the game and its maps: 0..=5. Objects with no owner have `None`
 /// in our state (the maps store 6 for "nobody").
@@ -99,6 +102,9 @@ pub struct GameState {
     pub objects: Vec<MapObject>,
     /// Everything that walks: heroes with their troops and wandering monsters.
     pub armies: Vec<MapArmy>,
+    /// Ships with nobody on board, never two on a tile. One with an army is part of the army
+    /// ([`MapArmy::ship`]).
+    pub ships: Vec<EmptyShip>,
     /// Creatures that have come over to an army, found no room there and are lost unless the
     /// player makes some in the window that is open now (`h4_rules::exchange`). Nothing can be
     /// saved before that is decided, so files don't know it.
@@ -180,6 +186,7 @@ impl GameState {
             map,
             objects: Vec::new(),
             armies: Vec::new(),
+            ships: Vec::new(),
             homeless: None,
             patrols: BTreeMap::new(),
             next_army_id: 1,
@@ -224,6 +231,13 @@ impl GameState {
         if let Some(a) = self.armies.iter().find(|a| a.garrison_of.is_some_and(|o| self.object(o).is_none())) {
             return Err(format!("army {} guards an object that isn't there", a.id.0));
         }
+        let hulls = self.armies.iter().filter_map(|a| a.ship.map(|s| s.hull)).chain(self.ships.iter().map(|s| s.hull));
+        if let Some(hull) = hulls.into_iter().find(|&hull| hull >= ship::HULLS) {
+            return Err(format!("no ship looks like {hull}"));
+        }
+        if let Some(s) = self.ships.iter().find(|s| !self.map.contains(s.at)) {
+            return Err(format!("a ship off the map at {:?}", s.at));
+        }
         let materials = Resources::default().len();
         let odd = self.objects.iter().find(|o| match &o.content {
             Content::Mine { material } | Content::Pile { material, .. } | Content::Campfire { material, .. } => *material >= materials,
@@ -251,7 +265,7 @@ impl GameState {
         let id = ArmyId(self.next_army_id);
         self.next_army_id += 1;
         let (movement_left, growth_remainder) = ([0.0; army::SLOTS], [0; army::SLOTS]);
-        self.armies.push(MapArmy { id, owner, at, army, movement_left, growth_remainder, garrison_of: None, goal: None });
+        self.armies.push(MapArmy { id, owner, at, army, movement_left, growth_remainder, garrison_of: None, goal: None, ship: None });
         id
     }
 
@@ -345,8 +359,19 @@ impl GameState {
         self.armies.iter().find(|a| a.at == at && a.garrison_of.is_none())
     }
 
+    /// The ship with nobody on board on this tile.
+    pub fn ship_at(&self, at: Pos) -> Option<&EmptyShip> {
+        self.ships.iter().find(|s| s.at == at)
+    }
+
+    /// Take the ship with nobody on board away from this tile.
+    pub fn take_ship(&mut self, at: Pos) -> Option<EmptyShip> {
+        let i = self.ships.iter().position(|s| s.at == at)?;
+        Some(self.ships.remove(i))
+    }
+
     /// Take an army off the map (it was defeated, or joined another). Returns it, or
-    /// `None` if there was no army with this id.
+    /// `None` if there was no army with this id. Its ship is gone with it.
     pub fn remove_army(&mut self, id: ArmyId) -> Option<MapArmy> {
         let i = self.armies.iter().position(|a| a.id == id)?;
         self.patrols.remove(&id);

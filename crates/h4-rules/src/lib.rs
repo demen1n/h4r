@@ -71,6 +71,7 @@ pub mod placement;
 pub mod portraits;
 pub mod random;
 pub mod save;
+pub mod ships;
 pub mod skills;
 pub mod special_buildings;
 pub mod spells;
