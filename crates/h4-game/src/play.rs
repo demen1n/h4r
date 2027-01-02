@@ -1962,7 +1962,6 @@ impl Play {
     }
 }
 
-/// Words for [`h4_state::Resources`], in their order.
 /// An event of the map in one line: what it says and what it gives.
 fn gift_line(gift: &timed_events::Gift) -> String {
     let amounts = gift.resources.iter().zip(MATERIALS).filter(|(&amount, _)| amount != 0);
@@ -1971,6 +1970,7 @@ fn gift_line(gift: &timed_events::Gift) -> String {
     [message, amounts.join(", ")].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(": ")
 }
 
+/// Words for [`h4_state::Resources`], in their order.
 const MATERIALS: [&str; 7] = ["gold", "wood", "ore", "crystal", "sulfur", "mercury", "gems"];
 
 /// What everybody in an army got, and for how long.
