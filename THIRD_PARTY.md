@@ -3,11 +3,12 @@
 Checked on 2026-11-01 against the exact versions in `Cargo.lock`, using
 `cargo metadata --locked --format-version 1` and locally downloaded crate sources.
 Logging dependencies were added on 2026-11-15 using locked Cargo metadata.
-The audio packages (`cpal`, `symphonia` and what they need) were added on 2026-12-31 the same way.
+The audio packages (`cpal`, `symphonia` and what they need) were added on 2026-12-31 the same way,
+`chrono` (local time in the list of saved games) and what it needs on 2027-01-02.
 The inventory includes target-specific packages, not just the current macOS build: most of
 those that came with `cpal` are bindings for Windows, Android and the web.
 
-All 135 external packages declare a GPLv3-compatible license option, permissive for all but
+All 142 external packages declare a GPLv3-compatible license option, permissive for all but
 the four `symphonia` packages (MPL-2.0, see below).
 For this review, MIT can be selected wherever it is offered; `foldhash` and
 `zlib-rs` use Zlib. `unicode-ident` additionally includes Unicode-3.0 data terms. Older `MIT/Apache-2.0` metadata denotes alternative licenses.
@@ -28,8 +29,11 @@ These packages retain their upstream licenses; they are not relicensed by h4r.
 | [bumpalo](https://crates.io/crates/bumpalo/3.20.4) | 3.20.4 | MIT OR Apache-2.0 |
 | [bytemuck](https://crates.io/crates/bytemuck/1.25.2) | 1.25.2 | Zlib OR Apache-2.0 OR MIT |
 | [byteorder](https://crates.io/crates/byteorder/1.5.0) | 1.5.0 | Unlicense OR MIT |
+| [cc](https://crates.io/crates/cc/1.17.0) | 1.17.0 | MIT OR Apache-2.0 |
 | [cfg-if](https://crates.io/crates/cfg-if/1.0.5) | 1.0.5 | MIT OR Apache-2.0 |
+| [chrono](https://crates.io/crates/chrono/0.4.46) | 0.4.46 | MIT OR Apache-2.0 |
 | [color_quant](https://crates.io/crates/color_quant/1.1.0) | 1.1.0 | MIT |
+| [core-foundation-sys](https://crates.io/crates/core-foundation-sys/0.8.7) | 0.8.7 | MIT OR Apache-2.0 |
 | [core_maths](https://crates.io/crates/core_maths/0.1.1) | 0.1.1 | MIT |
 | [coreaudio-rs](https://crates.io/crates/coreaudio-rs/0.14.2) | 0.14.2 | MIT/Apache-2.0 |
 | [cpal](https://crates.io/crates/cpal/0.18.2) | 0.18.2 | Apache-2.0 |
@@ -40,6 +44,7 @@ These packages retain their upstream licenses; they are not relicensed by h4r.
 | [env_logger](https://crates.io/crates/env_logger/0.11.11) | 0.11.11 | MIT OR Apache-2.0 |
 | [equivalent](https://crates.io/crates/equivalent/1.0.3) | 1.0.3 | Apache-2.0 OR MIT |
 | [fdeflate](https://crates.io/crates/fdeflate/0.3.7) | 0.3.7 | MIT OR Apache-2.0 |
+| [find-msvc-tools](https://crates.io/crates/find-msvc-tools/0.1.19) | 0.1.19 | MIT OR Apache-2.0 |
 | [flate2](https://crates.io/crates/flate2/1.1.10) | 1.1.10 | MIT OR Apache-2.0 |
 | [foldhash](https://crates.io/crates/foldhash/0.1.5) | 0.1.5 | Zlib |
 | [fontdue](https://crates.io/crates/fontdue/0.9.5) | 0.9.5 | MIT OR Apache-2.0 OR Zlib |
@@ -49,6 +54,8 @@ These packages retain their upstream licenses; they are not relicensed by h4r.
 | [glam](https://crates.io/crates/glam/0.27.0) | 0.27.0 | MIT OR Apache-2.0 |
 | [hashbrown](https://crates.io/crates/hashbrown/0.15.5) | 0.15.5 | MIT OR Apache-2.0 |
 | [hashbrown](https://crates.io/crates/hashbrown/0.17.2) | 0.17.2 | MIT OR Apache-2.0 |
+| [iana-time-zone](https://crates.io/crates/iana-time-zone/0.1.65) | 0.1.65 | MIT OR Apache-2.0 |
+| [iana-time-zone-haiku](https://crates.io/crates/iana-time-zone-haiku/0.1.2) | 0.1.2 | MIT OR Apache-2.0 |
 | [image](https://crates.io/crates/image/0.24.9) | 0.24.9 | MIT OR Apache-2.0 |
 | [indexmap](https://crates.io/crates/indexmap/2.15.0) | 2.15.0 | Apache-2.0 OR MIT |
 | [itoa](https://crates.io/crates/itoa/1.0.18) | 1.0.18 | MIT OR Apache-2.0 |
@@ -106,6 +113,7 @@ These packages retain their upstream licenses; they are not relicensed by h4r.
 | [serde_core](https://crates.io/crates/serde_core/1.0.229) | 1.0.229 | MIT OR Apache-2.0 |
 | [serde_derive](https://crates.io/crates/serde_derive/1.0.229) | 1.0.229 | MIT OR Apache-2.0 |
 | [serde_json](https://crates.io/crates/serde_json/1.0.154) | 1.0.154 | MIT OR Apache-2.0 |
+| [shlex](https://crates.io/crates/shlex/2.0.1) | 2.0.1 | MIT OR Apache-2.0 |
 | [simd-adler32](https://crates.io/crates/simd-adler32/0.3.10) | 0.3.10 | MIT |
 | [simd_cesu8](https://crates.io/crates/simd_cesu8/1.2.1) | 1.2.1 | Apache-2.0 OR MIT |
 | [simdutf8](https://crates.io/crates/simdutf8/0.1.5) | 0.1.5 | MIT OR Apache-2.0 |

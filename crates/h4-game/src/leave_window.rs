@@ -107,7 +107,7 @@ impl LeaveWindow {
     pub fn draw(&self, screen: &Screen) {
         let Some((_, text)) = &self.open else { return };
         let window = Self::area(screen);
-        self.draw_frame(screen, window);
+        draw_frame(&self.frame, screen, window);
         let (ok, cancel) = self.button_corners(screen);
         let inside = Rect::new(window.x + PADDING, window.y + PADDING, window.w - 2. * PADDING, ok.y - window.y - PADDING);
         self.font.draw_in(screen, text, inside, Align::Center, Ink::RAISED);
@@ -116,37 +116,37 @@ impl LeaveWindow {
             self.cancel.draw(screen, at, self.looks[1]);
         }
     }
+}
 
-    /// The game's frame is made of four corners and four sides for a window of any size, and a
-    /// square of parchment to lay out like tiles.
-    fn draw_frame(&self, screen: &Screen, window: Rect) {
-        let size = |name: &str| self.frame.place(name).map_or(Vec2::ZERO, |r| r.size());
-        let edge = 6.; // the parchment goes under the frame
-        let tile = size("background");
-        let paper = Rect::new(window.x + edge, window.y + edge, window.w - 2. * edge, window.h - 2. * edge);
-        lay_out(&self.frame, screen, "background", tile, paper);
+/// The game's frame is made of four corners and four sides for a window of any size, and a
+/// square of parchment to lay out like tiles. `frame`: `dialog.generic`.
+pub fn draw_frame(frame: &Layers, screen: &Screen, window: Rect) {
+    let size = |name: &str| frame.place(name).map_or(Vec2::ZERO, |r| r.size());
+    let edge = 6.; // the parchment goes under the frame
+    let tile = size("background");
+    let paper = Rect::new(window.x + edge, window.y + edge, window.w - 2. * edge, window.h - 2. * edge);
+    lay_out(frame, screen, "background", tile, paper);
 
-        let (top_left, bottom_right) = (size("top_left"), size("bottom_right"));
-        let (top_right, bottom_left) = (size("top_right"), size("bottom_left"));
-        let (right, bottom) = (window.x + window.w, window.y + window.h);
-        let [across, down] = [size("top"), size("left")];
-        let sides = [
-            ("top", across, Rect::new(window.x + top_left.x, window.y, window.w - top_left.x - top_right.x, across.y)),
-            ("bottom", across, Rect::new(window.x + bottom_left.x, bottom - across.y, window.w - bottom_left.x - bottom_right.x, across.y)),
-            ("left", down, Rect::new(window.x, window.y + top_left.y, down.x, window.h - top_left.y - bottom_left.y)),
-            ("right", down, Rect::new(right - down.x, window.y + top_right.y, down.x, window.h - top_right.y - bottom_right.y)),
-        ];
-        for (name, tile, area) in sides {
-            lay_out(&self.frame, screen, name, tile, area);
-        }
-        for (name, size, at) in [
-            ("top_left", top_left, window.point()),
-            ("top_right", top_right, vec2(right - top_right.x, window.y)),
-            ("bottom_left", bottom_left, vec2(window.x, bottom - bottom_left.y)),
-            ("bottom_right", bottom_right, vec2(right, bottom) - bottom_right),
-        ] {
-            self.frame.draw_part(screen, name, Rect::new(0., 0., size.x, size.y), at);
-        }
+    let (top_left, bottom_right) = (size("top_left"), size("bottom_right"));
+    let (top_right, bottom_left) = (size("top_right"), size("bottom_left"));
+    let (right, bottom) = (window.x + window.w, window.y + window.h);
+    let [across, down] = [size("top"), size("left")];
+    let sides = [
+        ("top", across, Rect::new(window.x + top_left.x, window.y, window.w - top_left.x - top_right.x, across.y)),
+        ("bottom", across, Rect::new(window.x + bottom_left.x, bottom - across.y, window.w - bottom_left.x - bottom_right.x, across.y)),
+        ("left", down, Rect::new(window.x, window.y + top_left.y, down.x, window.h - top_left.y - bottom_left.y)),
+        ("right", down, Rect::new(right - down.x, window.y + top_right.y, down.x, window.h - top_right.y - bottom_right.y)),
+    ];
+    for (name, tile, area) in sides {
+        lay_out(frame, screen, name, tile, area);
+    }
+    for (name, size, at) in [
+        ("top_left", top_left, window.point()),
+        ("top_right", top_right, vec2(right - top_right.x, window.y)),
+        ("bottom_left", bottom_left, vec2(window.x, bottom - bottom_left.y)),
+        ("bottom_right", bottom_right, vec2(right, bottom) - bottom_right),
+    ] {
+        frame.draw_part(screen, name, Rect::new(0., 0., size.x, size.y), at);
     }
 }
 

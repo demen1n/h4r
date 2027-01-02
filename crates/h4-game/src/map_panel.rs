@@ -33,6 +33,7 @@ use crate::rings::{draw_member, Rings, Shape};
 use crate::skill_icons::SkillIcons;
 use crate::stretch::{draw_pieces, pieces, Cut, Piece, Span};
 use crate::texts::Texts;
+use crate::system::Menu;
 use crate::town_list::{ends_of_scrollbar, towns_of, Scrollbar, TownRows};
 use crate::windows::Scene;
 
@@ -117,6 +118,8 @@ pub enum PanelOrder {
     Spells,
     SendOn,
     EndTurn,
+    /// The system menu or the game menu.
+    OpenMenu(Menu),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -166,7 +169,9 @@ impl PanelButton {
             PanelButton::Spells => Some(PanelOrder::Spells),
             PanelButton::MoveArmy => Some(PanelOrder::SendOn),
             PanelButton::EndTurn => Some(PanelOrder::EndTurn),
-            PanelButton::System | PanelButton::Game | PanelButton::Marketplace | PanelButton::Overview => None,
+            PanelButton::System => Some(PanelOrder::OpenMenu(Menu::System)),
+            PanelButton::Game => Some(PanelOrder::OpenMenu(Menu::Game)),
+            PanelButton::Marketplace | PanelButton::Overview => None,
         }
     }
 }
@@ -181,6 +186,8 @@ pub struct PanelView {
     pub on_screen: Rect,
     /// It is the time for a person's orders.
     pub can_order: bool,
+    /// The same, but also when the game is over: then one begins again or loads.
+    pub can_open_menus: bool,
 }
 
 pub struct MapPanel {
@@ -264,6 +271,12 @@ impl MapPanel {
         Fitted::new(&self.frames, screen.size).map_area()
     }
 
+    /// Where the button of a menu is: the menu opens beside it.
+    pub fn menu_button(&self, screen: &Screen, menu: Menu) -> Option<Rect> {
+        let button = if menu == Menu::System { PanelButton::System } else { PanelButton::Game };
+        Fitted::new(&self.frames, screen.size).place(button.names(false).0)
+    }
+
     /// Give the panel its turn with the mouse: what was clicked. `wheel` scrolls the lists.
     pub fn input(&mut self, ui: &mut Ui, state: &GameState, view: &PanelView, wheel: f32) -> Option<PanelOrder> {
         let fitted = Fitted::new(&self.frames, ui.screen.size);
@@ -275,7 +288,8 @@ impl MapPanel {
             let pictures = self.buttons.iter().find(|(known, _)| *known == picture);
             let (Some(place), Some((_, pictures))) = (fitted.place(place), pictures) else { continue };
             let area = pictures.area(place.point());
-            let enabled = view.can_order
+            let menu = matches!(button, PanelButton::System | PanelButton::Game);
+            let enabled = (view.can_order || menu && view.can_open_menus)
                 && match button {
                     PanelButton::Level => state.map.levels > 1,
                     PanelButton::Spells | PanelButton::MoveArmy => view.selected.is_some(),

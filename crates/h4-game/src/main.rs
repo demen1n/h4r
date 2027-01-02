@@ -1,10 +1,12 @@
-//! Adventure map prototype: a real map (`H4_MAP`) or a generated one, drawn with the
+//! The game: its main menu, where one chooses a map, and the map itself, drawn with the
 //! original terrain and objects, played by the rules of `h4_rules` on a `GameState`: the
 //! player's heroes walk where you click, fight the monsters they walk into, take mines and
 //! treasures, build and hire in towns, until one side has won.
 //!
-//! One person plays against the computer. `H4_HUMANS=0,1`: people play these colors, in turn;
-//! `H4_HUMANS=all`: all of them.
+//! The menu can be left out: `H4_MAP=path/to/map.h4c` begins a game on this map at once,
+//! `H4_MAP=test` on the small generated map for trying things out, `H4_LOAD` goes on with a
+//! saved game (see `start_at_once` for all variables that do so). Then one person plays against
+//! the computer; `H4_HUMANS=0,1`: people play these colors, in turn; `H4_HUMANS=all`: all of them.
 //!
 //! usage: h4-game [data dir]
 //! mouse: left click — show the way there with arrows (green as far as the army gets today, red
@@ -15,6 +17,7 @@
 //! keys: arrows/WASD — scroll, -/= — zoom, Space — centre on the army, Tab — next army, U — surface/underground,
 //! Enter — the army goes on to where it was told to go, E — end turn, T — next town, F5 — save, F9 — load,
 //! F1 — the keys on screen
+//! the two upper buttons of the frame open the menus: other saved games, beginning again, leaving
 //! in a town: click a building to use it (right click — what it is for), a creature to hire some;
 //! B — the troops, then the buildings, S — the guild, V — the tavern, O — the garrison marches
 //! out, T — next town, Esc — from a window of the town back to it, then close
@@ -45,6 +48,9 @@ mod hero_window;
 mod hire_window;
 mod leave_window;
 mod magic_window;
+mod main_menu;
+mod main_menu_window;
+mod map_list;
 mod map_panel;
 mod minimap;
 mod mover;
@@ -60,6 +66,8 @@ mod skill_icons;
 mod skill_window;
 mod sounds;
 mod stretch;
+mod system;
+mod system_window;
 mod tavern_window;
 mod terrain_view;
 mod texts;
@@ -70,6 +78,7 @@ mod windows;
 mod world;
 
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use h4_battle_view::files::BattleData;
@@ -77,7 +86,7 @@ use h4_battle_view::orders::Click;
 use h4_audio::{Audio, Settings};
 use h4_formats::archive::{data_dir, Resources};
 use h4_formats::adv_object::ObjectModel;
-use h4_formats::map::MapFile;
+use h4_formats::map::{MapFile, MapHeader};
 use h4_formats::table::Table;
 use h4_formats::terrain::{TILE_HEIGHT, TILE_WIDTH};
 use h4_rules::encounter::Approach;
@@ -87,7 +96,7 @@ use h4_rules::placement::{place_random_objects, Setup};
 use h4_rules::random::GlobalRandom;
 use h4_rules::tables::Tables;
 use h4_state::army::{Army, Hero, Slot, Stack, Errand, Patrol};
-use h4_state::map::ObjectId;
+use h4_state::map::{Content, ObjectId};
 use h4_state::{GameState, Player};
 use h4_ui::{Align, Ink, Input, Screen, Ui};
 use macroquad::prelude::*;
@@ -99,6 +108,8 @@ use h4_rules::spells::KEYWORDS;
 use flags::Flags;
 use fog_view::FogView;
 use fonts::{Fonts, BAND};
+use main_menu::{MainMenu, MenuOrder, NewGame, Outcome, DIFFICULTY};
+use main_menu_window::MainMenuWindow;
 use map_panel::{MapPanel, PanelOrder, PanelView};
 use minimap::{Land, Minimap};
 use mover::Mover;
@@ -106,12 +117,12 @@ use object_view::{ObjectKind, Placed, Strip};
 use path_arrows::PathArrows;
 use play::{view_pos, BattleSettings, Hover, Play};
 use relief::Relief;
+use saves::{Now, Saves};
+use system::{Deed, System, SystemOrder};
+use system_window::SystemWindow;
 use terrain_view::{Iso, TerrainView};
 use windows::{Scene, WindowArt, WindowOrder};
 use world::{Pos, Terrain, World};
-
-/// Until there is a menu to choose it: "intermediate" (see `GameState::difficulty`).
-const DIFFICULTY: usize = 1;
 
 /// Space at both ends of the text over the map, in interface units: the dragons of the frame
 /// reach so far into it.
@@ -159,7 +170,7 @@ fn draw_diamond(camera: &Camera, iso: &Iso, relief: &Relief, p: Pos, color: Colo
 const SPELL_TARGET: Color = Color::new(0.75, 0.45, 1.0, 0.95);
 
 /// An order from `H4_ORDERS`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum Order {
     /// Two numbers: the army goes to the tile (column, row) of the map, or during a battle a
     /// click on the cell (x, y) of the field.
@@ -187,6 +198,10 @@ enum Order {
     Battle(BattleOrder),
     /// Only while a window is open.
     Window(WindowOrder),
+    /// The menus, and the saved games; most only while they are open.
+    System(SystemOrder),
+    /// Only in the main menu.
+    Menu(MenuOrder),
 }
 
 impl Order {
@@ -200,7 +215,9 @@ impl Order {
     /// what rearranges armies (see [`army_rows::parse_order`]),
     /// `skill N` (of the offered ones, from 0), `wear N` (of the backpack), `strip PLACE` `spells` (the book of a hero or a town), `bookmark N`, `turn PAGE`,
     /// `tavern`, `class N`, `gender`, `recruit` (the hero shown in the tavern), `exit N` (of a passage, from 0),
-    /// `charm` or `diplomacy` (take the creatures a hero has persuaded so), `run`, `fight` or `quick` (an enemy wants to run) or `close`. Anything else is skipped.
+    /// `charm` or `diplomacy` (take the creatures a hero has persuaded so), `run`, `fight` or `quick` (an enemy wants to run) or `close`;
+    /// the menus and their windows take the orders of [`SystemOrder::parse`], `yes`, `no` and `close`;
+    /// the main menu takes those of [`MenuOrder::parse`], and `mainmenu` leads there when the game is over. Anything else is skipped.
     fn parse(s: &str) -> Option<Order> {
         let words: Vec<&str> = s.split_whitespace().collect();
         let number = |i: usize| words.get(i)?.parse::<usize>().ok();
@@ -237,10 +254,17 @@ impl Order {
             "recruit" => Some(WindowOrder::HireHero),
             "turn" => Some(WindowOrder::TurnTo(number(1)?)),
             "close" => Some(WindowOrder::Close),
+            "mainmenu" => Some(WindowOrder::MainMenu),
             _ => None,
         };
         if let Some(order) = window.or_else(|| army_rows::parse_order(&words)) {
             return Some(Order::Window(order));
+        }
+        if let Some(order) = SystemOrder::parse(s) {
+            return Some(Order::System(order));
+        }
+        if let Some(order) = MenuOrder::parse(s) {
+            return Some(Order::Menu(order));
         }
         if words[0] == "mouse" {
             let number = |i: usize| words.get(i)?.parse().ok();
@@ -282,6 +306,18 @@ impl Order {
                 Click { cell: (a, b), melee: false, .. } => Some(Order::At(a, b)),
                 click => Some(Order::Battle(BattleOrder::Click(click))),
             },
+        }
+    }
+}
+
+impl Order {
+    /// What the order is to an open menu or to what was opened from it.
+    fn for_system(self) -> Option<SystemOrder> {
+        match self {
+            Order::System(order) => Some(order),
+            Order::Battle(BattleOrder::Answer(yes)) => Some(SystemOrder::Answer(yes)),
+            Order::Window(WindowOrder::Close) => Some(SystemOrder::Close),
+            _ => None,
         }
     }
 }
@@ -380,6 +416,250 @@ fn read_map(path: &str) -> Result<MapFile, String> {
     MapFile::read(&bytes, path).map_err(|e| e.to_string())
 }
 
+/// A new game on a map.
+fn new_state(map: &MapFile, setup: &GameSetup, tables: &Tables, rng: &mut GlobalRandom, res: &Resources) -> Result<GameState, String> {
+    // what the random objects become, as the game decides at the start
+    let placements = place_random_objects(map, tables, &Setup::from_header(&map.header, setup.difficulty), rng);
+    new_game::from_map(map, &placements, setup, tables, rng, footprints(res)).map_err(|e| e.to_string())
+}
+
+/// A player gets an army near `around`, to try things out.
+fn add_test_army(state: &mut GameState, level: u8, around: Pos) {
+    let color = state.players.get(state.current_player).map(|p| p.color);
+    if let (Some(at), Some(_)) = (free_tile_near(state, level, around), color) {
+        state.add_army(color, at, test_army());
+    }
+}
+
+/// Where the current player is to be found: at an army, or else at a town.
+fn home(state: &GameState) -> Option<h4_state::Pos> {
+    let color = Some(state.players.get(state.current_player)?.color);
+    let army = state.armies.iter().find(|a| a.owner == color && a.garrison_of.is_none()).map(|a| a.at);
+    let town = || state.objects.iter().find(|o| o.owner == color && matches!(o.content, Content::Town(_)));
+    army.or_else(|| town().map(|o| h4_state::Pos { row: o.at.row + o.size.0 / 2, col: o.at.col + o.size.1 / 2, ..o.at }))
+}
+
+/// A game that can be played now, with the picture of its map.
+struct Begun {
+    /// Not loaded: its first day has yet to begin.
+    fresh: bool,
+    state: GameState,
+    rng: GlobalRandom,
+    /// The map and its file; the test map has none.
+    map: Option<(MapFile, String)>,
+    view: MapView,
+}
+
+/// What the minimap shows of the map itself.
+fn lands(map: Option<&(MapFile, String)>, state: &GameState) -> Vec<Land> {
+    match map {
+        Some((map, _)) => Land::of_map(map, state),
+        None => Land::flat(state),
+    }
+}
+
+/// Begin a new game. The view is on `level`, or else where the player is. `start`: the place
+/// for a test army.
+fn new_game(res: &Resources, tables: &Tables, game: &NewGame, mut rng: GlobalRandom, level: Option<u8>, start: Option<Pos>) -> Result<Begun, String> {
+    let path = game.map.to_string_lossy().into_owned();
+    let map = read_map(&path)?;
+    let setup = GameSetup { difficulty: game.difficulty, humans: Some(&game.humans), guards_stay: game.guards_stay };
+    let mut state = new_state(&map, &setup, tables, &mut rng, res)?;
+    // with a town one can hire; with nothing at all there would be no game
+    let at_home = home(&state);
+    if start.is_some() || at_home.is_none() {
+        let around = start.unwrap_or(centre(&state));
+        add_test_army(&mut state, level.unwrap_or(0), around);
+    }
+    let level = level.or(at_home.map(|at| at.level)).unwrap_or(0);
+    let view = MapView::of_map(res, &map, &state, level)?;
+    Ok(Begun { fresh: true, state, rng, map: Some((map, path)), view })
+}
+
+/// Go on with a saved game.
+fn load_game(res: &Resources, file: &Path, level: Option<u8>) -> Result<Begun, String> {
+    let saved = saves::read(file)?;
+    let map = read_map(&saved.map)?;
+    let rng = saved.rng();
+    let level = level.or(home(&saved.state).map(|at| at.level)).unwrap_or(0);
+    let view = MapView::of_map(res, &map, &saved.state, level)?;
+    Ok(Begun { fresh: false, state: saved.state, rng, map: Some((map, saved.map)), view })
+}
+
+/// The small generated map.
+fn begin_test_game(res: &Resources, rng: GlobalRandom, guards_stay: bool, start: Option<Pos>) -> Result<Begun, String> {
+    let (mut state, world, objects) = test_game(res);
+    state.guards_stay = guards_stay;
+    if let Some(start) = start {
+        add_test_army(&mut state, 0, start);
+    }
+    // the test map is flat, and works its transitions out
+    let iso = Iso::new(world.width, world.height, 0);
+    let terrain = TerrainView::build(res, &world, &iso).map_err(|e| e.to_string())?;
+    let view = MapView { level: 0, relief: Relief::flat(world.width), iso, terrain, objects };
+    Ok(Begun { fresh: true, state, rng, map: None, view })
+}
+
+/// The variables that say what to play or what to do: with one of them the game begins without
+/// the main menu, on the test map if there is no `H4_MAP` or `H4_LOAD`.
+const WITHOUT_MENU: [&str; 11] = [
+    "H4_MAP", "H4_LOAD", "H4_ORDERS", "H4_SCREENSHOT", "H4_START", "H4_SEED", "H4_HUMANS", "H4_LEVEL", "H4_OVERVIEW", "H4_FOOTPRINTS", "H4_RESULTS",
+];
+
+/// Whether the main menu is left out. `H4_MENU=1` shows it in any case: to check it by a script.
+fn starts_at_once(is_set: impl Fn(&str) -> bool, menu: Option<&str>) -> bool {
+    menu != Some("1") && WITHOUT_MENU.iter().any(|name| is_set(name))
+}
+
+/// The game that the environment asks for. H4_LOAD=path (or 1 for the usual place): go on with a
+/// saved game. H4_MAP=path/to/map.h4c: play this map; H4_MAP=test or nothing: the generated one.
+/// H4_LEVEL=1: show the underground. H4_START=col,row puts a test hero of the current player
+/// there (the nearest free tile).
+fn start_at_once(res: &Resources, tables: &Tables, guards_stay: bool) -> Result<Begun, String> {
+    let var = |name: &str| std::env::var(name).ok();
+    let level: Option<u8> = var("H4_LEVEL").and_then(|l| l.parse().ok());
+    let start = var("H4_START").and_then(|s| {
+        let (col, row) = s.split_once(',')?;
+        Some(Pos { col: col.trim().parse().ok()?, row: row.trim().parse().ok()? })
+    });
+    if let Some(path) = var("H4_LOAD") {
+        let path = if path == "1" { Saves::usual().path(saves::QUICK) } else { path.into() };
+        let mut begun = load_game(res, &path, level)?;
+        if let Some(start) = start {
+            add_test_army(&mut begun.state, begun.view.level, start);
+        }
+        return Ok(begun);
+    }
+    // without H4_SEED the same game every time
+    let rng = GlobalRandom::new(chosen_seed().unwrap_or(1));
+    match var("H4_MAP").filter(|map| map != "test") {
+        Some(map) => {
+            let file = std::fs::File::open(&map).map_err(|e| format!("{map}: {e}"))?;
+            let header = MapHeader::read_file(file).map_err(|e| format!("{map}: {e}"))?;
+            let humans = human_colors(&header, var("H4_HUMANS").as_deref())?;
+            new_game(res, tables, &NewGame { map: map.into(), humans, difficulty: DIFFICULTY, guards_stay }, rng, level, start)
+        }
+        None => begin_test_game(res, rng, guards_stay, start),
+    }
+}
+
+/// `H4_SEED`: the game's global generator begins with this number, and everything happens as it
+/// did with the same number before.
+fn chosen_seed() -> Option<u32> {
+    std::env::var("H4_SEED").ok().and_then(|s| s.parse().ok())
+}
+
+/// Like the game, which seeds its generator with the clock.
+fn new_seed() -> u32 {
+    let clock = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |time| time.as_secs() as u32);
+    chosen_seed().unwrap_or_else(clock)
+}
+
+/// The game's folder with the maps, beside the one with the data.
+fn maps_folder(data: &Path) -> PathBuf {
+    // the whole path: "data" alone would have no neighbours
+    let data = data.canonicalize().unwrap_or(data.to_path_buf());
+    data.with_file_name("maps")
+}
+
+/// What the main menu shares with the game.
+struct Common<'a> {
+    res: &'a Resources,
+    tables: &'a Tables,
+    fonts: &'a Fonts,
+    audio: &'a mut Audio,
+    ui: &'a mut Ui,
+    system: &'a mut System,
+    system_window: &'a mut SystemWindow,
+    /// What is left of `H4_ORDERS`, the next one last.
+    orders: &'a mut Vec<Order>,
+    screenshot: Option<&'a str>,
+}
+
+/// Show the main menu until a game begins. `None`: the program ends.
+async fn main_menu(menu: &mut MainMenu, art: &mut MainMenuWindow, common: Common<'_>) -> Option<Begun> {
+    let Common { res, tables, fonts, audio, ui, system, system_window, orders, screenshot } = common;
+    system.close();
+    system.in_game = false;
+    show_mouse(true); // a battle has its own
+    let mut clicked: Vec<MenuOrder> = Vec::new();
+    let mut clicked_in_system: Vec<SystemOrder> = Vec::new();
+    let mut scripted_mouse: Option<Vec2> = None;
+    // frames since the last order
+    let mut idle = 0;
+    loop {
+        let screen = Screen::current();
+        let mut input = Input::read();
+        let mut menu_orders = std::mem::take(&mut clicked);
+        let mut system_orders = std::mem::take(&mut clicked_in_system);
+        // a script waits until the last click has done its work and shows
+        let order = if menu_orders.is_empty() && system_orders.is_empty() { orders.pop() } else { None };
+        idle = if orders.is_empty() && order.is_none() { idle + 1 } else { 0 };
+        match order {
+            Some(Order::Mouse(x, y)) => {
+                scripted_mouse = Some(vec2(x as f32, y as f32));
+                (input.pressed, input.released) = (true, true);
+            }
+            Some(Order::Menu(order)) if !system.is_open() => menu_orders.push(order),
+            Some(order) => match order.clone().for_system() {
+                Some(for_system) if system.is_open() => system_orders.push(for_system),
+                _ => log::warn!("order {order:?} skipped: not possible in the menu now"),
+            },
+            None => {}
+        }
+        if let Some(at) = scripted_mouse {
+            input.mouse = at * screen.scale;
+        }
+        ui.begin(screen, input);
+
+        let mut begun = None;
+        for order in system_orders {
+            match system.carry_out(order) {
+                Some(Deed::NewScenario) => {
+                    system.close();
+                    menu.open_maps();
+                }
+                Some(Deed::Load(path)) => begun = Some(load_game(res, &path, None).map_err(|e| format!("Not loaded: {e}"))),
+                Some(deed) => log::warn!("{deed:?} is not possible in the main menu"),
+                None => {}
+            }
+        }
+        for order in menu_orders {
+            match menu.carry_out(order, system) {
+                Some(Outcome::Begin(game)) => begun = Some(new_game(res, tables, &game, GlobalRandom::new(new_seed()), None, None)),
+                Some(Outcome::Quit) => return None,
+                None => {}
+            }
+        }
+        match begun {
+            Some(Ok(begun)) => {
+                system.close();
+                system.in_game = true;
+                return Some(begun);
+            }
+            Some(Err(e)) => system.tell(e),
+            None => {}
+        }
+
+        audio.set_music(Some("main_menu"));
+        clicked = art.show(res, menu, fonts, system.is_open(), ui);
+        if system.is_open() {
+            let button = art.new_game_button(&ui.screen);
+            clicked_in_system = system_window.show(system, fonts, None, |_| button, ui);
+        }
+        if let Some(path) = screenshot.filter(|_| idle == 30) {
+            get_screen_data().export_png(path);
+            return None;
+        }
+        next_frame().await;
+    }
+}
+
+/// The middle of the map.
+fn centre(state: &GameState) -> Pos {
+    Pos { col: state.map.size / 2, row: state.map.size / 2 }
+}
+
 /// End the program over something it can't do without.
 fn give_up<T>(what: &str) -> impl Fn(String) -> T + '_ {
     move |e| {
@@ -388,21 +668,19 @@ fn give_up<T>(what: &str) -> impl Fn(String) -> T + '_ {
     }
 }
 
-/// The colors that people play, by `H4_HUMANS`; `None`: all that can be played. Without it
-/// the first color that can be played is a person, and the computer plays the others.
-fn human_colors(map: &MapFile) -> Result<Option<Vec<h4_state::Color>>, String> {
-    let playable: Vec<h4_state::Color> = map.header.players.iter().filter(|p| p.playable).map(|p| p.color).collect();
-    let Ok(wanted) = std::env::var("H4_HUMANS") else {
-        return Ok(Some(playable.into_iter().take(1).collect()));
-    };
-    if wanted == "all" {
-        return Ok(None);
-    }
+/// The colors that people play; `wanted` is `H4_HUMANS`. Without it the first color that can be
+/// played is a person, and the computer plays the others.
+fn human_colors(map: &MapHeader, wanted: Option<&str>) -> Result<Vec<h4_state::Color>, String> {
+    let playable: Vec<h4_state::Color> = map.players.iter().filter(|p| p.playable).map(|p| p.color).collect();
     let color = |text: &str| {
         let color = text.trim().parse().ok().filter(|c| playable.contains(c));
-        color.ok_or(format!("{text:?} is not a color people can play here; there are {playable:?}"))
+        color.ok_or(format!("H4_HUMANS: {text:?} is not a color people can play here; there are {playable:?}"))
     };
-    wanted.split(',').map(color).collect::<Result<_, _>>().map(Some)
+    match wanted {
+        None => Ok(playable.into_iter().take(1).collect()),
+        Some("all") => Ok(playable),
+        Some(wanted) => wanted.split(',').map(color).collect(),
+    }
 }
 
 /// Whose flag an object shows: `None` if it isn't something to own, `Some(None)` if nobody
@@ -613,7 +891,7 @@ fn window_conf() -> Conf {
     });
     let (window_width, window_height) = size.unwrap_or((1280, 800));
     Conf {
-        window_title: "Heroes IV — adventure map prototype".into(),
+        window_title: "Heroes IV".into(),
         window_width,
         window_height,
         high_dpi: true,
@@ -639,72 +917,7 @@ async fn main() {
     };
     // the rules need the creatures' numbers for everything: walking, fighting, growing
     let tables = game_tables(&res).unwrap_or_else(give_up("game tables"));
-    // The game's global generator. The game seeds it with the clock; a fixed seed (or
-    // `H4_SEED`) gives the same game every time.
-    let seed = std::env::var("H4_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or(1);
-    let mut rng = GlobalRandom::new(seed);
-
-    // H4_LOAD=path (or 1 for the usual place): go on with a saved game. H4_MAP=path/to/map.h4c:
-    // play a real map instead of the generated one. H4_LEVEL=1: show the underground.
-    let saved = std::env::var("H4_LOAD").ok().map(|path| {
-        let path = if path == "1" { saves::quick() } else { path.into() };
-        saves::read(&path).unwrap_or_else(give_up("saved game"))
-    });
-    let fresh = saved.is_none();
-    let map_path = saved.as_ref().map(|s| s.map.clone()).or(std::env::var("H4_MAP").ok());
-    let mut real_map = map_path.map(|path| (read_map(&path).unwrap_or_else(give_up("map")), path));
-    let level: u8 = std::env::var("H4_LEVEL").ok().and_then(|l| l.parse().ok()).unwrap_or(0);
     let guards_stay = std::env::var("H4_GUARDS_STAY").is_ok_and(|v| v == "1");
-    let (mut state, mut view) = match &real_map {
-        Some((map, _)) => {
-            let state = match saved {
-                Some(saved) => {
-                    rng = saved.rng();
-                    saved.state
-                }
-                None => {
-                    let humans = human_colors(map).unwrap_or_else(give_up("H4_HUMANS"));
-                    // what the random objects become, as the game decides at the start
-                    let setup = Setup::from_header(&map.header, DIFFICULTY);
-                    let placements = place_random_objects(map, &tables, &setup, &mut rng);
-                    let setup = GameSetup { difficulty: DIFFICULTY, humans: humans.as_deref(), guards_stay };
-                    new_game::from_map(map, &placements, &setup, &tables, &mut rng, footprints(&res))
-                        .unwrap_or_else(|e| give_up("map")(e.to_string()))
-                }
-            };
-            let view = MapView::of_map(&res, map, &state, level).unwrap_or_else(give_up("terrain"));
-            (state, view)
-        }
-        None => {
-            let (mut state, world, objects) = test_game(&res);
-            state.guards_stay = guards_stay;
-            // the test map is flat, and works its transitions out
-            let iso = Iso::new(world.width, world.height, 0);
-            let terrain = TerrainView::build(&res, &world, &iso).unwrap_or_else(|e| give_up("terrain")(e.to_string()));
-            (state, MapView { level: 0, relief: Relief::flat(world.width), iso, terrain, objects })
-        }
-    };
-
-    // H4_START=col,row puts a test hero of the current player there (the nearest free
-    // tile). Without it, a player with no army in the game gets one near the centre.
-    let chosen = std::env::var("H4_START").ok().and_then(|s| {
-        let (col, row) = s.split_once(',')?;
-        Some(Pos { col: col.trim().parse().ok()?, row: row.trim().parse().ok()? })
-    });
-    let color = state.players.get(state.current_player).map(|p| p.color);
-    let has_army = state.armies.iter().any(|a| a.owner.is_some() && a.owner == color);
-    if chosen.is_some() || fresh && !has_army {
-        let around = chosen.unwrap_or(Pos { col: state.map.size / 2, row: state.map.size / 2 });
-        if let (Some(at), Some(_)) = (free_tile_near(&state, view.level, around), color) {
-            state.add_army(color, at, test_army());
-        }
-    }
-
-    let lands = |map: Option<&MapFile>, state: &GameState| match map {
-        Some(map) => Land::of_map(map, state),
-        None => Land::flat(state),
-    };
-    let mut minimap = Minimap::new(lands(real_map.as_ref().map(|(map, _)| map), &state));
     let mut panel = MapPanel::load(&res).unwrap_or_else(give_up("the frame of the map"));
     let battle_data = BattleData::load(&res).unwrap_or_else(give_up("battle data"));
     // H4_SOUND_VOLUME, H4_MUSIC_VOLUME=0..100, H4_MUTE=1; silent with H4_SCREENSHOT
@@ -715,6 +928,10 @@ async fn main() {
     let path_arrows = PathArrows::load(&res);
     let mut fog = FogView::load(&res).unwrap_or_else(give_up("fog of war"));
     let mut ui = Ui::new(Screen::current());
+    let mut system = System::new(Saves::usual());
+    let mut system_window = SystemWindow::load(&res).unwrap_or_else(give_up("menus"));
+    let mut menu = MainMenu::new(maps_folder(&dir), guards_stay);
+    let mut menu_art = MainMenuWindow::load(&res).unwrap_or_else(give_up("main menu"));
     let actors = Actors::new(&res);
     let looks = ArmyLooks::new(&res);
     // H4_SCREENSHOT=file.png: save one frame after things have loaded, then quit (for testing)
@@ -722,10 +939,40 @@ async fn main() {
     // H4_AUTO_BATTLE=1: no battle screen, only the results
     let auto = std::env::var("H4_AUTO_BATTLE").is_ok_and(|v| v != "0");
     let unattended = screenshot.is_some() || std::env::var("H4_ORDERS").is_ok();
+    // H4_ORDERS="col,row;end;tab;level;town;build 3;close": orders given one by one, each once the
+    // last one has been shown (see `Order::parse`). A battle takes its own
+    // orders: "x,y" (a cell), "w", "d", "melee", "auto", "book", "cast bless",
+    // "retreat", "surrender", then "yes" or "no". With H4_SCREENSHOT the picture is
+    // taken after the last one, to check walks and battles without a person.
+    let mut orders: Vec<Order> = std::env::var("H4_ORDERS").map_or(Vec::new(), |s| s.split(';').filter_map(Order::parse).collect());
+    orders.reverse(); // taken from the back
+    let at_once = starts_at_once(|name| std::env::var_os(name).is_some(), std::env::var("H4_MENU").ok().as_deref());
+    let begun = if at_once {
+        start_at_once(&res, &tables, guards_stay).unwrap_or_else(give_up("cannot begin"))
+    } else {
+        let common = Common {
+            res: &res,
+            tables: &tables,
+            fonts: &fonts,
+            audio: &mut audio,
+            ui: &mut ui,
+            system: &mut system,
+            system_window: &mut system_window,
+            orders: &mut orders,
+            screenshot: screenshot.as_deref(),
+        };
+        let Some(begun) = main_menu(&mut menu, &mut menu_art, common).await else { return };
+        next_frame().await; // the click that began the game is not one on its map
+        begun
+    };
+    let Begun { fresh, state, rng, map: mut real_map, mut view } = begun;
+    let mut minimap = Minimap::new(lands(real_map.as_ref(), &state));
     let mut play = Play::new(fresh, state, tables, rng, battle_data, view.level, &actors, &looks);
     // H4_RESULTS=1: scripted battles stop at the results window
     let show_results = std::env::var("H4_RESULTS").is_ok_and(|v| v != "0");
     play.battle_settings = BattleSettings { auto, unattended, show_results };
+    // a script must not push the automatic saves of a person away, unless it has its own folder
+    let autosaves = !unattended || std::env::var_os("H4_SAVES").is_some_and(|v| !v.is_empty());
     // H4_SHOW_PATH=0: one click sends an army and no arrows are drawn, like the game's option
     // "show_move_path"
     play.two_clicks = std::env::var("H4_SHOW_PATH").map_or(true, |v| v != "0");
@@ -741,7 +988,9 @@ async fn main() {
     let map_view = |panel: &MapPanel, screen: &Screen| screen.to_window(panel.map_area(screen));
     let mut camera = Camera { pos: Vec2::ZERO, zoom: 1.28, view: map_view(&panel, &ui.screen) };
     let map_center = vec2(view.iso.width as f32, view.iso.height as f32) / 2.0;
-    camera.center_on(play.selected_figure().map_or(map_center, |f| view.feet(f)));
+    // without an army one begins at a town
+    let town = home(&play.state).filter(|at| at.level == view.level).map(|at| view.iso.tile_center(view_pos(at)));
+    camera.center_on(play.selected_figure().map_or(town.unwrap_or(map_center), |f| view.feet(f)));
     play.wants_focus = false;
     // H4_OVERVIEW=1: start zoomed out over the whole map (handy with H4_SCREENSHOT)
     if std::env::var("H4_OVERVIEW").is_ok() {
@@ -752,17 +1001,14 @@ async fn main() {
     let mut frames = 0;
     // frames the battle has stood still after the last scripted order
     let mut idle_battle_frames = 0;
-    // H4_ORDERS="col,row;end;tab;level;town;build 3;close": orders given one by one, each once the
-    // last one has been shown (see `Order::parse`). A battle takes its own
-    // orders: "x,y" (a cell), "w", "d", "melee", "auto", "book", "cast bless",
-    // "retreat", "surrender", then "yes" or "no". With H4_SCREENSHOT the picture is
-    // taken after the last one, to check walks and battles without a person.
-    let mut orders: Vec<Order> = std::env::var("H4_ORDERS").map_or(Vec::new(), |s| s.split(';').filter_map(Order::parse).collect());
-    orders.reverse(); // taken from the back
     let mut last_message = String::new();
     // a town the camera goes to, once its level is on screen
     let mut town_to_show: Option<h4_state::Pos> = None;
     let mut show_keys = false;
+    // the window at the end of a game leads there; done in the next frame
+    let mut to_main_menu = false;
+    // what was clicked and typed in the menus; done in the next frame
+    let mut clicked_in_system: Vec<SystemOrder> = Vec::new();
     // where a script has left the mouse
     let mut scripted_mouse: Option<Vec2> = None;
 
@@ -836,7 +1082,9 @@ async fn main() {
         show_mouse(true); // a battle has its own
 
         // the frame lies over the map: a click on it is not a click on the map
-        let window_open = play.window.is_some();
+        // a menu opens only when nothing else goes on, and then everything waits for it
+        let system_open = system.is_open();
+        let window_open = play.window.is_some() || system_open;
         let land = view.land(play.state.map.size);
         let seen = camera.seen();
         let (corner, size) = ((seen.point() - land.point()) / land.size(), seen.size() / land.size());
@@ -849,8 +1097,12 @@ async fn main() {
             level: view.level,
             on_screen: Rect::new(corner.x, corner.y, size.x, size.y),
             can_order: !play.busy() && !play.is_over(),
+            can_open_menus: !play.busy(),
         };
-        let wheel = mouse_wheel().1;
+        // in the list of saved games the wheel scrolls it, and letters make up a name
+        let wheel = if system_open { 0. } else { mouse_wheel().1 };
+        let is_key_down = |code: KeyCode| !system_open && is_key_down(code);
+        let is_key_pressed = |code: KeyCode| !system_open && is_key_pressed(code);
         let in_map = camera.view.contains(mouse);
         let mut panel_order = None;
         if window_open {
@@ -903,13 +1155,35 @@ async fn main() {
         let was_covered = play.changes_seats();
         // orders
         // an open window may keep the rest waiting, but not the orders for itself
-        let order = if mouse_order.is_some() || play.busy() && play.window.is_none() { None } else { orders.pop() };
+        let mut order = if mouse_order.is_some() || play.busy() && play.window.is_none() { None } else { orders.pop() };
         if let Some(order) = &order {
             log::debug!("order {order:?}");
         }
+        // the orders for the menus, from the script, the panel and, in the last frame, the menus
+        // themselves
+        let mut system_orders = std::mem::take(&mut clicked_in_system);
+        if system_open {
+            match order.take().map(|order| (order.clone().for_system(), order)) {
+                Some((Some(for_system), _)) => system_orders.push(for_system),
+                Some((None, order)) => log::warn!("order {order:?} skipped: a menu is open"),
+                None => {}
+            }
+        } else if let Some(Order::System(for_system)) = order.take_if(|order| matches!(order, Order::System(_))) {
+            match for_system {
+                SystemOrder::Open(menu) => panel_order = Some(PanelOrder::OpenMenu(menu)),
+                other => log::warn!("order {other:?} skipped: no menu is open"),
+            }
+        }
+        if let Some(PanelOrder::OpenMenu(menu)) = panel_order {
+            if play.busy() || play.window.is_some() {
+                log::warn!("the {menu:?} menu can't be opened now");
+            } else {
+                system_orders.push(SystemOrder::Open(menu));
+            }
+        }
         // a window takes the keys; it tells what was clicked in it while it is drawn, below
         let key = |code: KeyCode| is_key_pressed(code);
-        if window_open {
+        if play.window.is_some() {
             let by_key = [
                 (KeyCode::B, WindowOrder::OtherPage),
                 (KeyCode::O, WindowOrder::MarchOut),
@@ -948,35 +1222,109 @@ async fn main() {
                 }
             }
         }
-        if key(KeyCode::F5) || order == Some(Order::Save) {
-            play.message = match &real_map {
-                _ if play.busy() => "not now".into(),
-                None => "the test map can't be saved".into(),
-                Some((_, path)) => match saves::write(&saves::quick(), path, &play.state, &play.rng) {
-                    Ok(()) => format!("saved to {}", saves::quick().display()),
-                    Err(e) => format!("not saved: {e}"),
-                },
-            };
+        let mut deeds: Vec<Deed> = Vec::new();
+        if std::mem::take(&mut to_main_menu) {
+            deeds.push(Deed::MainMenu);
         }
-        if (key(KeyCode::F9) || order == Some(Order::Load)) && !play.busy() {
-            // everything is read before anything changes: a bad file leaves the game as it is
-            let loaded = saves::read(&saves::quick()).and_then(|saved| {
-                let map = read_map(&saved.map)?;
-                let view = MapView::of_map(&res, &map, &saved.state, view.level)?;
-                Ok((saved, map, view))
-            });
-            match loaded {
-                Ok((saved, map, loaded_view)) => {
-                    let rng = saved.rng();
-                    real_map = Some((map, saved.map));
-                    view = loaded_view;
-                    play.load(saved.state, rng, view.level, &actors, &looks);
-                    minimap.restart(lands(real_map.as_ref().map(|(map, _)| map), &play.state));
-                }
-                Err(e) => play.message = format!("not loaded: {e}"),
+        if key(KeyCode::F5) || order == Some(Order::Save) {
+            if play.busy() {
+                play.message = "not now".into();
+            } else {
+                deeds.push(Deed::Save { name: saves::QUICK.into(), quit: false });
             }
         }
-        match order {
+        if (key(KeyCode::F9) || order == Some(Order::Load)) && !play.busy() {
+            deeds.push(Deed::Load(system.saves.path(saves::QUICK)));
+        }
+        for order in system_orders {
+            let was_naming = system.is_naming();
+            deeds.extend(system.carry_out(order));
+            if system.is_naming() && !was_naming {
+                clear_input_queue(); // the letter that opened the window is not a part of the name
+            }
+        }
+        let (mut quit, mut was_in_menu) = (false, false);
+        for deed in deeds {
+            // what fails leaves the game as it is
+            let done = match deed {
+                Deed::Save { name, quit: then_quit } => {
+                    let saved = match &real_map {
+                        None => Err("the test map can't be saved".into()),
+                        Some((map, path)) => system.saves.write(&name, &Now { map: path, map_name: &map.header.name, state: &play.state, rng: &play.rng }),
+                    };
+                    saved.map_err(|e| format!("not saved: {e}")).map(|()| {
+                        quit = then_quit;
+                        play.message = format!("saved to {}", system.saves.path(&name).display());
+                        None
+                    })
+                }
+                Deed::Load(path) => load_game(&res, &path, None).map_err(|e| format!("not loaded: {e}")).map(Some),
+                Deed::Restart => match &real_map {
+                    None => Err("the test map can't be restarted".into()),
+                    Some((_, path)) => {
+                        let humans = play.state.players.iter().filter(|p| p.human).map(|p| p.color).collect();
+                        let game = NewGame { map: path.into(), humans, difficulty: play.state.difficulty, guards_stay: play.state.guards_stay };
+                        // the random things of the map fall anew, as in any new game
+                        new_game(&res, &play.tables, &game, play.rng.clone(), None, None).map(Some)
+                    }
+                },
+                Deed::NewScenario | Deed::MainMenu => {
+                    if deed == Deed::NewScenario {
+                        menu.open_maps();
+                    } else {
+                        menu.open_title();
+                    }
+                    let common = Common {
+                        res: &res,
+                        tables: &play.tables,
+                        fonts: &fonts,
+                        audio: &mut audio,
+                        ui: &mut ui,
+                        system: &mut system,
+                        system_window: &mut system_window,
+                        orders: &mut orders,
+                        screenshot: screenshot.as_deref(),
+                    };
+                    let begun = main_menu(&mut menu, &mut menu_art, common).await;
+                    (quit, was_in_menu) = (begun.is_none(), true);
+                    Ok(begun)
+                }
+                Deed::Quit => {
+                    quit = true;
+                    Ok(None)
+                }
+            };
+            match done {
+                Ok(begun) => {
+                    system.close();
+                    if let Some(begun) = begun {
+                        view = begun.view;
+                        real_map = begun.map;
+                        minimap.restart(lands(real_map.as_ref(), &begun.state));
+                        if begun.fresh {
+                            play.restart(begun.state, begun.rng, view.level, &actors, &looks);
+                        } else {
+                            play.load(begun.state, begun.rng, view.level, &actors, &looks);
+                        }
+                        // without an army one begins at a town
+                        town_to_show = home(&play.state).filter(|_| play.selected_figure().is_none());
+                        drag_from = None;
+                    }
+                }
+                // the window stays, to try another file
+                Err(e) if system.is_open() => system.tell(e),
+                Err(e) => play.message = e,
+            }
+        }
+        if quit {
+            break;
+        }
+        if was_in_menu {
+            // what was pressed in the menu is not for the map
+            next_frame().await;
+            continue;
+        }
+        match order.clone() {
             Some(Order::At(col, row)) => play.send_to(Pos { col, row }),
             Some(Order::ClickAt(col, row)) => play.click(Pos { col, row }),
             Some(Order::SendOn) => play.send_on(),
@@ -990,11 +1338,13 @@ async fn main() {
                 panel_order = Some(PanelOrder::LookAt(minimap::place_of(at, &play.state.map)));
             }
             Some(Order::ShowHero) => play.open_army(),
+            Some(Order::Window(WindowOrder::MainMenu)) if play.is_over() => to_main_menu = true,
             Some(Order::Window(order)) => play.window_order(order),
             Some(Order::Battle(BattleOrder::ChooseSpell(spell))) => play.order_spell(spell),
             Some(Order::Battle(_)) => log::warn!("order {order:?} skipped: there is no battle"),
             // (the mouse was there at the beginning of the frame)
-            Some(Order::NextLevel | Order::Save | Order::Load | Order::Mouse(..)) | None => {}
+            Some(Order::Menu(_)) => log::warn!("order {order:?} skipped: this is not the main menu"),
+            Some(Order::NextLevel | Order::Save | Order::Load | Order::Mouse(..) | Order::System(_)) | None => {}
         }
         match panel_order {
             Some(PanelOrder::LookAt(place)) => camera.center_on(land.point() + place * land.size()),
@@ -1010,8 +1360,8 @@ async fn main() {
             Some(PanelOrder::Spells) => play.open_spells(),
             Some(PanelOrder::SendOn) => play.send_on(),
             Some(PanelOrder::EndTurn) => play.end_turn(),
-            // done above, where the key for it is
-            Some(PanelOrder::OtherLevel) | None => {}
+            // done above
+            Some(PanelOrder::OtherLevel | PanelOrder::OpenMenu(_)) | None => {}
         }
         if key(KeyCode::F1) {
             show_keys = !show_keys;
@@ -1061,6 +1411,15 @@ async fn main() {
             play.wants_focus = true;
         }
         play.update(&res, &actors, &looks, dt);
+        if std::mem::take(&mut play.turn_began) && autosaves {
+            if let Some((map, path)) = &real_map {
+                let now = Now { map: path, map_name: &map.header.name, state: &play.state, rng: &play.rng };
+                if let Err(e) = system.saves.write_turn(&now) {
+                    log::error!("automatic save: {e}");
+                    play.message = system_window.texts().get("auto_save_failed.misc").to_string();
+                }
+            }
+        }
         play.play_sounds(middle(&view, &camera), &mut audio);
         log_new_message(&play, &mut last_message);
         view.drop_taken(&play.state);
@@ -1173,10 +1532,17 @@ async fn main() {
             screen.fill(middle, BAND);
             fonts.title.draw_in(screen, &text, middle, Align::Center, Ink::light(WHITE));
         }
+        // (never together with a window of the game)
+        if system.is_open() {
+            let screen = ui.screen;
+            let game = (&play.state, real_map.as_ref().map(|(map, _)| &map.header));
+            clicked_in_system = system_window.show(&system, &fonts, Some(game), |menu| panel.menu_button(&screen, menu), &mut ui);
+        }
         if let Some(window) = play.window {
             let clicked = window_art.show(window, &scene, &mut minimap, &mut ui);
             match clicked {
                 Some(WindowOrder::Close) => play.step_back(),
+                Some(WindowOrder::MainMenu) => to_main_menu = true,
                 Some(order) => play.window_order(order),
                 None => {}
             }
@@ -1185,12 +1551,48 @@ async fn main() {
         frames += 1;
         if let Some(path) = &screenshot {
             // an open window keeps the rest waiting, and is what is to be seen
-            if frames >= 30 && orders.is_empty() && (!play.busy() || play.window.is_some()) {
+            if frames >= 30 && orders.is_empty() && clicked_in_system.is_empty() && !to_main_menu && (!play.busy() || play.window.is_some()) {
                 log::info!("{}", play.status());
                 get_screen_data().export_png(path);
                 break;
             }
         }
         next_frame().await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_the_environment_asks_for_begins_without_the_menu() {
+        let with = |set: &'static str, menu| starts_at_once(move |name| name == set, menu);
+        assert!(!with("", None));
+        assert!(!with("H4_FOG", None), "only says how the game looks");
+        for name in ["H4_MAP", "H4_LOAD", "H4_ORDERS", "H4_SCREENSHOT", "H4_START", "H4_SEED", "H4_HUMANS"] {
+            assert!(with(name, None), "{name}");
+            assert!(!with(name, Some("1")), "{name}");
+        }
+    }
+
+    #[test]
+    fn people_play_the_colors_asked_for() {
+        let map = map_list::tests::entry("map", 76, &[false, true, true], &[1, 2, 4]).header;
+        assert_eq!(human_colors(&map, None), Ok(vec![1]));
+        assert_eq!(human_colors(&map, Some("all")), Ok(vec![1, 2]));
+        assert_eq!(human_colors(&map, Some("2")), Ok(vec![2]));
+        assert!(human_colors(&map, Some("0")).is_err() && human_colors(&map, Some("")).is_err());
+    }
+
+    /// The words of the main menu don't hide those of the game, nor the other way round.
+    #[test]
+    fn orders_of_the_menu_are_understood() {
+        let menu = ["newgame", "loadgame", "quitgame", "map 3", "map Beyond the lake", "sort size", "next", "back", "human 1", "difficulty 2", "guards", "begin"];
+        for order in menu {
+            assert!(matches!(Order::parse(order), Some(Order::Menu(_))), "{order}");
+        }
+        assert_eq!(Order::parse("mainmenu"), Some(Order::Window(WindowOrder::MainMenu)));
+        assert_eq!(Order::parse("sort colour"), None);
     }
 }

@@ -232,7 +232,7 @@ Both can output the list of available actions and their scores for diagnostics, 
 
 The result: campaigns with story events can be played through, and the game can be saved and loaded. There are four separate deliverables inside:
 
-1. **Our own saves** of the current single map: serialization of the state model with a format version (the version goes in earlier, see "Architecture"). Simpler and more reliable than the original's format. Done: `h4_rules::save`, one quick save (`F5`/`F9`).
+1. **Our own saves** of the current single map: serialization of the state model with a format version (the version goes in earlier, see "Architecture"). Simpler and more reliable than the original's format. Done: `h4_rules::save`, a list of named saves, a quick one (`F5`/`F9`) and the last two turns saved by themselves (#288).
 2. **Map script interpreter**: a tree of conditions and actions (~120 `t_script_*` classes), triggers (a day has come, a hero entered a tile, an object was captured), variables, messages.
 3. **Campaigns**: map chains, carrying over heroes and artifacts, path choice. Videos between maps are in stage 9. The acceptance test is playing through all campaigns from start to finish.
 4. **Importing saves from the original** is a separate optional task that doesn't block 1.0. Assumption: with map reading done, it's the same format with additions; to be checked when we get there.
@@ -241,7 +241,7 @@ The result: campaigns with story events can be played through, and the game can 
 
 The result: the game feels finished. Some items (sound, music) are worth hooking up earlier; they're simple and bring the prototype to life. Version 1.0 commits to sound, music and video; multiplayer, the editor and mods are not included.
 
-1. Sound and music: PCM and MP3 from `sound.*` (the format is known), music by terrain type and town, animation sounds — these are done (`crates/h4-audio`); left are the sounds of map objects, buttons, menu music and the Russian voice-over.
+1. Sound and music: PCM and MP3 from `sound.*` (the format is known), music by terrain type and town, animation sounds — these are done (`crates/h4-audio`); left are the sounds of map objects, buttons and the Russian voice-over.
 2. Bink video (intro, campaign videos), through an existing open decoder.
 3. Multiplayer: our own protocol; compatibility with the original isn't needed.
 4. Map editor: optional; the original one works under Wine for now.
@@ -346,7 +346,9 @@ Real maps, the state model, the vertical slice and the minimal testbench already
 - [x] Meetings (#82, part of #362): heroes with charm or diplomacy win over a part of a much weaker enemy before the battle, and a hopeless neutral army runs away if the player lets it (`h4_rules::encounter`, `decomp/monster_join.md`; read in the exe, only the size of an offer is checked against executed code). Without the window in which a full army is sorted out; the computer chooses by our own estimate.
 - [x] The interface foundation and fonts (#108, #109, #24): `h4-ui`, `h4_formats::font`, `decomp/font.md`
 - [x] Buttons, window layouts from the data, the battle panel and the results window (#110, #113, #115): `decomp/battle_window.md`
-- [x] The frame of the adventure map (#114) with the minimap (#37): the game's three frames, fitted to windows of any size; lists of armies and towns, the purse, the date, the selected army. Left: the menus, the kingdom overview and the marketplace behind the gray buttons (`decomp/map_window.md`)
+- [x] The frame of the adventure map (#114) with the minimap (#37): the game's three frames, fitted to windows of any size; lists of armies and towns, the purse, the date, the selected army. Left: the kingdom overview and the marketplace behind the gray buttons (`decomp/map_window.md`)
+- [x] The system and game menus (#406) and saved games (#288): the game's scrolls and windows; saving under a name, loading, deleting, beginning again, leaving, information about the map; the turn is saved by itself. Lines whose feature doesn't exist yet are gray (`decomp/system_menu.md`)
+- [x] The main menu and map selection (#122): the game's windows and music; new scenario, load, quit; the list of maps with sorting, descriptions and conditions, players, difficulty, guards that stay; back to the menu from a game and after its end (`decomp/main_menu.md`). Remaining: settings, credits, campaigns (#135), the animations of the menu
 - [x] The army window (#119) and its rules (#87): one or two armies and garrisons are rearranged in the game's windows by dragging or clicking; stacks are divided by a number, a part of an army goes to a free tile beside it, heroes hand artifacts over (`h4_rules::exchange`, `decomp/army_exchange.md`; read in the exe, not executed). The window in which a full army is sorted out when creatures join (#400) is there too. Left: the order of battle, artifacts left behind and carried by creatures
 - [x] Battle in a wide window: the land goes on beside the field instead of black bands (#378); ours, the original has no wide screens
 - [x] CI for macOS, Linux and Windows: build of all targets and tests without game data
@@ -404,5 +406,5 @@ Real maps, the state model, the vertical slice and the minimal testbench already
 - [x] Terrain shading from heights by the exe's formula (`decomp/heights.md`, `shade_by_height`); stretching the light across a tile is our guess (linear over two triangles); compared by eye with the starts of «Земли наших пращуров»
 - [x] Elevation of terrain, objects and armies from heights (`decomp/heights.md`, `h4-game/src/relief.rs`); map heights are terrain only. Compared by eye with the starts of «Земли наших пращуров». Remaining: bridges ("bridge height"), the tile flag in the object height, verifying against the game how a hero rises while walking and whether the draw order accounts for height
 - [ ] Some spruces on "Beebee" (near the barrel house at the start) are drawn semi-transparent; verify against the game
-- [ ] Choosing who plays which color at map start (now by `H4_HUMANS`: one person by default, the computer plays the rest; no window for it yet)
+- [x] Choosing who plays which color at map start: a person or the computer (#92), in the window of the chosen map; `H4_HUMANS` without the menu. Remaining: choosing the town type of a color
 - [x] Music and footstep sounds in the prototype, and the sounds of battles (`crates/h4-audio`, `decomp/sound.md`)

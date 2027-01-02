@@ -114,13 +114,15 @@ Point h4r at the **`data` directory**, not the installation root. Data lookup us
 
 Run these commands from the repository root.
 
-### Adventure map prototype
+### The game
 
 ```sh
 cargo run --release -p h4-game -- "/path/to/Heroes IV/data"
 ```
 
-By default this opens a generated test map, which also uses original game resources. To open a real standalone map, set `H4_MAP`.
+This opens the main menu: choose "New game", "Scenarios", then a map from the game's `maps` folder (beside `data`), who plays each color, and the difficulty. By default one person plays the first color that people may play, and the computer plays the others. Campaigns, the tutorial, network games and settings are gray: they don't exist yet.
+
+To begin on a map at once, without the menu, set `H4_MAP`; `H4_MAP=test` is a small generated map for trying things out.
 
 macOS / Linux:
 
@@ -136,7 +138,7 @@ $env:H4_MAP = "C:\Games\Heroes IV\maps\Some Map.h4c"
 cargo run --release -p h4-game -- "C:\Games\Heroes IV\data"
 ```
 
-The prototype can add a test army if the current player has none. One person plays the first color that people may play, and the computer plays the others; `H4_HUMANS` lets several people play in turn.
+With `H4_MAP`, `H4_HUMANS` lets several people play in turn. A player who begins with neither an army nor a town gets a test army.
 
 | Control | Action |
 | --- | --- |
@@ -153,6 +155,7 @@ The prototype can add a test army if the current player has none. One person pla
 | `H` | The selected army: all about one member, a hero's numbers, skills and artifacts (click a thing to put it on or take it off, drag it to another hero), and below the rings to rearrange it. `S` or the book button: its spells; a click on a bright one of the last bookmark casts it on the map, and if it needs a target, click the army or the hero then (`Esc` takes it back); in a town, `S` or a click on the built mage guild: what it teaches; `V` or a click on the tavern: hire a hero; a click on a mana vortex: double a hero's spell points |
 | `T` | The next town; `B` opens its troops, then its buildings |
 | `F5` / `F9` | Save / load the quick save |
+| The two upper buttons of the frame | The menus: save under a name, load, begin again, another map, the main menu, quit; what the map is about. The beginning of each turn is saved by itself (the last two are kept) |
 
 In a town, click a building to use it: the hall builds (click one with a green bar there), the fort hires from all the dwellings (click a creature there, or the button with arrows for as many as possible), a dwelling or its icon only its own creatures (the bar sets how many), the guild shows its spells. A right click tells what a building is for. Troops move between the garrison and the army at the door by dragging; a double click on a ring opens the window of the troops. `O` lets the garrison march out as an army, `Esc` goes back to the town and then to the map.
 
@@ -178,18 +181,19 @@ Optional environment variables:
 | --- | --- |
 | `RUST_LOG` | Log filter; default `info`, e.g. `h4_game=debug,h4_rules=warn` or `off` |
 | `H4_DATA` | Path to the game's `data` directory |
-| `H4_MAP` | Path to a standalone `.h4c` map |
+| `H4_MAP` | Path to a standalone `.h4c` map, or `test` for the generated one. This and the other variables that say what to play or do (`H4_LOAD`, `H4_LEVEL`, `H4_SEED`, `H4_HUMANS`, `H4_START`, `H4_FOOTPRINTS`, `H4_OVERVIEW`, `H4_SCREENSHOT`, `H4_ORDERS`, `H4_RESULTS`) leave the main menu out; without `H4_MAP` or `H4_LOAD` they open the test map |
+| `H4_MENU=1` | Show the main menu in any case: to check it with `H4_ORDERS` and `H4_SCREENSHOT`, or to fix the seed of its games with `H4_SEED` |
 | `H4_LOAD=1` | Go on with the quick save, or with the file given instead of `1` |
 | `H4_SAVES` | Folder for saved games instead of the usual one of the system |
 | `H4_LEVEL=1` | Open the underground level, if present |
-| `H4_SEED=1` | Set the random seed; the default is `1` |
+| `H4_SEED=1` | Set the random seed; the default is `1`, and a new one every time for games begun from the main menu |
 | `H4_HUMANS=0,1` | Colors played by people, in turn at this computer; `all` for every color they may play. By default the first one |
 | `H4_START=col,row` | Place a test army near the given tile |
 | `H4_FOOTPRINTS=1` | Outline object footprints |
 | `H4_WINDOW=1024x768` | Size of the window, in points; the default is `1280x800` |
 | `H4_OVERVIEW=1` | Start with an overview of the map |
 | `H4_SCREENSHOT=out.png` | Capture a rendered frame and exit; requires a graphics environment |
-| `H4_ORDERS="10,30;end;tab;level"` | Execute scripted movement and turn commands; useful with screenshots. `10,30` sends the army there at once, `click 10 30` is one click of the mouse, `send` is `Enter`, `army N` and `townlist N` click in the lists (from 0), `look 10 30` on the minimap. `mouse X Y` clicks at a point of the window. Also `town`, `build N`, `hire DWELLING [COUNT]`, `fort`, `dwelling N`, `most`, `troops`, `give SLOT`, `take SLOT`, `exit N` (of a passage), `charm`, `diplomacy` or `close` (creatures want to change sides), `run`, `fight` or `quick` (an enemy wants to run), `out`, `page`, `gold`, `learn`, `hero SLOT`, `skill N`, `inspect`; with armies `move FROM TO [COUNT]`, `pick SLOT`, `split`, `divide FROM TO`, `amount N`, `agree`, `all up`, `all down`, `swap`, `dismiss SLOT`, `hand N TO`, `handworn PLACE TO` (slots from 0, the lower row from 7); `spells`, `cast SPELL` (its English keyword; then `hero SLOT` or `click COL ROW` if it needs a target), `bookmark N`, `turn PAGE`, `tavern`, `class N`, `gender`, `recruit`, `vortex`, `close`, `save`, `load`. In a battle: `x,y` (a cell), `w`, `d`, `auto`, `book`, `cast SPELL` (a click then aims it) |
+| `H4_ORDERS="10,30;end;tab;level"` | Execute scripted movement and turn commands; useful with screenshots. `10,30` sends the army there at once, `click 10 30` is one click of the mouse, `send` is `Enter`, `army N` and `townlist N` click in the lists (from 0), `look 10 30` on the minimap. `mouse X Y` clicks at a point of the window. Also `town`, `build N`, `hire DWELLING [COUNT]`, `fort`, `dwelling N`, `most`, `troops`, `give SLOT`, `take SLOT`, `exit N` (of a passage), `charm`, `diplomacy` or `close` (creatures want to change sides), `run`, `fight` or `quick` (an enemy wants to run), `out`, `page`, `gold`, `learn`, `hero SLOT`, `skill N`, `inspect`; with armies `move FROM TO [COUNT]`, `pick SLOT`, `split`, `divide FROM TO`, `amount N`, `agree`, `all up`, `all down`, `swap`, `dismiss SLOT`, `hand N TO`, `handworn PLACE TO` (slots from 0, the lower row from 7); `spells`, `cast SPELL` (its English keyword; then `hero SLOT` or `click COL ROW` if it needs a target), `bookmark N`, `turn PAGE`, `tavern`, `class N`, `gender`, `recruit`, `vortex`, `close`, `save`, `load`. In a battle: `x,y` (a cell), `w`, `d`, `auto`, `book`, `cast SPELL` (a click then aims it). In the main menu: `newgame` and `item main_menu_scenario.misc`, `loadgame`, `quitgame`; `map N` or `map NAME`, `sort COLUMN`, `next`, `back`; `human COLOR`, `difficulty N` (0 to 4), `guards`, `begin`. `mainmenu` leads there when the game is over |
 | `H4_SOUND_VOLUME=0..100` | Volume of sound effects in percent; the default is `100` |
 | `H4_MUSIC_VOLUME=0..100` | Volume of music in percent; the default is `100` |
 | `H4_MUTE=1` | No sound at all; `H4_SCREENSHOT` silences the program too |

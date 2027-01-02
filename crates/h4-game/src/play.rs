@@ -242,6 +242,8 @@ pub struct Play {
     pub eyes: Eyes,
     /// The next person hasn't sat down yet: the map is hidden, and nothing goes on.
     changing_seats: bool,
+    /// A person's turn has just begun: it is time to save it. Whoever looks at this takes it.
+    pub turn_began: bool,
     /// What happened that is heard but not seen, for [`Self::play_sounds`].
     heard: Vec<MapSound>,
     sounds: GameSounds,
@@ -296,15 +298,29 @@ impl Play {
             battle_settings: BattleSettings::default(),
             two_clicks: true,
             message: String::new(),
+            turn_began: false,
             heard: Vec::new(),
             sounds: GameSounds::default(),
         };
         play.rebuild_figures(actors, looks);
         play.tell_turn(begun);
         play.begin_turn();
+        play.turn_began &= fresh; // a loaded turn began long ago
         play.ask_for_skill();
         play.look();
         play
+    }
+
+    /// Begin a game on a map that was just made, in place of this one.
+    pub fn restart(&mut self, mut state: GameState, rng: GlobalRandom, level: u8, actors: &Actors, looks: &ArmyLooks) {
+        let standing = turns::begin_game(&mut state, &self.tables.creatures);
+        self.load(state, rng, level, actors, looks);
+        for event in standing {
+            self.tell_standing(event);
+            self.news.push(std::mem::take(&mut self.message));
+        }
+        // once more, with the news
+        self.begin_turn();
     }
 
     /// Go on with a loaded game in place of this one. Everything on screen starts anew.
@@ -330,6 +346,7 @@ impl Play {
         self.neutrals = None;
         self.neutral_news.clear();
         self.begin_turn();
+        self.turn_began = false; // it began long ago
         self.ask_for_skill();
         self.look();
         self.message = format!("loaded: day {}, {} to move", self.state.day, color_name(self.color()));
@@ -836,7 +853,13 @@ impl Play {
     }
 
     pub fn is_over(&self) -> bool {
-        self.state.standing.is_over()
+        self.state.standing.is_over() || self.people_are_out()
+    }
+
+    /// All people have lost. The computers could go on among themselves, but nobody would play.
+    fn people_are_out(&self) -> bool {
+        let mut people = self.state.players.iter().filter(|p| p.human).peekable();
+        people.peek().is_some() && people.all(|p| !p.alive)
     }
 
     /// A person is asked before attacking a creature bank, once: its guards don't show
@@ -1013,6 +1036,9 @@ impl Play {
     fn check_standing(&mut self) {
         for event in standing::update(&mut self.state) {
             self.tell_standing(event);
+        }
+        if self.people_are_out() && !self.state.standing.is_over() {
+            self.window = Some(Window::End { winner: None });
         }
     }
 
@@ -1835,6 +1861,7 @@ impl Play {
         if self.is_over() {
             return;
         }
+        self.turn_began = self.computer.is_none();
         self.message = if self.computer.is_some() {
             format!("day {}, {} moves...", self.state.day, color_name(self.color()))
         } else {

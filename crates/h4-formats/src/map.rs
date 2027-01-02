@@ -66,8 +66,8 @@ const MAX_UNPACKED: usize = 64 << 20;
 #[derive(Debug, Clone)]
 pub struct MapHeader {
     pub version: u16,
-    /// Present from version 28 on (0 before). Most likely the expansion the map needs:
-    /// 0 base game, 1 Gathering Storm, 2 Winds of War. The 31 version-27 maps all have 0,
+    /// Present from version 28 on (0 before). The expansion the map needs: 0 base game,
+    /// 1 Gathering Storm, 2 Winds of War (so the list of maps shows it, `3b2040`). The 31 version-27 maps all have 0,
     /// "Bandits of the Rifen Maze" and other Winds of War maps 2. The game compares it with
     /// a creature's expansion when it picks random monsters (`map + 0x20c`, rva `3f3310`);
     /// that this field lands at `+0x20c` is inferred from offsets, not traced.
@@ -82,7 +82,7 @@ pub struct MapHeader {
     pub terrain_seed: u32,
     pub players: Vec<PlayerSlot>,
     pub name: String,
-    /// 0..=4. Probably the difficulty (the game has five levels) - unconfirmed.
+    /// 0..=4, from easy to impossible.
     pub difficulty: u8,
     pub description: String,
     /// Each team is a bit mask of player colors (bit 0 = color 0).
@@ -98,8 +98,9 @@ pub struct MapHeader {
     pub cut_scenes: [Option<CutScene>; 2],
     /// From version 27 on; free text, maps use it for author and version notes.
     pub notes: String,
-    /// From version 29 on. Meaning unknown.
-    pub unknown_flag_b: bool,
+    /// From version 29 on. The author has marked the map as made for several people: the list of
+    /// maps shows another icon then (`3b2040`).
+    pub multiplayer: bool,
 }
 
 /// One of up to six players.
@@ -251,8 +252,10 @@ fn context(e: Error, name: &str) -> Error {
     }
 }
 
-/// Check the plain header and decompress the map stream.
-pub fn unpack(file: &[u8]) -> Result<Vec<u8>> {
+/// The plain header in front of the packed map.
+const PLAIN_HEADER: usize = 15;
+
+fn check_plain_header(file: &[u8]) -> Result<()> {
     let mut r = Reader::new(file);
     if r.take(10)? != b"H4CAMPAIGN" {
         return bad("no H4CAMPAIGN signature");
@@ -266,10 +269,44 @@ pub fn unpack(file: &[u8]) -> Result<Vec<u8>> {
         // Campaigns hold several maps behind a list of map infos; not decoded yet.
         return bad("multi-scenario campaign files are not supported yet");
     }
-    gunzip(&file[r.pos..], MAX_UNPACKED)
+    Ok(())
 }
 
+/// Check the plain header and decompress the map stream.
+pub fn unpack(file: &[u8]) -> Result<Vec<u8>> {
+    check_plain_header(file)?;
+    gunzip(&file[PLAIN_HEADER..], MAX_UNPACKED)
+}
+
+/// How much of a map is unpacked at first to find its header. The longest header of the
+/// installation takes a few kilobytes.
+const HEADER_GUESS: u64 = 16 << 10;
+/// Where the search for the header's end is given up.
+const LONGEST_HEADER: u64 = 1 << 20;
+
 impl MapHeader {
+    /// Read only the header of a map file, for a list of many maps: no more of the file is
+    /// read and unpacked than that takes.
+    pub fn read_file(file: impl std::io::Read) -> Result<MapHeader> {
+        use std::io::Read;
+        let mut file = std::io::BufReader::new(file);
+        let mut plain = Vec::new();
+        file.by_ref().take(PLAIN_HEADER as u64).read_to_end(&mut plain)?;
+        check_plain_header(&plain)?;
+        let mut unpacked = flate2::read::GzDecoder::new(file);
+        let mut data = Vec::new();
+        let mut more = HEADER_GUESS;
+        loop {
+            let read = unpacked.by_ref().take(more).read_to_end(&mut data)?;
+            match MapHeader::read(&data) {
+                Ok((header, _)) => return Ok(header),
+                // perhaps it is only longer than what we have
+                Err(_) if read as u64 == more && (data.len() as u64) < LONGEST_HEADER => more = data.len() as u64,
+                Err(e) => return Err(e),
+            }
+        }
+    }
+
     /// Read the header from the start of the decompressed stream. Returns the header and
     /// the offset right after it.
     pub fn read(data: &[u8]) -> Result<(MapHeader, usize)> {
@@ -338,7 +375,7 @@ impl MapHeader {
             }
         }
         let notes = if version >= 27 { str16(&mut r)? } else { String::new() };
-        let unknown_flag_b = if version >= 29 { r.u8()? != 0 } else { false };
+        let multiplayer = if version >= 29 { r.u8()? != 0 } else { false };
 
         let header = MapHeader {
             version,
@@ -356,7 +393,7 @@ impl MapHeader {
             standard_victory,
             cut_scenes,
             notes,
-            unknown_flag_b,
+            multiplayer,
         };
         Ok((header, r.pos))
     }
