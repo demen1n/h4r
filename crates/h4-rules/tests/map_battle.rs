@@ -133,6 +133,21 @@ fn a_person_and_the_computer_take_turns() {
     assert_eq!(battle.finish(&mut g, &tables(&stats)).unwrap().winner, Some(monsters));
 }
 
+/// What the game does when a turn of the computer fails: that unit defends, the battle goes on.
+#[test]
+fn a_mistake_in_a_turn_does_not_end_the_battle() {
+    let stats = stats();
+    let (g, hero, monsters) = game(Army::of(&[Stack { creature: 0, count: 20 }]), Army::of(&[Stack { creature: 1, count: 30 }]));
+    let mut battle = MapBattle::begin(&g, hero, monsters, &tables(&stats), &BARE, &mut GlobalRandom::new(5)).unwrap();
+    // Before anybody's turn there is nobody to defend.
+    assert_eq!(battle.defend_after("a mistake".into()).unwrap_err(), "a mistake");
+    let unit = battle.begin_turn().unwrap().unwrap();
+    let done = battle.defend_after("a mistake".into()).unwrap().unwrap();
+    assert_eq!(done.report, ActionReport::Defended);
+    assert_ne!(battle.begin_turn().unwrap(), Some(unit));
+    play(&mut battle);
+}
+
 #[test]
 fn a_hero_fights_alone() {
     let stats = stats();

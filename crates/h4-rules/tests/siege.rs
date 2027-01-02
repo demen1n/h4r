@@ -17,7 +17,7 @@ use h4_rules::obstacle_placement::ObstacleWeights;
 use h4_rules::random::GlobalRandom;
 use h4_rules::spells::SpellTable;
 use h4_rules::tables::Tables;
-use h4_state::army::{Army, ArmyId, MapArmy, Stack, SLOTS};
+use h4_state::army::{Army, ArmyId, Hero, MapArmy, Slot, Stack, SLOTS};
 use h4_state::map::{AdventureMap, Content, MapObject, ObjectId};
 use h4_state::town::{BuildingSet, Town};
 use h4_state::{GameState, Pos};
@@ -247,6 +247,45 @@ fn a_tower_is_a_good_place_for_one_shooter() {
     assert!(shots[1] > shots[0] * 3 / 2, "{shots:?}");
 }
 
+/// #457: the battle broke off when somebody died on the edge of a tower with somebody in it.
+#[test]
+fn a_defender_dies_on_the_edge_of_a_taken_tower() {
+    let mut castle = castle(3);
+    let mut tower = castle.parts[1].clone();
+    (tower.model, tower.position, tower.size) = ("tower_archer".into(), (32 * 16, 57 * 16), [8, 8]);
+    tower.pieces.truncate(1);
+    tower.pieces[0].footprint.size = 8;
+    (tower.pieces[0].occupant.blocks, tower.pieces[0].occupant.obstacle_type) = (false, Some(TOWER));
+    castle.parts.push(tower);
+
+    // All are 6 cells wide. The fifth defender steps back from the wall onto the edge of the
+    // tower, and the sixth then starts in that tower.
+    let files = BattleFiles { scenery: None, spells: None, footprint: &|_| Ok(6), castle: None };
+    let (a, mut d) = (army(0, &[squires(5)]), army(1, &[squires(5); 6]));
+    d.army.slots[..4].fill(None);
+    let mut battle = start(&a, &d, &stats(), &mut BattleGround::plain(1), Some(&castle), 1, &files).unwrap().0;
+    let (edge, inside) = (battle.units()[1].id, battle.units()[2].id);
+    let place = |battle: &BattleState, id| battle.unit(id).unwrap().position.unwrap();
+    let on_the_edge = place(&battle, edge);
+    assert!(battle.tower_of(edge).is_none() && battle.tower_under(on_the_edge).is_some());
+    assert!(battle.tower_of(inside).is_some());
+    let shared = |battle: &BattleState| {
+        let cells = CombatFootprint { size: on_the_edge.size }.cells();
+        let here = |id: UnitId, x, y| battle.field().cell(x, y).unwrap().occupants.iter().any(|o| o.id == id.0);
+        let cells = cells.map(|(x, y)| (x + on_the_edge.at.0, y + on_the_edge.at.1));
+        cells.filter(|&(x, y)| here(edge, x, y) && here(inside, x, y)).count()
+    };
+    let before = shared(&battle);
+    assert!(before > 0, "nobody is in anybody's way here");
+
+    battle.kill(edge, 5).unwrap();
+    // The body lies where it stood, and the one in the tower is still there.
+    assert!(!battle.unit(edge).unwrap().alive());
+    assert_eq!((place(&battle, edge), shared(&battle)), (on_the_edge, before));
+    assert!(battle.tower_of(inside).is_some());
+    assert_eq!(BattleState::from_json(&battle.to_json().unwrap()).unwrap(), battle);
+}
+
 fn garrisoned_town(town_type: usize, level: usize, garrison: Army, attackers: Army) -> (GameState, ArmyId, ArmyId) {
     // building numbers of the fort, the citadel and the castle
     let built: Vec<usize> = (3..3 + level).collect();
@@ -279,6 +318,21 @@ fn garrisoned_town(town_type: usize, level: usize, garrison: Army, attackers: Ar
     let defender = game.add_garrison(object, garrison).unwrap();
     let attacker = game.add_army(Some(0), at(6, 5), attackers);
     (game, attacker, defender)
+}
+
+/// A battle that broke off: the champions stand on the edge of a tower with the crusaders in it,
+/// and die there. Type and level of the town, attackers, garrison, seed.
+fn battle_of_issue_457() -> (usize, usize, Army, Army, u32) {
+    let army = |stacks: &[(&str, i32)]| {
+        let stacks: Vec<_> = stacks.iter().map(|&(keyword, count)| Stack { creature: number(keyword), count }).collect();
+        Army::of(&stacks)
+    };
+    let mut attackers = army(&[("archdevil", 6), ("venom spawn", 10), ("ogre mage", 2), ("crusader", 15), ("squire", 169)]);
+    for (slot, level) in [(5, 17), (6, 12)] {
+        attackers.slots[slot] = Some(Slot::Hero(Hero { level, ..Hero::new(1, true) }));
+    }
+    let garrison = [("venom spawn", 10), ("cerberus", 23), ("imp", 92), ("skeleton", 82), ("champion", 6), ("crusader", 24), ("crossbowman", 70)];
+    (3, 3, attackers, army(&garrison), 46)
 }
 
 #[test]
@@ -314,12 +368,14 @@ fn every_castle_of_the_game_is_taken_or_held() {
         let stacks: Vec<_> = ids.map(|creature| Stack { creature, count: (experience / stats[creature].experience).max(1) }).collect();
         Army::of(&stacks)
     };
-    let (mut taken, mut broken, mut longest) = (0, 0, 0);
-    const BATTLES: usize = 18;
-    for n in 0..BATTLES {
-        let (town_type, level) = (n % 6, n / 6 % 3 + 1);
-        let (g, attacker, defender) = garrisoned_town(town_type, level, side(n * 7 + 30, 1000), side(n * 4, 1500));
-        let mut rng = GlobalRandom::new(n as u32 + 1);
+    let mut battles: Vec<_> = (0..18)
+        .map(|n| (n % 6, n / 6 % 3 + 1, side(n * 4, 1500), side(n * 7 + 30, 1000), n as u32 + 1))
+        .collect();
+    battles.push(battle_of_issue_457());
+    let (mut taken, mut broken, mut longest, total) = (0, 0, 0, battles.len());
+    for (n, (town_type, level, attackers, garrison, seed)) in battles.into_iter().enumerate() {
+        let (g, attacker, defender) = garrisoned_town(town_type, level, garrison, attackers);
+        let mut rng = GlobalRandom::new(seed);
         let mut battle = MapBattle::begin(&g, attacker, defender, &tables, &files, &mut rng).unwrap_or_else(|e| panic!("battle {n}: {e}"));
         assert_eq!(battle.battle.siege().map(|s| (usize::from(s.level), s.gate.is_some())), Some((level, true)));
         while !battle.is_over() {
@@ -330,8 +386,8 @@ fn every_castle_of_the_game_is_taken_or_held() {
         broken += usize::from(gate.destroyed());
         longest = longest.max(battle.battle.turns().round);
     }
-    println!("{taken} of {BATTLES} castles taken, {broken} gates broken, longest battle {longest} rounds");
-    assert!(taken > 0 && taken < BATTLES && broken > 0);
+    println!("{taken} of {total} castles taken, {broken} gates broken, longest battle {longest} rounds");
+    assert!(taken > 0 && taken < total && broken > 0);
 }
 
 #[test]

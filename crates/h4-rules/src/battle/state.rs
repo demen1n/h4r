@@ -955,13 +955,22 @@ impl BattleState {
         place_unit(field, id, position, blocks)
     }
 
-    /// The same on the field of this battle, instead of what the unit took before.
-    fn reoccupy(&mut self, id: UnitId, position: UnitPosition, blocks: bool) -> Result<(), String> {
+    /// A living unit takes cells of the field of this battle, instead of what it took before.
+    fn reoccupy(&mut self, id: UnitId, position: UnitPosition) -> Result<(), String> {
         let mut field = self.data.field.clone();
         field.remove_object(id.0);
-        self.occupy(&mut field, id, position, blocks)?;
+        self.occupy(&mut field, id, position, true)?;
         self.data.field = field;
         Ok(())
+    }
+
+    /// The dead stay on the cells they stood on, as a body that blocks nothing. Nobody asks
+    /// whether those cells are free (`164080`), and they may not be: in a castle a big defender
+    /// can stand on the edge of a tower while somebody else is in it (`decomp/siege.md`).
+    fn lie_down(&mut self, id: UnitId, position: UnitPosition) -> Result<(), String> {
+        let body = unit_obstacle(id, self.space_of(position), false)?;
+        self.data.field.remove_object(id.0);
+        self.data.field.add_obstacle(body).map_err(str::to_owned)
     }
 
     /// Deployment can be revised before round one. Rejected placements leave
@@ -1719,8 +1728,7 @@ impl BattleState {
     fn unit_died(&mut self, id: UnitId) -> Result<(), String> {
         let position = self.unit(id).ok_or("unknown battle unit")?.position;
         if let Some(position) = position {
-            // The same cells, now as a body that blocks nothing.
-            self.reoccupy(id, position, false)?;
+            self.lie_down(id, position)?;
         }
         self.data.events.push(CombatEvent::Died { unit: id });
         self.clear_effects(id)?;
@@ -1754,7 +1762,7 @@ impl BattleState {
     /// hasn't acted in this round, it still can.
     pub(super) fn stand_up(&mut self, id: UnitId) -> Result<(), String> {
         let position = self.unit(id).and_then(|u| u.position).ok_or("nothing is left to raise")?;
-        self.reoccupy(id, position, true)?;
+        self.reoccupy(id, position)?;
         self.data.events.push(CombatEvent::Rose { unit: id });
         // If it is a hero, it helps the others again; and everybody's heroes help it.
         self.refresh_influence()?;
@@ -1786,7 +1794,7 @@ impl BattleState {
         if self.data.turns.round == 0 || self.unit(id).is_some() || !unit.summoned() {
             return Err("this unit can't join the battle now".into());
         }
-        self.reoccupy(id, position, unit.alive())?;
+        self.reoccupy(id, position)?;
         self.data.units.push(unit);
         self.unit_mut(id)?.update_abilities();
         self.log(CombatEvent::Appeared { unit: id, spell, position });

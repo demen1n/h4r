@@ -214,7 +214,7 @@ impl BattleScreen {
             self.melee = false;
         } else if self.auto || self.settings.unattended || self.since_action > AI_PAUSE {
             let who = name(&battle.battle, unit);
-            if let Some(report) = battle.play_turn()? {
+            if let Some(report) = battle.play_turn().or_else(|e| battle.defend_after(e))? {
                 self.show(battle, unit, &who, &report);
             } else {
                 self.tell_escape(battle);
