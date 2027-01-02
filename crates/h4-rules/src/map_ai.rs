@@ -278,6 +278,8 @@ impl MapAi {
                         Some(MoveEvent::Attack { .. }) => {}
                         // now that it sees who is there, it may think of something else
                         Some(MoveEvent::Noticed { .. }) => {}
+                        // beside the friend it wanted to join
+                        Some(MoveEvent::Stepped { to, .. }) if path.last() == Some(to) => {}
                         // it came as far as it could
                         _ => {
                             self.tired.insert(*army);
@@ -421,7 +423,7 @@ impl MapAi {
             });
         }
         // somebody has to hold the place if a rival comes
-        if danger > 0. && own < danger * SURE_TO_WIN {
+        if danger > 0. && own < danger * if town { k("OUT", 1.5) } else { SURE_TO_WIN } {
             return None;
         }
         // creatures alone go only if no hero can come for them
@@ -474,7 +476,7 @@ impl MapAi {
         for object in at_door().filter(|o| matches!(o.content, Content::Town(_)) && self.is_open(state, o.id, tables)) {
             let danger = self.threat(state, object.id, tables);
             let together = strength(&army.army, tables) + garrison_strength(state, object.id, tables);
-            if k("ENTER", 1.) > 0. && together < danger * SURE_TO_WIN && together >= danger * k("HOPE", 0.7) {
+            if k("ENTER", 1.) > 0. && together < danger * k("OUT", 1.5) && together >= danger * k("HOPE", 0.7) {
                 return self.allowed(Order::Enter { army: army.id, object: object.id });
             }
         }
@@ -534,7 +536,8 @@ impl MapAi {
             let mut value = object_value(state, color, army, o, tables);
             if o.owner == Some(color) && matches!(o.content, Content::Town(_)) && self.is_open(state, o.id, tables) && !is_at_door(army, o) {
                 let together = own + garrison_strength(state, o.id, tables);
-                if together >= self.threat(state, o.id, tables) * k("HOLD", 1.) {
+                let danger = self.threat(state, o.id, tables);
+                if together >= danger * k("HOLD", 1.) && (k("HOME", 0.) > 0. || together < danger * SURE_TO_WIN) {
                     value += k("SAVE", 30000.);
                 }
             }
@@ -577,9 +580,13 @@ impl MapAi {
                 && (theirs > own || theirs == own && a.id.0 < army.id.0)
         });
         let join = k("JOIN", 0.25);
-        let friends = friends.filter(|a| join > 0. && fits_in(&army.army, &a.army)).filter_map(|a| {
+        let friends = friends.filter_map(|a| {
+            let joining = who_fits(&army.army, &a.army, tables);
+            if joining < own * k("FIT", 1.) || joining <= 0. || join <= 0. {
+                return None;
+            }
             let (at, distance) = if beside(army.at, a.at) { (army.at, 0) } else { distances.beside(a.at)? };
-            let (score, _) = score(own * GOLD_PER_EXPERIENCE * join, 0., distance, at)?;
+            let (score, _) = score(joining * GOLD_PER_EXPERIENCE * join, 0., distance, at)?;
             Some((score, Target::Friend(a.id)))
         });
         let all = places.into_iter().chain(enemies).chain(friends);
@@ -599,13 +606,21 @@ fn beside(a: Pos, b: Pos) -> bool {
     a.level == b.level && (a.row - b.row).abs().max((a.col - b.col).abs()) == 1
 }
 
-/// Whether everybody of an army finds a place in another one.
-fn fits_in(army: &Army, other: &Army) -> bool {
-    let newcomers = army.slots.iter().flatten().filter(|member| match member {
-        Slot::Creatures(s) => !other.stacks().any(|o| o.creature == s.creature),
-        Slot::Hero(_) => true,
-    });
-    newcomers.count() <= other.slots.iter().filter(|s| s.is_none()).count()
+/// How strong the part of an army is that finds a place in another one.
+fn who_fits(army: &Army, other: &Army, tables: &Tables) -> f64 {
+    let mut free = other.slots.iter().filter(|s| s.is_none()).count();
+    let mut joining = 0.;
+    for member in army.slots.iter().flatten() {
+        let same_kind = matches!(member, Slot::Creatures(s) if other.stacks().any(|o| o.creature == s.creature));
+        if !same_kind && free == 0 {
+            continue;
+        }
+        if !same_kind {
+            free -= 1;
+        }
+        joining += worth(member, tables);
+    }
+    joining
 }
 
 fn garrison_strength(state: &GameState, object: ObjectId, tables: &Tables) -> f64 {
@@ -624,13 +639,10 @@ fn threats(state: &GameState, color: Color, tables: &Tables) -> Vec<Threat> {
     let mut threats = Vec::new();
     let rivals = state.armies.iter().filter(|a| a.owner.is_some() && a.garrison_of.is_none() && hostile(state, Some(color), a.owner));
     for rival in rivals {
-        let Some(distances) = Distances::from_army(state, rival.id, &tables.creatures) else { continue };
         let reach = f64::from(movement::max_movement(&rival.army, &tables.creatures)) * k("DAYS", 2.);
-        for town in state.objects.iter().filter(|o| o.owner == Some(color) && matches!(o.content, Content::Town(_))) {
-            if distances.past_zones_to(town).is_some_and(|far| f64::from(far) <= reach) {
-                threats.push(Threat { town: town.id, rival: rival.id });
-            }
-        }
+        let towns = state.objects.iter().filter(|o| o.owner == Some(color) && matches!(o.content, Content::Town(_)));
+        let near = movement::past_zones(state, rival.id, towns, &tables.creatures);
+        threats.extend(near.into_iter().filter(|&(_, far)| f64::from(far) <= reach).map(|(town, _)| Threat { town, rival: rival.id }));
     }
     threats
 }
@@ -943,6 +955,87 @@ mod tests {
         ai.carry_out(&order, &mut g, &tables, &mut GlobalRandom::new(1));
         assert_eq!(g.army(field).unwrap().army.stacks().next().unwrap().count, 40);
         assert_eq!(ai.next(&g, &tables), None);
+    }
+
+    fn town(g: &mut GameState, pos: Pos, owner: Color) -> ObjectId {
+        let town = Town {
+            name: String::new(),
+            town_type: 0,
+            built: Default::default(),
+            forbidden: Default::default(),
+            built_today: true,
+            days_to_hero: 0,
+            days_to_vortex: 0,
+            population: [0; DWELLINGS],
+            guild: Vec::new(),
+        };
+        put(g, pos, Some(owner), Content::Town(town))
+    }
+
+    /// Everybody of an army goes where it is told, until the computer has no more orders.
+    fn play_turn(g: &mut GameState) -> Vec<Order> {
+        let (tables, mut ai, mut rng) = (tables(), MapAi::new(), GlobalRandom::new(1));
+        let mut orders = Vec::new();
+        while let Some(order) = ai.next(g, &tables) {
+            ai.carry_out(&order, g, &tables, &mut rng);
+            orders.push(order);
+        }
+        orders
+    }
+
+    #[test]
+    fn a_town_in_danger_keeps_its_army() {
+        let mut g = game();
+        let home = town(&mut g, at(12, 4), 0);
+        let id = army(&mut g, Some(0), at(13, 4), 100);
+        put(&mut g, at(3, 3), None, Content::Pile { material: 0, amount: 500 });
+        assert_eq!(goal(&g), Some(at(3, 3)), "no danger: it goes for the gold");
+        // as strong as the army, and near enough to come tomorrow
+        let rival = army(&mut g, Some(1), at(13, 20), 100);
+        assert_eq!(play_turn(&mut g), [Order::Enter { army: id, object: home }]);
+        assert_eq!(strength(&g.garrison(home).unwrap().army, &tables()), 1000.);
+        assert_eq!(play_turn(&mut g), [], "and there it stays");
+        g.remove_army(rival);
+        assert_eq!(MapAi::new().next(&g, &tables()), Some(Order::MarchOut { object: home }));
+    }
+
+    #[test]
+    fn an_army_comes_home_in_time() {
+        let mut g = game();
+        let home = town(&mut g, at(12, 4), 0);
+        let id = army(&mut g, Some(0), at(4, 12), 100);
+        put(&mut g, at(3, 14), None, Content::Pile { material: 0, amount: 500 });
+        assert_eq!(goal(&g), Some(at(3, 14)));
+        army(&mut g, Some(1), at(20, 20), 100);
+        assert_eq!(goal(&g), Some(at(12, 4)));
+        assert_eq!(play_turn(&mut g).last(), Some(&Order::Enter { army: id, object: home }));
+    }
+
+    /// Two armies, two piles: each goes for another one.
+    #[test]
+    fn armies_share_the_work() {
+        let mut g = game();
+        let ids = [army(&mut g, Some(0), at(12, 12), 50), army(&mut g, Some(0), at(14, 12), 50)];
+        put(&mut g, at(12, 8), None, Content::Pile { material: 0, amount: 4000 });
+        put(&mut g, at(12, 18), None, Content::Pile { material: 0, amount: 3000 });
+        let orders = play_turn(&mut g);
+        let first = |id| {
+            orders.iter().find_map(|order| match order {
+                Order::Walk { army, path, .. } if *army == id => path.last().copied(),
+                _ => None,
+            })
+        };
+        assert_eq!(ids.map(first), [Some(at(12, 8)), Some(at(12, 18))]);
+    }
+
+    #[test]
+    fn the_weak_join_the_strong() {
+        let mut g = game();
+        let strong = army(&mut g, Some(0), at(12, 12), 50);
+        let weak = army(&mut g, Some(0), at(4, 4), 20);
+        play_turn(&mut g);
+        assert!(g.army(weak).is_none());
+        assert_eq!(strength(&g.army(strong).unwrap().army, &tables()), 700.);
     }
 
     #[test]

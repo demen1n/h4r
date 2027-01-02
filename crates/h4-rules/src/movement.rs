@@ -460,13 +460,6 @@ impl Distances {
         near.min_by_key(|&(_, far)| far)
     }
 
-    /// Movement points to the nearest door of an object if nobody's zone was in the way.
-    pub fn past_zones_to(&self, object: &MapObject) -> Option<i32> {
-        let doors = object.doors.iter().map(|d| d.outside);
-        let far = doors.flat_map(|at| self.past_zones.iter().filter(move |ways| ways.covers(at)).map(move |ways| ways.best[ways.index(at)]));
-        far.min().and_then(|far| i32::try_from(far).ok())
-    }
-
     fn with_last_step(&self, state: &GameState, from: Pos, to: Pos) -> Option<i32> {
         if !self.search.covers(from) {
             return None;
@@ -480,6 +473,29 @@ impl Distances {
         let step = step_cost(&self.costs, state.map.tile(from)?, state.map.tile(to)?, diagonal);
         i32::try_from(total).ok()?.checked_add(step)
     }
+}
+
+/// How far an army is from the doors of these objects, in movement points, if no zone stopped it.
+/// Those it can't come to are left out. Somebody who stands at the door doesn't make it farther:
+/// then the way up to them counts.
+pub fn past_zones<'a>(
+    state: &GameState,
+    id: ArmyId,
+    objects: impl Iterator<Item = &'a MapObject>,
+    creatures: &[CreatureStats],
+) -> Vec<(ObjectId, i32)> {
+    let Some(army) = state.army(id) else { return Vec::new() };
+    let ways = search(state, army, None, creatures, Knows::NoZones, true);
+    let far = |object: &MapObject| {
+        let outside = object.doors.iter().map(|d| d.outside);
+        let near = outside.flat_map(|at| match state.army_at(at) {
+            Some(_) => DIRECTIONS.iter().map(|&(dr, dc)| Pos { row: at.row + dr, col: at.col + dc, ..at }).collect(),
+            None => vec![at],
+        });
+        let far = near.filter(|&at| ways.covers(at)).map(|at| ways.best[ways.index(at)]).min()?;
+        Some((object.id, i32::try_from(far).ok()?))
+    };
+    objects.filter_map(far).collect()
 }
 
 /// What a search for ways has found, by tile.
