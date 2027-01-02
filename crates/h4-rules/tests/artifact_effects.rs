@@ -14,7 +14,9 @@ use h4_rules::movement::{army_move_cost, max_movement};
 use h4_rules::spells::{SpellRecord, SpellTable};
 use h4_rules::{abilities, artifacts};
 use h4_state::army::{Army, ArmyId, Hero, MapArmy, Slot, Stack, SLOTS};
-use h4_state::Pos;
+use h4_state::map::AdventureMap;
+use h4_state::ship::Aboard;
+use h4_state::{GameState, Pos};
 
 const SWAMP: u8 = 3;
 
@@ -149,7 +151,7 @@ fn battle(ours: Vec<Slot>, theirs: Vec<Slot>) -> (BattleState, Vec<UnitId>) {
         army: army(slots),
         movement_left: [0.; SLOTS],
         growth_remainder: [0; SLOTS],
-        garrison_of: None, goal: None,
+        garrison_of: None, goal: None, ship: None,
     };
     let field = BattlefieldGrid::standard(CellSurface::default());
     let stats = vec![creature(); KEYWORDS.len()];
@@ -261,13 +263,29 @@ fn a_burning_sword_burns() {
 #[test]
 fn boots_and_pathfinding_on_the_map() {
     let creatures = vec![creature(); KEYWORDS.len()];
-    let day = |hero: Hero| max_movement(&army(vec![Slot::Hero(hero), stack()]), &creatures);
+    let day_on = |hero: Hero, ship| {
+        let mut g = GameState::new(AdventureMap::new(4, 1), Vec::new());
+        let id = g.add_army(None, Pos { level: 0, row: 0, col: 0 }, army(vec![Slot::Hero(hero), stack()]));
+        g.army_mut(id).unwrap().ship = ship;
+        max_movement(g.army(id).unwrap(), &creatures)
+    };
+    let day = |hero| day_on(hero, None);
     let plain = day(wearing(&[]));
     assert_eq!(day(wearing(&["boots_of_speed"])), plain + plain / 2);
     assert_eq!(day(wearing(&["compass"])), plain, "at sea only");
     let mut guide = wearing(&["boots_of_speed"]);
     guide.skills.insert(skill::PATHFINDING, 4);
     assert_eq!(day(guide), plain * 2);
+    // a ship goes as far with everybody, unless somebody knows the sea
+    let ship = Some(Aboard { hull: 0, lighthouse: false });
+    let sails = |hero| day_on(hero, ship);
+    assert_eq!(sails(wearing(&[])), 1500);
+    assert_eq!(sails(wearing(&["boots_of_speed"])), 1500, "on land only");
+    assert_eq!(sails(wearing(&["compass"])), 2250);
+    let mut captain = wearing(&["compass"]);
+    captain.skills.insert(skill::SEAMANSHIP, 1);
+    assert_eq!(sails(captain), 3000);
+    assert_eq!(day_on(wearing(&[]), Some(Aboard { hull: 0, lighthouse: true })), 2500);
 
     let cost = |hero: Hero| army_move_cost(&army(vec![Slot::Hero(hero), stack()]), &creatures, SWAMP);
     let mut guide = Hero::new(0, true);

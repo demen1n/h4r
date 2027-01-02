@@ -252,6 +252,8 @@ fn raised_stand_beside(state: &mut GameState, winner: ArmyId, human: bool, out: 
 fn get_away(army: &mut MapArmy, escape: &Escape) {
     army.garrison_of = None;
     army.at = escape.refuge.at;
+    // it has gone by land, and its ship is lost (`3fe550`)
+    army.ship = None;
     bonuses::after_battle(&mut army.army);
     for slot in 0..SLOTS {
         match &mut army.army.slots[slot] {

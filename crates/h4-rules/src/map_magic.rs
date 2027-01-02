@@ -235,7 +235,7 @@ fn gate(state: &GameState, army: &MapArmy, creatures: &[CreatureStats]) -> Resul
     }
     let from = place(state, army);
     let safe = |at: Pos| {
-        let there = MapArmy { at, garrison_of: None, ..army.clone() };
+        let there = MapArmy { at, garrison_of: None, ship: None, ..army.clone() };
         Zones::around(state, &there, creatures, |_| true).at(at).is_none()
     };
     let found = nearest_town(state, army, from, Without::default(), safe)
@@ -328,6 +328,8 @@ fn pass_gate(state: &mut GameState, id: ArmyId, tables: &Tables) -> Result<Done,
     army.garrison_of = None;
     army.at = at;
     army.goal = None;
+    // nobody sails to a town by magic: the ship is gone (`108e11`)
+    army.ship = None;
     for member in army.army.slots.iter_mut().flatten() {
         if let Slot::Hero(hero) = member {
             hero.dead = false;

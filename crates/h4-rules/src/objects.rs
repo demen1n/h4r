@@ -23,6 +23,7 @@ use crate::hero_stats::skill;
 use crate::passages;
 use crate::placement::{weekly_gift, windmill_gift};
 use crate::random::GlobalRandom;
+use crate::ships;
 use crate::special_buildings::{self, Gift};
 use crate::tables::Tables;
 use crate::teachers;
@@ -94,6 +95,8 @@ pub enum VisitEvent {
     LeadsNowhere,
     /// A trading post lets its guest exchange materials ([`crate::marketplace::trade`]).
     TradingPost { object: ObjectId },
+    /// A shipyard of the player's team sells ships: [`ships::buy`].
+    Shipyard { object: ObjectId },
     /// Everybody already has what this place gives.
     NothingMore,
     /// Only a hero can take this.
@@ -231,6 +234,7 @@ fn enter(state: &mut GameState, army: ArmyId, object: ObjectId, tables: &Tables,
             }
             teachers::visit(state, army, object, tables)
         }
+        Content::Shipyard | Content::Lighthouse => take_harbor(state, color, object, hero.is_some()),
         Content::Mine { .. } | Content::Town(_) | Content::Dwelling { .. } | Content::Weekly { .. } => {
             if owner == Some(color) {
                 return match content {
@@ -263,6 +267,31 @@ fn enter(state: &mut GameState, army: ArmyId, object: ObjectId, tables: &Tables,
     }
 }
 
+/// An army comes to a shipyard (`69f60`) or a lighthouse (`35bdd0`). A hero makes it its
+/// player's if it isn't the team's already, and a shipyard opens its window to the whole team.
+fn take_harbor(state: &mut GameState, color: Color, object: ObjectId, has_hero: bool) -> Vec<VisitEvent> {
+    let Some(o) = state.object(object) else { return Vec::new() };
+    let (from, sells) = (o.owner, matches!(o.content, Content::Shipyard));
+    let ours = from.is_some() && state.team_of(from) == state.team_of(Some(color));
+    if !ours && !has_hero {
+        return vec![VisitEvent::NeedsHero];
+    }
+    let mut events = Vec::new();
+    if !ours {
+        if let Some(o) = state.object_mut(object) {
+            o.owner = Some(color);
+        }
+        ships::look_for_lights(state);
+        events.push(VisitEvent::Captured { object, from });
+    }
+    if sells {
+        events.push(VisitEvent::Shipyard { object });
+    } else if ours {
+        events.push(VisitEvent::Nothing);
+    }
+    events
+}
+
 /// A neutral army comes into somebody's building: it becomes nobody's, if a living hero leads
 /// the army. Read for mines (`39d3d0`); that the others go the same way is a guess.
 fn disown(state: &mut GameState, army: ArmyId, object: ObjectId) -> Vec<VisitEvent> {
@@ -275,6 +304,7 @@ fn disown(state: &mut GameState, army: ArmyId, object: ObjectId) -> Vec<VisitEve
     if let Some(o) = state.object_mut(object) {
         o.owner = None;
     }
+    ships::look_for_lights(state);
     vec![VisitEvent::Captured { object, from }]
 }
 

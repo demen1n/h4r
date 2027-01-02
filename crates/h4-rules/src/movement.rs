@@ -5,7 +5,9 @@
 //! an army keeps its own movement left, in its own units, and the army can go as far as
 //! its slowest member.
 //!
-//! Not modelled yet: boats and the sea (everything is on land, nobody needs Seamanship).
+//! An army at sea is on a ship ([`MapArmy::ship`]), and then every step over water costs the same.
+//! A walk ends with stepping onto a ship or ashore ([`MoveEvent::Boarded`],
+//! [`MoveEvent::Landed`]); what happens to the movement left then is in [`crate::ships`].
 //!
 //! Enemies stop who comes near ([`crate::monster_zones`]): a way that enters a zone ends there
 //! or leads on to the enemy. Whoever ends a walk in a zone is attacked: after every walk, and
@@ -22,6 +24,7 @@ use std::collections::{BinaryHeap, HashMap, HashSet};
 use h4_state::army::{Army, ArmyId, Boost, Hero, MapArmy, Slot, SLOTS};
 use h4_state::fog::Sight;
 use h4_state::map::{Door, MapObject, ObjectId, Tile};
+use h4_state::ship::Aboard;
 use h4_state::{Color, GameState, Pos};
 
 use crate::artifact_effects::{self, worn_effects, Does};
@@ -30,6 +33,7 @@ use crate::hero_stats::skill;
 use crate::map_magic;
 use crate::monster_zones::{Mark, Zones};
 use crate::passages::{self, Shortcut};
+use crate::ships;
 use crate::vision;
 
 /// Number of terrain types (`h4_formats::map::TERRAIN_NAMES`).
@@ -166,6 +170,22 @@ pub fn step_cost(costs: &[i32; TERRAIN_TYPES], from: &Tile, to: &Tile, diagonal:
     }
 }
 
+/// Cost of a straight step of a ship, over whatever water and ashore (`ffe39`).
+const SAILING_COST: i32 = 100;
+
+/// Whether an army is at sea: on a ship, or swimming there as mermaids and sea monsters do.
+pub(crate) fn is_at_sea(state: &GameState, army: &MapArmy) -> bool {
+    army.ship.is_some() || state.map.tile(army.at).is_some_and(Tile::is_open_water)
+}
+
+/// What a step costs this army: [`step_cost`] on foot; at sea all tiles are alike.
+pub(crate) fn cost_for(army: &MapArmy, costs: &[i32; TERRAIN_TYPES], from: &Tile, to: &Tile, diagonal: bool) -> i32 {
+    if army.ship.is_none() && !from.is_open_water() {
+        return step_cost(costs, from, to, diagonal);
+    }
+    if diagonal { SAILING_COST + SAILING_COST / 2 } else { SAILING_COST }
+}
+
 /// Movement of one member before bonuses (rva `250db0`):
 /// `m * 11 / 25 + 1200`, at most 3000, where `m` is the combat movement: the creature's
 /// Move from `table.creatures` times 100, or 2400 for a hero. A creature we have no
@@ -184,24 +204,51 @@ pub(crate) fn daily_movement(army: &Army, index: usize, slot: &Slot, creatures: 
     raw_movement(slot, creatures) + army.bonuses[index].sum(Boost::Movement)
 }
 
+/// How much further an army sails for a hero's Seamanship, percent (VA `0x98912c`, without the
+/// skill in front).
+const SEAMANSHIP_MOVEMENT: [i32; 6] = [100, 125, 150, 200, 250, 300];
+
+/// How far every ship sails in a day before skills (`250da0`, `3319f0`), and how much farther if
+/// a lighthouse helps it (`242270`).
+const SAILING: i32 = 1500;
+const LIGHTHOUSE: i32 = 1000;
+
 /// The army-wide factor `k` that turns a member's own movement into map points
 /// (rva `250df0`): `bonus / raw + multiplier`.
 /// On land the bonus is 0 for creatures and heroes alike, and the multiplier is the
 /// largest of 1.0 and what the living heroes' Pathfinding and artifacts give (`331a60`).
-fn modifier(army: &Army, slot: &Slot, creatures: &[CreatureStats]) -> f64 {
-    let bonus = 0.0_f32;
-    let multiplier = army.heroes().filter(|h| !h.dead).map(land_factor).fold(1.0, f32::max);
+/// At sea the multiplier is 0 and the bonus is the distance the ship sails: everybody on it
+/// goes equally far, however fast they walk.
+fn modifier(army: &Army, ship: Option<Aboard>, slot: &Slot, creatures: &[CreatureStats]) -> f64 {
+    let living = || army.heroes().filter(|h| !h.dead);
+    let (bonus, multiplier) = match ship {
+        None => (0.0_f32, living().map(land_factor).fold(1.0, f32::max)),
+        Some(ship) => {
+            let sails = living().map(sea_bonus).fold(SAILING, i32::max);
+            ((sails + if ship.lighthouse { LIGHTHOUSE } else { 0 }) as f32, 0.0)
+        }
+    };
     let raw = raw_movement(slot, creatures) as f32;
     // the game divides in x87 precision; f64 is close to it
     bonus as f64 / raw as f64 + multiplier as f64
 }
 
 fn land_factor(hero: &Hero) -> f32 {
-    let artifacts = artifact_effects::sum(hero, |does| match does {
-        Does::Travel { percent, at_sea: false } => Some(percent),
+    (PATHFINDING_MOVEMENT[pathfinding(hero)] + travel_bonus(hero, false)) as f32 * 0.01
+}
+
+/// How far a ship with this hero sails in a day.
+fn sea_bonus(hero: &Hero) -> i32 {
+    let seamanship = hero.skills.get(&skill::SEAMANSHIP).map_or(0, |&mastery| usize::from(mastery.min(4)) + 1);
+    (SEAMANSHIP_MOVEMENT[seamanship] + travel_bonus(hero, true)) * SAILING / 100
+}
+
+/// What artifacts add to the army's movement on land or at sea, percent.
+fn travel_bonus(hero: &Hero, sea: bool) -> i32 {
+    artifact_effects::sum(hero, |does| match does {
+        Does::Travel { percent, at_sea } if at_sea == sea => Some(percent),
         _ => None,
-    });
-    (PATHFINDING_MOVEMENT[pathfinding(hero)] + artifacts) as f32 * 0.01
+    })
 }
 
 /// The members that count: stacks with creatures and living heroes.
@@ -215,10 +262,11 @@ pub(crate) fn living(army: &Army) -> impl Iterator<Item = (usize, &Slot)> {
 
 /// Full movement of the army for a day (rva `241a10`): the smallest
 /// `raw * k`, rounded.
-pub fn max_movement(army: &Army, creatures: &[CreatureStats]) -> i32 {
+pub fn max_movement(army: &MapArmy, creatures: &[CreatureStats]) -> i32 {
+    let (army, ship) = (&army.army, army.ship);
     living(army)
         .map(|(i, slot)| {
-            let k = modifier(army, slot, creatures) as f32;
+            let k = modifier(army, ship, slot, creatures) as f32;
             (daily_movement(army, i, slot, creatures) as f64 * k as f64 + 0.5) as i32
         })
         .min()
@@ -230,7 +278,7 @@ pub fn max_movement(army: &Army, creatures: &[CreatureStats]) -> i32 {
 pub fn movement_left(army: &MapArmy, creatures: &[CreatureStats]) -> i32 {
     living(&army.army)
         .map(|(i, slot)| {
-            let k = modifier(&army.army, slot, creatures);
+            let k = modifier(&army.army, army.ship, slot, creatures);
             (army.movement_left[i] as f64 * k + 0.5) as i32
         })
         .min()
@@ -241,7 +289,7 @@ pub fn movement_left(army: &MapArmy, creatures: &[CreatureStats]) -> i32 {
 /// shows it (rva `24c810`; there divided by 100). A dead hero can't go anywhere.
 pub fn member_movement(army: &MapArmy, slot: usize, creatures: &[CreatureStats]) -> (i32, i32) {
     let Some((i, member)) = living(&army.army).find(|&(i, _)| i == slot) else { return (0, 0) };
-    let k = modifier(&army.army, member, creatures);
+    let k = modifier(&army.army, army.ship, member, creatures);
     let whole_day = f64::from(daily_movement(&army.army, i, member, creatures));
     ((f64::from(army.movement_left[i]) * k) as i32, (whole_day * k) as i32)
 }
@@ -251,7 +299,7 @@ pub fn member_movement(army: &MapArmy, slot: usize, creatures: &[CreatureStats])
 pub fn spend_movement(army: &mut MapArmy, creatures: &[CreatureStats], cost: i32) {
     let mut left = army.movement_left;
     for (i, slot) in living(&army.army) {
-        let k = modifier(&army.army, slot, creatures);
+        let k = modifier(&army.army, army.ship, slot, creatures);
         let after = (left[i] as f64 - cost as f64 / k) as f32;
         left[i] = after.max(0.0);
     }
@@ -277,13 +325,52 @@ pub(crate) fn step(from: Pos, direction: usize) -> Pos {
     Pos { row: from.row + rows, col: from.col + cols, ..from }
 }
 
+/// Whether an army may step from `here` into an object that stands on `inside`: what is on land
+/// is for those on foot, what floats is for ships (`fee80`).
+pub(crate) fn door_is_near(state: &GameState, army: &MapArmy, here: Pos, inside: Pos) -> bool {
+    match is_at_sea(state, army) {
+        false => state.map.tile(inside).is_some_and(|t| !t.is_open_water()),
+        true => state.map.tile(inside).is_some_and(Tile::is_water) && has_open_water(state, here, inside),
+    }
+}
+
+/// Whether a ship has water on both sides of a step: it doesn't cut across corners of land
+/// (`fee80`).
+fn has_open_water(state: &GameState, here: Pos, next: Pos) -> bool {
+    let water = |at: Pos| state.map.tile(at).is_some_and(|t| t.inside && t.is_water());
+    here.row == next.row || here.col == next.col || water(Pos { row: here.row, ..next }) && water(Pos { col: here.col, ..next })
+}
+
+/// [`obstacle`] on the way from a tile beside: some steps of a ship are impossible although it
+/// could be on both tiles.
+pub(crate) fn obstacle_between(state: &GameState, army: &MapArmy, here: Pos, next: Pos) -> Obstacle {
+    let what = obstacle(state, army, next);
+    if !is_at_sea(state, army) {
+        return what;
+    }
+    let to_water = state.map.tile(next).is_some_and(Tile::is_water);
+    let under_bridge = state.map.tile(here).is_some_and(|t| t.bridge);
+    let barred = match what {
+        // The ship would stay behind under the bridge, where others walk. (In the game the bridge is
+        // a level of its own, and both have their place.)
+        Obstacle::Shore => under_bridge,
+        _ => to_water && !has_open_water(state, here, next),
+    };
+    if barred { Obstacle::Impassable } else { what }
+}
+
 /// What is in the way of `army` stepping onto `at`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Obstacle {
     /// Nothing: the step can be made.
     None,
-    /// Off the map, an object, water or a river.
+    /// Off the map, an object, or for somebody on foot water or a river.
     Impassable,
+    /// A ship with nobody on it, which the army can board (or take, if it is at sea itself).
+    /// Only the last step of a way leads there.
+    Ship,
+    /// Land where an army at sea can leave its ship. Only the last step of a way leads there.
+    Shore,
     /// An army of the same team (meeting it would merge or trade, not done yet).
     Friend(ArmyId),
     /// An army of someone else, or neutral monsters: stepping there means a fight.
@@ -302,21 +389,34 @@ pub fn hostile_garrison(state: &GameState, object: ObjectId, owner: Option<Color
     (living(&guard.army).next().is_some() && hostile(state, owner, guard.owner)).then_some(guard.id)
 }
 
+/// Whether an object has a door on the side where the army moves: at sea or on land.
+pub fn has_door_for(state: &GameState, army: &MapArmy, object: &MapObject) -> bool {
+    object.doors.iter().any(|door| door_is_near(state, army, door.outside, door.inside))
+}
+
 /// The object that covers a tile and can be entered.
 pub fn enterable_at(state: &GameState, at: Pos) -> Option<&MapObject> {
     state.objects.iter().find(|o| !o.doors.is_empty() && (o.blocks.contains(&at) || o.doors.iter().any(|d| d.inside == at)))
 }
 
 pub fn obstacle(state: &GameState, army: &MapArmy, at: Pos) -> Obstacle {
-    match state.map.tile(at) {
-        Some(t) if t.is_walkable() => {}
+    let Some(tile) = state.map.tile(at) else { return Obstacle::Impassable };
+    let free = match is_at_sea(state, army) {
+        // below a bridge, not onto it
+        true if tile.is_navigable() => if state.ship_at(at).is_some() { Obstacle::Ship } else { Obstacle::None },
+        true if tile.is_walkable() => Obstacle::Shore,
+        false if tile.is_walkable() => Obstacle::None,
+        // on foot only somebody's ship makes water a place to go to
+        false if tile.is_navigable() => if state.ship_at(at).is_some() { Obstacle::Ship } else { Obstacle::Impassable },
         _ => return Obstacle::Impassable,
-    }
+    };
     match state.army_at(at) {
         Some(other) if other.id == army.id => Obstacle::None,
+        // what swims by itself is out of reach for those on foot, a ship isn't
+        Some(other) if !is_at_sea(state, army) && is_at_sea(state, other) && other.ship.is_none() => Obstacle::Impassable,
         Some(other) if !hostile(state, army.owner, other.owner) => Obstacle::Friend(other.id),
         Some(other) => Obstacle::Enemy(other.id),
-        None => Obstacle::None,
+        None => free,
     }
 }
 
@@ -403,6 +503,8 @@ pub struct Distances {
     /// The same if there were no zones; where there are passages, also on foot alone. A strong
     /// guard at a passage must not hide a weak one on the long way round.
     past_zones: Vec<Search>,
+    /// Who walks, and what the ground costs it.
+    army: MapArmy,
     costs: [i32; TERRAIN_TYPES],
 }
 
@@ -414,12 +516,13 @@ impl Distances {
         if !past_zones[0].through.is_empty() {
             past_zones.push(self::search(state, army, None, creatures, Knows::NoZones, false));
         }
-        Some(Distances { search, past_zones, costs: army_costs(&army.army, creatures) })
+        Some(Distances { search, past_zones, costs: army_costs(&army.army, creatures), army: army.clone() })
     }
 
     /// Movement points to come into an object, by its nearest door.
     pub fn to_object(&self, state: &GameState, object: &MapObject) -> Option<i32> {
-        object.doors.iter().filter_map(|d| self.with_last_step(state, d.outside, d.inside)).min()
+        let near = object.doors.iter().filter(|d| door_is_near(state, &self.army, d.outside, d.inside));
+        near.filter_map(|d| self.with_last_step(state, d.outside, d.inside)).min()
     }
 
     /// Who has to be beaten first to come to an object: the first enemy whose zone the way
@@ -472,7 +575,7 @@ impl Distances {
             return None;
         }
         let diagonal = from.row != to.row && from.col != to.col;
-        let step = step_cost(&self.costs, state.map.tile(from)?, state.map.tile(to)?, diagonal);
+        let step = cost_for(&self.army, &self.costs, state.map.tile(from)?, state.map.tile(to)?, diagonal);
         i32::try_from(total).ok()?.checked_add(step)
     }
 }
@@ -621,18 +724,20 @@ fn search(state: &GameState, army: &MapArmy, to: Option<Pos>, creatures: &[Creat
             }
             let door = all_doors.contains(&(here, next)) && army_at(next).is_none();
             let entering = if door {
-                target.contains(&Door { outside: here, inside: next })
+                target.contains(&Door { outside: here, inside: next }) && door_is_near(state, army, here, next)
             } else {
-                match obstacle(state, army, next) {
+                match obstacle_between(state, army, here, next) {
                     Obstacle::None => true,
+                    // afterwards the army goes on another day, and perhaps another way
+                    Obstacle::Ship | Obstacle::Shore => Some(next) == to,
                     Obstacle::Enemy(_) => Some(next) == to || army_at(next).is_none(),
                     Obstacle::Impassable | Obstacle::Friend(_) => false,
                 }
             };
             let Some(next_tile) = state.map.tile(next) else { continue };
-            let total = total + step_cost(&costs, tile, next_tile, dir % 2 == 1) as i64;
+            let total = total + cost_for(army, &costs, tile, next_tile, dir % 2 == 1) as i64;
             // The step into a passage is paid like any other, the rest of the way is free.
-            let passages = if door { &shortcuts[..] } else { &[] };
+            let passages = if door && door_is_near(state, army, here, next) { &shortcuts[..] } else { &[] };
             let passing = passages.iter().filter(|s| s.outside == here && s.inside == next);
             let ways = entering.then_some((next, None)).into_iter().chain(passing.map(|s| (s.to, Some(*s))));
             for (to, shortcut) in ways {
@@ -675,6 +780,14 @@ pub enum MoveEvent {
     /// outside, though it has paid for the step, and the visit follows
     /// ([`crate::objects::visit`]).
     Entered { object: ObjectId },
+    /// The army is on the ship that lay at `at`, and usually too tired to sail today
+    /// ([`ships::board`]). The walk ends.
+    Boarded { at: Pos, cost: i32 },
+    /// The army has gone ashore at `at`, and its ship stays where it was. The walk ends.
+    Landed { at: Pos, cost: i32 },
+    /// The army, at sea itself, has made the empty ship at `at` its player's. It paid for the
+    /// step, but stays where it is.
+    ShipTaken { at: Pos },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -763,8 +876,9 @@ fn walk(
         let (dr, dc) = (next.row - here.row, next.col - here.col);
         let door = state.door_between(here, next).map(|o| o.id).filter(|_| state.army_at(next).is_none());
         let what = match door {
+            Some(_) if !door_is_near(state, army, here, next) => Obstacle::Impassable,
             Some(object) => hostile_garrison(state, object, army.owner).map_or(Obstacle::None, Obstacle::Enemy),
-            None => obstacle(state, army, next),
+            None => obstacle_between(state, army, here, next),
         };
         if matches!(what, Obstacle::Impassable | Obstacle::Friend(_)) {
             events.push(MoveEvent::Blocked { at: next });
@@ -774,7 +888,7 @@ fn walk(
         // the attack) happens only if its cost fits into what is left.
         let from_tile = state.map.tile(here).copied().unwrap_or(Tile::EMPTY);
         let to_tile = state.map.tile(next).copied().unwrap_or(Tile::EMPTY);
-        let cost = step_cost(&costs, &from_tile, &to_tile, dr != 0 && dc != 0);
+        let cost = cost_for(army, &costs, &from_tile, &to_tile, dr != 0 && dc != 0);
         if cost > movement_left(army, creatures) {
             events.push(MoveEvent::OutOfMovement { at: next });
             break;
@@ -790,6 +904,29 @@ fn walk(
         if let Some(object) = door {
             events.push(MoveEvent::Entered { object });
             break;
+        }
+        match what {
+            Obstacle::Ship if army.ship.is_some() => {
+                let owner = army.owner;
+                if let Some(ship) = state.ships.iter_mut().find(|s| s.at == next) {
+                    ship.owner = owner;
+                }
+                events.push(MoveEvent::ShipTaken { at: next });
+                break;
+            }
+            Obstacle::Ship => {
+                ships::board(state, id, next);
+                vision::pass_by(state, id, next);
+                events.push(MoveEvent::Boarded { at: next, cost });
+                break;
+            }
+            Obstacle::Shore => {
+                ships::land(state, id, next);
+                vision::pass_by(state, id, next);
+                events.push(MoveEvent::Landed { at: next, cost });
+                break;
+            }
+            _ => {}
         }
         army.at = next;
         vision::pass_by(state, id, next);
@@ -814,7 +951,7 @@ pub fn steps_today(state: &GameState, id: ArmyId, path: &[Pos], creatures: &[Cre
     let free = held_at(state, path, &zones, &zones).map_or(path.len(), |(at, _)| at);
     for (i, &next) in path[..free].iter().enumerate() {
         let diagonal = next.row != walker.at.row && next.col != walker.at.col;
-        let cost = step_cost(&costs, &tile(walker.at), &tile(next), diagonal);
+        let cost = cost_for(&walker, &costs, &tile(walker.at), &tile(next), diagonal);
         if cost > movement_left(&walker, creatures) {
             return i;
         }
@@ -1016,8 +1153,8 @@ mod tests {
         let stats = vec![creature(27, 3), creature(10, 3)];
         let mut army = Army::of(&[Stack { creature: 0, count: 5 }, Stack { creature: 1, count: 5 }]);
         army.slots[3] = Some(hero());
-        assert_eq!(max_movement(&army, &stats), 1640); // 1000 * 11 / 25 + 1200
         let (mut g, id) = game_with(army);
+        assert_eq!(max_movement(g.army(id).unwrap(), &stats), 1640); // 1000 * 11 / 25 + 1200
         refresh_movement(g.army_mut(id).unwrap(), &stats);
         assert_eq!(movement_left(g.army(id).unwrap(), &stats), 1640);
         spend_movement(g.army_mut(id).unwrap(), &stats, 150);

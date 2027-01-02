@@ -25,7 +25,7 @@ fn main() {
                 p.name.as_deref().unwrap_or(""),
                 if p.sworn { "garrison never retreats" } else { "" }
             ),
-            ObjectKind::Army { owner, army, .. } => {
+            ObjectKind::Army { owner, army, ship, .. } => {
                 let stacks: Vec<String> = army
                     .stacks
                     .iter()
@@ -35,7 +35,8 @@ fn main() {
                         Stack::Hero(h) => Some(format!("hero #{} class {} gender {} {}", h.portrait, h.class, h.gender, h.name)),
                     })
                     .collect();
-                println!("{at}  army owner {owner}: {}", stacks.join(", "));
+                let ship = ship.map_or(String::new(), |hull| format!(" on ship {hull}"));
+                println!("{at}  army owner {owner}{ship}: {}", stacks.join(", "));
             }
         }
     }

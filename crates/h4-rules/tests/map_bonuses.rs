@@ -189,7 +189,7 @@ fn stables_help_for_seven_days() {
     // the day after: more for the whole day, and a visit only makes it last longer
     days(&mut g, 1);
     assert_eq!((left(&g, army, 0), left(&g, army, 1)), (CREATURE_DAY + 500., HERO_DAY + 500.));
-    assert_eq!(movement::max_movement(&g.army(army).unwrap().army, &creatures), 1920);
+    assert_eq!(movement::max_movement(g.army(army).unwrap(), &creatures), 1920);
     assert_eq!(visit(&mut g, army, stables), gift);
     assert_eq!(left(&g, army, 0), CREATURE_DAY + 500.);
     days(&mut g, 6);

@@ -248,7 +248,7 @@ fn battle() -> BattleState {
             },
             army,
             movement_left: [123.; SLOTS],
-            growth_remainder: [17; SLOTS], garrison_of: None, goal: None,
+            growth_remainder: [17; SLOTS], garrison_of: None, goal: None, ship: None,
         }
     };
     let mut battle = BattleState::from_armies(
@@ -286,7 +286,7 @@ fn trace_battle(seed: u32, count: usize) -> BattleState {
             count
         ]),
         movement_left: [123.; SLOTS],
-        growth_remainder: [17; SLOTS], garrison_of: None, goal: None,
+        growth_remainder: [17; SLOTS], garrison_of: None, goal: None, ship: None,
     };
     let mut battle = BattleState::from_armies(
         &source(1, count / 2),

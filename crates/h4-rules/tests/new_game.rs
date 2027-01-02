@@ -174,7 +174,7 @@ fn states_of_all_maps() {
         }
         standard += usize::from(state.standard_victory);
         for a in state.armies.iter().filter(|a| a.owner.is_some() && a.garrison_of.is_none()) {
-            let full = movement::max_movement(&a.army, stats);
+            let full = movement::max_movement(a, stats);
             // twice as much with the best Pathfinding and boots
             if !(1200..=6000).contains(&full) || movement::movement_left(a, stats) != full {
                 failures.push(format!("{name}: army {:?} has {full} movement", a.id));

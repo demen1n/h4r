@@ -14,7 +14,7 @@
 
 use h4_state::army::{ArmyId, MapArmy, SLOTS};
 use h4_state::map::Content;
-use h4_state::GameState;
+use h4_state::{GameState, Pos};
 
 use crate::battle::action::{next_turn, options, perform, ActionReport, Performed};
 use crate::battle::berserk;
@@ -31,6 +31,7 @@ use crate::leaving::{self, Escape, Leaving, Refusal, WayOut};
 use crate::random::GlobalRandom;
 use crate::special_buildings;
 use crate::tables::Tables;
+use crate::movement;
 use crate::vision;
 
 /// The purpose of the die that tells whether the computer leaves (`1e1bc0`).
@@ -69,6 +70,24 @@ pub struct MapBattle {
     led_by_computer: [bool; 2],
 }
 
+/// The tile whose surroundings the battle is fought on: the defender's. If somebody is at sea the
+/// game fights on their decks, which we don't have yet (#197); for now they meet on dry land, that of
+/// the army that stands there or else of the nearest shore.
+fn field_of(state: &GameState, attacker: &MapArmy, defender: &MapArmy) -> Pos {
+    if let Some(ashore) = [defender, attacker].into_iter().find(|army| !movement::is_at_sea(state, army)) {
+        return ashore.at;
+    }
+    let sea = defender.at;
+    let land = |at: &Pos| state.map.tile(*at).is_some_and(|t| t.inside && !t.is_water());
+    // squares around the tile, each a little larger
+    let around = |far: i32| {
+        let tiles = (-far..=far).flat_map(move |row| (-far..=far).map(move |col| (row, col)));
+        let edge = tiles.filter(move |(row, col)| row.abs().max(col.abs()) == far);
+        edge.map(|(row, col)| Pos { row: sea.row + row, col: sea.col + col, ..sea })
+    };
+    (1..state.map.size).find_map(|far| around(far).find(land)).unwrap_or(sea)
+}
+
 impl MapBattle {
     /// Army `attacker` attacks army `defender`. If the owner of a zone fell upon somebody
     /// ([`crate::movement::who_attacks`]), it is the defender all the same. Changes nothing in the game yet; only the
@@ -88,7 +107,7 @@ impl MapBattle {
         // reading. On a bridge the game fights on a deck over a river from a backdrop we don't use yet
         // (#222), so for now it's the ground of the banks.
         let castle = castle_of(state, d, files)?;
-        let place = BattlePlace { at: d.at, on_bridge: false, siege: castle.is_some() };
+        let place = BattlePlace { at: field_of(state, a, d), on_bridge: false, siege: castle.is_some() };
         let mut ground = BattleGround::from_map(&state.map, place, seed);
         let (mut battle, scenery) = start(a, d, &tables.creatures, &mut ground, castle.as_ref(), seed, files)?;
         battle.set_dampening([a, d].map(|army| special_buildings::dampening(state, army)));

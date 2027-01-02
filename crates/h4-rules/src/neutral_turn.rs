@@ -219,11 +219,14 @@ fn reach(state: &GameState, army: &MapArmy, movement: i32, tables: &Tables, allo
             }
             let Some(next_tile) = state.map.tile(next) else { continue };
             let met = match (armies.get(&next), doors.get(&(here, next))) {
+                (None, Some(_)) if !movement::door_is_near(state, army, here, next) => continue,
                 (None, Some(&object)) => Some(Met::Object(object)),
-                _ if !next_tile.is_walkable() => continue,
+                (None, None) if !goes_over(state, army, here, next) => continue,
+                // somebody on a ship can be attacked from the shore, and the other way round
+                (Some(_), _) if movement::obstacle_between(state, army, here, next) == movement::Obstacle::Impassable => continue,
                 (other, _) => other.map(|&id| Met::Army(id)),
             };
-            let cost = cost + movement::step_cost(&costs, tile, next_tile, dir % 2 == 1);
+            let cost = cost + movement::cost_for(army, &costs, tile, next_tile, dir % 2 == 1);
             let reached = Reached { at: next, cost, steps: steps + 1, from, met };
             match index.get(&next) {
                 Some(&i) if found[i].cost <= cost => continue,
@@ -237,6 +240,12 @@ fn reach(state: &GameState, army: &MapArmy, movement: i32, tables: &Tables, allo
         }
     }
     found
+}
+
+/// Whether a neutral army can walk or sail on over this step, where nobody stands. It neither
+/// boards an empty ship nor goes ashore (`fee80`).
+fn goes_over(state: &GameState, army: &MapArmy, here: Pos, next: Pos) -> bool {
+    movement::obstacle_between(state, army, here, next) == movement::Obstacle::None
 }
 
 /// The tiles to step on to come to one of the reached.

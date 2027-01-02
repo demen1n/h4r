@@ -121,7 +121,7 @@ pub fn ways_out(state: &GameState, attacker: &MapArmy, defender: &MapArmy, creat
         let refuge = {
             // the enemy it fights now is busy and has no zone
             let safe = |at: Pos| {
-                let there = MapArmy { at, ..army.clone() };
+                let there = MapArmy { at, ship: None, ..army.clone() };
                 Zones::around(state, &there, creatures, |other| other.id != enemy.id).at(at).is_none()
             };
             nearest_town(state, army, place, Without { besieged: town.map(|t| t.id), nearer_than: TOO_NEAR }, safe)

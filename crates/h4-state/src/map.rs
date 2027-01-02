@@ -50,7 +50,17 @@ impl Tile {
 
     /// Water that no bridge crosses here.
     pub fn is_open_water(&self) -> bool {
-        terrain::is_sea(self.terrain) && !self.dry && !self.bridge
+        self.is_water() && !self.bridge
+    }
+
+    /// Water under the bridge too, if there is one: a ship passes below it.
+    pub fn is_water(&self) -> bool {
+        terrain::is_sea(self.terrain) && !self.dry
+    }
+
+    /// Whether a ship can be here.
+    pub fn is_navigable(&self) -> bool {
+        self.inside && !self.blocked && self.is_water()
     }
 
     /// Whether an army on foot can stand here.
@@ -190,6 +200,10 @@ pub enum Content {
     /// Carries an army on foot to another place. `name` is what the map calls this end of the
     /// way, usually nothing.
     Passage { passage: Passage, name: String },
+    /// Sells ships to everybody of its owner's team.
+    Shipyard,
+    /// Lets the ships of its owner's team sail farther.
+    Lighthouse,
 }
 
 /// The ways between far places. A `group` is a number 0..6: only passages of the same group
