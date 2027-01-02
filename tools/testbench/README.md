@@ -646,6 +646,14 @@ until the battle, movement for some days, a new day, the end of a battle, mergin
 (`decomp/economy.md`).
 
 ```sh
+.venv/bin/python tools/testbench/marketplace.py --exe bin/heroes4.exe \
+  --out crates/h4-rules/tests/marketplace_vectors.tsv
+```
+
+`marketplace.py`: the rates of the marketplace and of trading posts, and the purse after a trade
+(`2c6060`, `2c6390`, `2c6450`): 600 trades, every pair of materials (`decomp/marketplace.md`).
+
+```sh
 .venv/bin/python tools/testbench/map_vision.py --exe bin/heroes4.exe \
   --out crates/h4-rules/tests/vision_vectors.tsv
 ```

@@ -9,6 +9,7 @@
 
 use h4_audio::{Audio, LoopId};
 use h4_rules::creatures::KEYWORDS;
+use h4_rules::marketplace::Market;
 use h4_rules::objects::VisitEvent;
 use h4_state::army::{Army, ArmyId};
 use h4_state::map::{Content, Passage};
@@ -16,6 +17,7 @@ use h4_state::GameState;
 use macroquad::rand::gen_range;
 
 use crate::hire_window::Offer;
+use crate::market_window::Counter;
 use crate::windows::Window;
 
 /// The music of the kinds of ground that have one, in the exe's order (`3a4a70`).
@@ -96,6 +98,9 @@ impl WindowSound {
             Window::Town { town: id, .. } | Window::Buildings { town: id } | Window::Guild { town: id, .. } | Window::Tavern { town: id, .. } => town(id),
             Window::Troops { town: id, .. } | Window::HireAll { town: id, .. } => town(id),
             Window::Hire(Offer { object, .. }) | Window::Notice { object, .. } => hiring(object),
+            // only a trading post has a melody (`73ca0`)
+            Window::Market(Counter { market: Market::TradingPost, .. }) => Some(WindowSound::Melody("marketplace")),
+            Window::Market(Counter { town: id, .. }) => town(id?),
             Window::Vortex { .. } => Some(WindowSound::Melody("mana")),
             Window::Chest { .. } => Some(WindowSound::Melody("treasure_chest")),
             // the ferry asks for the melody of the shrine by mistake (`3fbe0`)

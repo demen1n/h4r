@@ -15,6 +15,7 @@
 //! So do the neutral armies, when the last player of the day has ended their turn.
 
 mod hiring;
+mod market;
 mod rearrange;
 
 use std::collections::BTreeMap;
@@ -35,6 +36,7 @@ use h4_rules::goals::{self, Click};
 use h4_rules::map_ai::{self, MapAi};
 use h4_rules::map_battle::MapBattle;
 use h4_rules::map_magic::Target;
+use h4_rules::marketplace::Market;
 use h4_rules::movement::{self, MoveEvent, Obstacle};
 use h4_rules::neutral_turn::NeutralTurn;
 use h4_rules::objects::{self, VisitEvent};
@@ -1023,6 +1025,7 @@ impl Play {
                     let names: Vec<&str> = spells.iter().map(|&s| self.spell_name(s)).collect();
                     said.push(format!("on the heroes in their next battle: {}", names.join(", ")));
                 }
+                VisitEvent::TradingPost { .. } => self.show_market(Market::TradingPost, None),
                 VisitEvent::ExitChoice { object } => self.window = Some(Window::Passage { army, object }),
                 VisitEvent::Carried { to } => {
                     self.show_arrival(army, to);
@@ -1255,7 +1258,11 @@ impl Play {
         let town = self.town_open();
         let of_hero = order == WindowOrder::Spells && self.hero_shown().is_some();
         let town = town.filter(|_| !of_hero); // the book of the hero, not of the guild
-        let result = self.rows_order(order).or_else(|| town.and_then(|town| self.town_order(town, order)));
+        let in_market = match window {
+            Window::Market(counter) => self.market_order(counter, order),
+            _ => None,
+        };
+        let result = in_market.or_else(|| self.rows_order(order)).or_else(|| town.and_then(|town| self.town_order(town, order)));
         let result = result.unwrap_or_else(|| self.other_order(window, order));
         if let Err(e) = result {
             self.message = e;

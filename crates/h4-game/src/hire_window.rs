@@ -19,6 +19,7 @@ use macroquad::prelude::{is_key_pressed, vec2, Color, KeyCode, Rect, Vec2, WHITE
 
 use crate::army_window::ability_picture;
 use crate::creature_picture::CreaturePicture;
+use crate::fonts::write_fitting;
 use crate::map_panel::with_thousands;
 use crate::number_bar::{NumberBar, Range};
 use crate::portraits::{PortraitSize, Portraits};
@@ -93,7 +94,7 @@ pub fn stock(state: &GameState, tables: &h4_rules::tables::Tables, object: Objec
 }
 
 /// What the player whose turn it is has.
-fn purse(state: &GameState) -> Funds {
+pub fn purse(state: &GameState) -> Funds {
     state.players.get(state.current_player).map_or(Funds::default(), |p| p.resources)
 }
 
@@ -408,10 +409,7 @@ impl HireWindow {
     /// One line in the middle of its place, in a font of this height, or a smaller one if the
     /// place is too narrow for it.
     fn write(&self, screen: &Screen, text: &str, place: Rect, height: f32) {
-        let fits = |font: &&TextFont| font.line_height() <= height + 2. && font.width(text) <= place.w;
-        if let Some(font) = self.fonts.iter().find(fits).or(self.fonts.last()) {
-            font.draw_centered(screen, text, place, Ink::PLAIN);
-        }
+        write_fitting(&self.fonts, screen, text, place, height, Ink::PLAIN);
     }
 }
 
@@ -420,7 +418,7 @@ fn range_of(count: i32, stock: &Stock) -> Range {
     Range { least: 1, most: stock.most, now: count }
 }
 
-fn corner_of(screen: Vec2, size: Vec2) -> Vec2 {
+pub fn corner_of(screen: Vec2, size: Vec2) -> Vec2 {
     ((screen - size) / 2.).max(Vec2::ZERO).floor()
 }
 

@@ -477,6 +477,61 @@ mod tests {
     }
 
     #[test]
+    fn materials_are_exchanged_in_the_marketplace() {
+        with_play(|mut play, [first, _]| {
+            use h4_rules::{marketplace::Market, objects};
+            let chosen = |play: &Play| match play.window {
+                Some(Window::Market(counter)) => (counter.sell, counter.buy, counter.steps),
+                other => panic!("{other:?}"),
+            };
+            // the other player has nothing, so the game would be over
+            (play.state.standing, play.window) = (h4_state::Standing::Open, None);
+            play.open_market();
+            // nothing is chosen yet
+            play.window_order(WindowOrder::Agree);
+            assert_eq!(play.state.players[0].resources, [1000; 7]);
+            play.window_order(WindowOrder::Buy(1));
+            play.window_order(WindowOrder::Sell(0));
+            play.window_order(WindowOrder::Amount(9));
+            assert_eq!(chosen(&play), (Some(0), Some(1), 2));
+            // the same material again changes nothing, another one begins anew
+            play.window_order(WindowOrder::Sell(0));
+            assert_eq!(chosen(&play), (Some(0), Some(1), 2));
+            play.window_order(WindowOrder::Buy(3));
+            assert_eq!(chosen(&play), (Some(0), Some(3), 0));
+            play.window_order(WindowOrder::HireMost);
+            play.window_order(WindowOrder::Agree);
+            assert_eq!(play.state.players[0].resources, [250, 1000, 1000, 1001, 1000, 1000, 1000]);
+            // it stays open for the next trade
+            assert_eq!(chosen(&play), (None, None, 0));
+            play.step_back();
+            assert!(play.window.is_none());
+
+            // over a town it leads back to the town; the town's own orders go on there
+            let town = put(&mut play, Content::Town(town_with(&[building::DWELLING])));
+            play.open_object(town, Some(first));
+            play.open_market();
+            assert_eq!(play.window.unwrap().within_town(&play.state), Some(town));
+            play.window_order(WindowOrder::HireMost);
+            assert_eq!(chosen(&play), (None, None, 0));
+            play.step_back();
+            assert!(matches!(play.window, Some(Window::Town { .. })));
+            play.window_order(WindowOrder::Close);
+
+            // a trading post of the map is an object without anything of its own in the state
+            let post = put(&mut play, Content::Plain);
+            play.state.objects.iter_mut().find(|o| o.id == post).unwrap().type_name = "trading_post".into();
+            let events = objects::visit(&mut play.state, first, post, &play.tables, &mut play.rng);
+            assert_eq!(events, [objects::VisitEvent::TradingPost { object: post }]);
+            play.tell_visit(first, events);
+            assert!(matches!(play.window, Some(Window::Market(counter)) if counter.market == Market::TradingPost));
+            // any other window is in the way
+            play.open_market();
+            assert!(matches!(play.window, Some(Window::Market(counter)) if counter.market == Market::TradingPost));
+        });
+    }
+
+    #[test]
     fn the_windows_of_a_town_lead_back_to_it() {
         with_play(|mut play, [first, _]| {
             let town = put(&mut play, Content::Town(town_with(&[building::TAVERN, building::DWELLING])));

@@ -53,6 +53,7 @@ mod main_menu;
 mod main_menu_window;
 mod map_list;
 mod map_panel;
+mod market_window;
 mod minimap;
 mod mover;
 mod number_bar;
@@ -113,6 +114,7 @@ use fog_view::FogView;
 use fonts::{Fonts, BAND};
 use main_menu::{MainMenu, MenuOrder, NewGame, Outcome, DIFFICULTY};
 use main_menu_window::MainMenuWindow;
+use market_window::parse_material;
 use map_panel::{MapPanel, PanelOrder, PanelView};
 use minimap::{Land, Minimap};
 use mover::Mover;
@@ -187,6 +189,7 @@ enum Order {
     NextArmy,
     NextLevel,
     NextTown,
+    Market,
     /// A click on an army or a town of the lists, counted from 0.
     ListArmy(usize),
     ListTown(usize),
@@ -219,6 +222,7 @@ impl Order {
     /// what rearranges armies (see [`army_rows::parse_order`]),
     /// `skill N` (of the offered ones, from 0), `wear N` (of the backpack), `strip PLACE` `spells` (the book of a hero or a town), `bookmark N`, `turn PAGE`,
     /// `tavern`, `class N`, `gender`, `recruit` (the hero shown in the tavern), `exit N` (of a passage, from 0),
+    /// `market` (also over a town), there `sell MATERIAL`, `buy MATERIAL` (its name or number), `amount STEPS` or `most`, and `agree`,
     /// `charm` or `diplomacy` (take the creatures a hero has persuaded so), `run`, `fight` or `quick` (an enemy wants to run) or `close`;
     /// the menus and their windows take the orders of [`SystemOrder::parse`], `yes`, `no` and `close`;
     /// the main menu takes those of [`MenuOrder::parse`], and `mainmenu` leads there when the game is over. Anything else is skipped.
@@ -252,6 +256,8 @@ impl Order {
             "spells" => Some(WindowOrder::Spells),
             "bookmark" => Some(WindowOrder::Choose(number(1)?)),
             "tavern" => Some(WindowOrder::Tavern),
+            "sell" => Some(WindowOrder::Sell(parse_material(words.get(1)?)?)),
+            "buy" => Some(WindowOrder::Buy(parse_material(words.get(1)?)?)),
             "vortex" => Some(WindowOrder::Vortex),
             "class" => Some(WindowOrder::Choose(number(1)?)),
             "gender" => Some(WindowOrder::OtherGender),
@@ -286,6 +292,7 @@ impl Order {
         }
         match s.trim() {
             "town" => Some(Order::NextTown),
+            "market" => Some(Order::Market),
             "inspect" => Some(Order::ShowHero),
             "save" => Some(Order::Save),
             "load" => Some(Order::Load),
@@ -861,7 +868,7 @@ fn screen_text(play: &Play, level: u8, hover: Pos, in_map: bool, hint: Option<St
     if show_keys {
         let clicks = if play.two_clicks { "click: show the way, again: go there" } else { "click: go there" };
         let keys = format!(
-            "{clicks}   enter: go on   tab: next army   T: town   H: hero   E: end turn   F5: save   F9: load   \
+            "{clicks}   enter: go on   tab: next army   T: town   H: hero   M: market   E: end turn   F5: save   F9: load   \
              U: level   space: centre   right drag / arrows: scroll   wheel / - =: zoom"
         );
         lines.push((keys, LIGHTGRAY));
@@ -1294,6 +1301,10 @@ async fn main() {
                     (quit, was_in_menu) = (begun.is_none(), true);
                     Ok(begun)
                 }
+                Deed::Marketplace => {
+                    play.open_market();
+                    Ok(None)
+                }
                 Deed::Quit => {
                     quit = true;
                     Ok(None)
@@ -1336,6 +1347,7 @@ async fn main() {
             Some(Order::EndTurn) => play.end_turn(),
             Some(Order::NextArmy) => play.select_next_anywhere(),
             Some(Order::NextTown) => play.open_town(),
+            Some(Order::Market) => play.open_market(),
             Some(Order::ListArmy(n)) => panel_order = play.own_armies_anywhere().nth(n).map(|id| panel.click_army(id)),
             Some(Order::ListTown(n)) => panel_order = play.own_towns().nth(n).map(|id| panel.click_town(id)),
             Some(Order::LookAt(col, row)) => {
@@ -1363,6 +1375,7 @@ async fn main() {
             }
             Some(PanelOrder::OpenTown(id)) => play.open_this_town(id),
             Some(PanelOrder::Spells) => play.open_spells(),
+            Some(PanelOrder::Market) => play.open_market(),
             Some(PanelOrder::SendOn) => play.send_on(),
             Some(PanelOrder::EndTurn) => play.end_turn(),
             // done above
@@ -1374,6 +1387,10 @@ async fn main() {
         let hover = view.relief.pick(&view.iso, camera.to_map(mouse));
         if key(KeyCode::T) {
             play.open_town();
+        }
+        // (over a town too, as in the game)
+        if key(KeyCode::M) {
+            play.open_market();
         }
         if !window_open {
             if play.changes_seats() {

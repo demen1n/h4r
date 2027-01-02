@@ -92,6 +92,8 @@ pub enum VisitEvent {
     NoRoomAtExit,
     /// The other end of the passage doesn't exist (any more), or this is only an exit.
     LeadsNowhere,
+    /// A trading post lets its guest exchange materials ([`crate::marketplace::trade`]).
+    TradingPost { object: ObjectId },
     /// Everybody already has what this place gives.
     NothingMore,
     /// Only a hero can take this.
@@ -134,6 +136,10 @@ fn enter(state: &mut GameState, army: ArmyId, object: ObjectId, tables: &Tables,
     let Some(color) = visitor.and_then(|a| a.owner) else { return Vec::new() };
     let Some(o) = state.object(object) else { return Vec::new() };
     let owner = o.owner;
+    // It has nothing that changes in a game, so there is no [`Content`] of its own: its type is enough.
+    if o.type_name == "trading_post" {
+        return vec![VisitEvent::TradingPost { object }];
+    }
     let content = o.content.clone();
     let hero = state.army(army).and_then(|a| equipment::finder(&a.army));
     let received = |material, amount| VisitEvent::Received { material, amount };

@@ -117,6 +117,7 @@ pub enum PanelOrder {
     OtherLevel,
     Spells,
     SendOn,
+    Market,
     EndTurn,
     /// The system menu or the game menu.
     OpenMenu(Menu),
@@ -171,7 +172,8 @@ impl PanelButton {
             PanelButton::EndTurn => Some(PanelOrder::EndTurn),
             PanelButton::System => Some(PanelOrder::OpenMenu(Menu::System)),
             PanelButton::Game => Some(PanelOrder::OpenMenu(Menu::Game)),
-            PanelButton::Marketplace | PanelButton::Overview => None,
+            PanelButton::Marketplace => Some(PanelOrder::Market),
+            PanelButton::Overview => None,
         }
     }
 }
