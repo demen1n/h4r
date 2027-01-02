@@ -209,7 +209,7 @@ pub fn settle(
     *place = won;
     // Whoever leaves when all its creatures have fallen, and only summoned ones still stand, has
     // nobody to go to the town.
-    let escape = result.escape.clone().filter(|escape| {
+    let escape = result.escape.filter(|escape| {
         get_away(&mut beaten, escape);
         !beaten.army.is_empty()
     });
