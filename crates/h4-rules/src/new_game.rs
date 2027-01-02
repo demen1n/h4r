@@ -373,6 +373,7 @@ fn content_of(
         Some(&Placement::Campfire { gold, material, amount, .. }) => return alone(Content::Campfire { gold, material, amount }),
         Some(&Placement::Chest { gold, .. }) => return alone(Content::Chest { gold }),
         Some(&Placement::Artifact { artifact, .. }) => return alone(Content::Artifact { artifact }),
+        Some(Placement::SeaFind { find, .. }) => return alone(Content::SeaFind(find.clone())),
         Some(Placement::Wagon { potions, .. }) => return alone(Content::Wagon { potions: potions.clone() }),
         Some(&Placement::WeeklyGenerator { source, material, amount, .. }) => {
             return alone(Content::Weekly { source, material, amount, days_left: 0 })

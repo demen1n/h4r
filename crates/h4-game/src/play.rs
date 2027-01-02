@@ -58,7 +58,7 @@ use h4_rules::towns::{self, TownError};
 use h4_rules::vision;
 use h4_rules::zone_attack::{self, Assault};
 use h4_state::army::{ArmyId, BonusSource, Boost, Hero, Slot, Stack, SLOTS};
-use h4_state::map::{AcademyKind, Content, ObjectId};
+use h4_state::map::{AcademyKind, Content, ObjectId, SeaFind};
 use h4_state::GameState;
 use h4_ui::Ui;
 use macroquad::prelude::show_mouse;
@@ -237,6 +237,8 @@ pub struct Play {
     news: Vec<String>,
     /// The window over the map. Armies wait while it is open.
     pub window: Option<Window>,
+    /// What [`Window::SeaFind`] shows: the last thing taken out of the sea.
+    pub find: Option<SeaFind>,
     /// The army window from which a spell book was opened.
     behind: Option<Window>,
     /// Armies have appeared, gone or changed: their figures must be looked through.
@@ -310,6 +312,7 @@ impl Play {
             neutral_news: Vec::new(),
             news: Vec::new(),
             window: None,
+            find: None,
             behind: None,
             figures_stale: false,
             wants_focus: true,
@@ -1023,6 +1026,11 @@ impl Play {
                 VisitEvent::Received { material, amount } => said.push(format!("+{amount} {}", MATERIALS[material])),
                 VisitEvent::Found { artifact, .. } => {
                     said.push(format!("found: {}", artifacts::KEYWORDS.get(artifact).unwrap_or(&"?")));
+                }
+                VisitEvent::FromTheSea(find) => {
+                    said.push(find_text(&find));
+                    self.window = Some(Window::SeaFind { is_letter: matches!(find, SeaFind::Bottle { .. }) });
+                    self.find = Some(find);
                 }
                 VisitEvent::GemChoice { object, gem } => self.window = Some(Window::Gem { army, object, gem }),
                 VisitEvent::Improved { gem, .. } => said.push(format!("a gem gives a hero {}", gem_effect(gem))),
@@ -2183,6 +2191,18 @@ fn bonus_text(gifts: &[(Boost, i32)], days: Option<u32>) -> String {
     format!("{} {time}", gifts.join(" and "))
 }
 
+/// What was taken out of the sea, for the line over the map.
+fn find_text(find: &SeaFind) -> String {
+    let artifact = |id: usize| artifacts::KEYWORDS.get(id).copied().unwrap_or("?");
+    match find {
+        SeaFind::Flotsam { gold: 0, wood } => format!("+{wood} {}", MATERIALS[1]),
+        SeaFind::Flotsam { gold, wood } => format!("+{gold} {}, +{wood} {}", MATERIALS[0], MATERIALS[1]),
+        SeaFind::GoldChest { gold } => format!("+{gold} {}", MATERIALS[0]),
+        SeaFind::ArtifactChest { artifact: id } | SeaFind::Survivor { artifact: id } => format!("found: {}", artifact(*id)),
+        SeaFind::Bottle { .. } => "a message in a bottle".into(),
+    }
+}
+
 /// What an object is, in a word or two. The game's own names are in its table of
 /// adventure objects, which isn't read yet.
 fn object_name(o: &h4_state::map::MapObject) -> String {
@@ -2213,6 +2233,11 @@ fn object_name(o: &h4_state::map::MapObject) -> String {
         Content::Campfire { .. } => "campfire".into(),
         Content::Chest { .. } => "treasure chest".into(),
         Content::Wagon { .. } => "medicine wagon".into(),
+        // what is in it is a secret until somebody takes it
+        Content::SeaFind(SeaFind::Flotsam { .. }) => "flotsam".into(),
+        Content::SeaFind(SeaFind::GoldChest { .. } | SeaFind::ArtifactChest { .. }) => "sea chest".into(),
+        Content::SeaFind(SeaFind::Survivor { .. }) => "shipwreck survivor".into(),
+        Content::SeaFind(SeaFind::Bottle { .. }) => "floating bottle".into(),
         Content::Gem(gem) => format!("gem, {}", gem_effect(*gem)),
         // the end of the model's name: `creature bank.Bandit Camp`
         Content::Bank(_) => o.model.rsplit('.').next().unwrap_or("creature bank").to_lowercase(),
