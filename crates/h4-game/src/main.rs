@@ -67,6 +67,7 @@ mod rings;
 mod saves;
 mod settings;
 mod settings_window;
+mod sea_find_window;
 mod ship_window;
 mod skill_icons;
 mod skill_window;
@@ -1544,7 +1545,7 @@ async fn main() {
 
         // the frame, and over the upper edge of the map what has just happened
         let screen = &ui.screen;
-        let scene = Scene { res: &res, fonts: &fonts, state: &play.state, tables: &play.tables, eyes: &play.eyes };
+        let scene = Scene { res: &res, fonts: &fonts, state: &play.state, tables: &play.tables, eyes: &play.eyes, find: play.find.as_ref() };
         let map_area = panel.map_area(screen);
         let lines = screen_text(&play, *level, hover, in_map, panel.hint(), show_keys, camera.zoom);
         draw_lines(screen, &fonts, map_area, &lines);

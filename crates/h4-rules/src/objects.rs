@@ -7,11 +7,11 @@
 //! battle first; the winner calls [`visit`] again.
 //!
 //! Those that teach are in [`crate::teachers`] and [`crate::academies`], those that help for a
-//! while in [`crate::bonuses`], those that give back spell points in [`crate::mana`]. Not here
-//! yet: everything else one can visit (the sphinx, quests...).
+//! while in [`crate::bonuses`], those that give back spell points in [`crate::mana`], what floats in
+//! the sea in [`crate::sea_finds`]. Not here yet: everything else one can visit (the sphinx, quests...).
 
 use h4_state::army::{Army, ArmyId, Boost, Hero, Skill, Slot};
-use h4_state::map::{Content, Gem, ObjectId};
+use h4_state::map::{Content, Gem, ObjectId, SeaFind};
 use h4_state::{Color, GameState, Pos, Resources};
 
 use crate::academies;
@@ -26,6 +26,7 @@ use crate::hero_stats::skill;
 use crate::passages;
 use crate::placement::{weekly_gift, windmill_gift};
 use crate::random::GlobalRandom;
+use crate::sea_finds;
 use crate::ships;
 use crate::special_buildings::{self, Gift};
 use crate::tables::Tables;
@@ -46,6 +47,8 @@ pub enum VisitEvent {
     Received { material: usize, amount: i32 },
     /// A hero has an artifact now, worn if its place was free.
     Found { artifact: usize, hero_slot: usize },
+    /// This floated in the sea, and the army has it now. A bottle only tells its message.
+    FromTheSea(SeaFind),
     /// The heroes learned.
     Learned { heroes: Vec<HeroGain> },
     /// The object belongs to the army's player now; to nobody if the army is neutral.
@@ -124,7 +127,7 @@ pub fn chest_experience(gold: i32) -> i32 {
 }
 
 /// Give a player some of a material (`3e40c0`: a debt never goes below nothing).
-fn give(state: &mut GameState, color: Color, material: usize, amount: i32) {
+pub(crate) fn give(state: &mut GameState, color: Color, material: usize, amount: i32) {
     if let Some(have) = state.player_mut(color).and_then(|p| p.resources.get_mut(material)) {
         *have = (*have + amount).max(0);
     }
@@ -199,6 +202,7 @@ fn enter(state: &mut GameState, army: ArmyId, object: ObjectId, tables: &Tables,
             }
             potions.into_iter().map(|artifact| VisitEvent::Found { artifact, hero_slot }).collect()
         }
+        Content::SeaFind(_) => vec![sea_finds::take(state, army, object, tables)],
         Content::Gem(gem) => {
             let slots = &state.army(army).expect("found above").army.slots;
             let heroes: Vec<usize> =

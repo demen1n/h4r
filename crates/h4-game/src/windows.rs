@@ -25,7 +25,7 @@ use h4_rules::teachers::{self, SCHOOL_FEE};
 use h4_rules::tables::Tables;
 use h4_rules::towns::{self, building, TownError};
 use h4_state::army::{Army, ArmyId, Hero, Skill, Slot};
-use h4_state::map::{Content, Gem, MapObject, ObjectId};
+use h4_state::map::{Content, Gem, MapObject, ObjectId, SeaFind};
 use h4_state::town::Town;
 use h4_state::{Color, GameState, Resources as Funds, Standing};
 use h4_ui::{Align, Button, Ink, Layers, Ui};
@@ -42,6 +42,7 @@ use crate::market_window::{Counter, MarketWindow};
 use crate::minimap::Minimap;
 use crate::places_window::{show_academy, speech, tree_question};
 use crate::portraits::{PortraitSize, Portraits};
+use crate::sea_find_window::SeaFindWindow;
 use crate::ship_window::ShipWindow;
 use crate::skill_window::SkillWindow;
 use crate::tavern_window::{Guest, TavernWindow};
@@ -111,6 +112,8 @@ pub enum Window {
     Market(Counter),
     /// A ship is for sale in the shipyard of a town, or in one of the map where this army is.
     Shipyard { object: ObjectId, army: Option<ArmyId> },
+    /// What was taken out of the sea ([`Scene::find`]). `is_letter`: a message in a bottle.
+    SeaFind { is_letter: bool },
     /// Who can be hired in the tavern of a town.
     Tavern { town: ObjectId, guest: Guest },
     /// The game is over; without a team nobody has won.
@@ -248,6 +251,7 @@ pub struct WindowArt {
     hire: HireWindow,
     market: MarketWindow,
     ships: ShipWindow,
+    sea_finds: SeaFindWindow,
 }
 
 /// What windows are drawn with and from.
@@ -258,6 +262,8 @@ pub struct Scene<'a> {
     pub tables: &'a Tables,
     /// What the person at the screen sees.
     pub eyes: &'a Eyes,
+    /// What [`Window::SeaFind`] is about.
+    pub find: Option<&'a SeaFind>,
 }
 
 /// A hero to be chosen: its number for [`WindowOrder::Choose`], and a word about it.
@@ -300,6 +306,7 @@ impl WindowArt {
             hire: HireWindow::load(res)?,
             market: MarketWindow::load(res)?,
             ships: ShipWindow::load(res)?,
+            sea_finds: SeaFindWindow::load(res)?,
         })
     }
 
@@ -339,6 +346,10 @@ impl WindowArt {
             Window::Tavern { town, guest } => self.tavern.show(town, guest, scene, &mut self.portraits, ui),
             Window::Market(counter) => self.market.show(counter, scene, self.army.texts(), ui),
             Window::Shipyard { object, .. } => self.ships.show(object, scene, self.army.texts(), ui),
+            Window::SeaFind { .. } => match scene.find {
+                Some(find) => self.sea_finds.show(find, scene, self.army.texts(), ui),
+                None => Some(WindowOrder::Close),
+            },
             Window::Guild { town, page } => self.magic.show_guild(town, page, scene, ui),
             Window::Gem { army, gem, .. } => {
                 let title = format!("{}: which hero?", gem_effect(gem));

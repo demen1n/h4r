@@ -174,6 +174,8 @@ pub enum Content {
     Chest { gold: i32 },
     /// An artifact (`h4_rules::artifacts::KEYWORDS`), lying on the ground or in a bag.
     Artifact { artifact: usize },
+    /// Something that floats in the sea. It is gone when a ship has come to it.
+    SeaFind(SeaFind),
     /// Potions in an abandoned wagon.
     Wagon { potions: Vec<usize> },
     /// A gem that makes one hero better for good.
@@ -212,6 +214,20 @@ pub enum Content {
     Shipyard,
     /// Lets the ships of its owner's team sail farther.
     Lighthouse,
+}
+
+/// What floats in the sea, and what whoever comes gets.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SeaFind {
+    /// The remains of a ship.
+    Flotsam { gold: i32, wood: i32 },
+    /// A sea chest has gold or an artifact in it.
+    GoldChest { gold: i32 },
+    ArtifactChest { artifact: usize },
+    /// Somebody from a sunken ship, who gives an artifact to those who save him.
+    Survivor { artifact: usize },
+    /// A bottle with a message from the map maker, who may have left it empty.
+    Bottle { text: String },
 }
 
 /// The ways between far places. A `group` is a number 0..6: only passages of the same group

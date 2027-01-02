@@ -32,6 +32,8 @@ use crate::artifacts::{self, ArtifactPool};
 use crate::creatures::{self, CreatureStats, TOWN_TYPES};
 use crate::heroes::BASE_CLASSES;
 use crate::random::GlobalRandom;
+use crate::sea_finds;
+use h4_state::map::SeaFind;
 use h4_state::{ArtifactsUsed, HeroesUsed};
 
 use crate::standard_heroes::{ChosenHero, Roster};
@@ -65,6 +67,8 @@ pub enum Placement {
     Teacher { skill: usize, model: String },
     /// An artifact (id, see [`crate::artifacts::KEYWORDS`]) lying on the map.
     Artifact { artifact: usize, model: String },
+    /// What is in something that floats in the sea.
+    SeaFind { find: SeaFind, model: String },
     /// An abandoned wagon with potions (artifact ids).
     Wagon { potions: Vec<usize>, model: String },
 }
@@ -105,6 +109,7 @@ impl Placement {
             | Placement::Artifact { model, .. }
             | Placement::Chest { model, .. }
             | Placement::Campfire { model, .. }
+            | Placement::SeaFind { model, .. }
             | Placement::Wagon { model, .. }
             | Placement::Teacher { model, .. } => Some(model),
             Placement::Monster { .. } => None,
@@ -639,7 +644,8 @@ impl State<'_> {
                 },
                 "mages_chest" => self.artifacts.pick_level(2, rng).map(artifact),
                 "travelers_backpack" => self.artifacts.pick_level(0, rng).map(artifact),
-                _ => None,
+                major => sea_finds::draw(&p.type_name, major, None, &mut self.artifacts, rng)
+                    .map(|find| Placement::SeaFind { find, model }),
             },
             // rva `46f20`: two or three potions
             "medicine_wagon" => {
@@ -659,7 +665,8 @@ impl State<'_> {
                     Placement::WeeklyGenerator { source: Some(source), material, amount, model }
                 })
             }
-            _ => None,
+            other => sea_finds::draw(other, &p.major, p.name.as_deref(), &mut self.artifacts, rng)
+                .map(|find| Placement::SeaFind { find, model }),
         };
         if filled.is_some() {
             self.result[i] = filled;

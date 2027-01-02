@@ -25,7 +25,7 @@ use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 
 use h4_state::army::{Army, ArmyId, Boost, Hero, MapArmy, Slot, Stack, SLOTS};
-use h4_state::map::{Academy, Content, MapObject, ObjectId};
+use h4_state::map::{Academy, Content, MapObject, ObjectId, SeaFind};
 use h4_state::town::{Town, DWELLINGS};
 use h4_state::{Color, GameState, Pos};
 
@@ -798,6 +798,9 @@ fn object_value(state: &GameState, color: Color, army: &MapArmy, object: &MapObj
         Content::Campfire { gold, material, amount } => f64::from(*gold) + materials(*material, *amount),
         Content::Chest { gold } => f64::from(*gold),
         Content::Artifact { artifact: id } if hero => artifact(*id),
+        Content::SeaFind(SeaFind::Flotsam { gold, wood }) => f64::from(*gold) + materials(1, *wood),
+        Content::SeaFind(SeaFind::GoldChest { gold }) => f64::from(*gold),
+        Content::SeaFind(SeaFind::ArtifactChest { artifact: id } | SeaFind::Survivor { artifact: id }) if hero => artifact(*id),
         Content::Wagon { .. } if hero => 1000.,
         Content::Gem(_) if hero => 3000.,
         Content::School { .. } if gold < teachers::SCHOOL_FEE * 2 => 0.,
@@ -851,7 +854,7 @@ fn object_value(state: &GameState, color: Color, army: &MapArmy, object: &MapObj
             let treasure: f64 = (0..).zip(bank.materials).map(|(material, amount)| materials(material, amount)).sum();
             treasure + if hero { bank.artifacts.iter().map(|&a| artifact(a)).sum() } else { 0. }
         }
-        // the rest is for heroes
+        // the rest is for heroes, and a message in a bottle is for people
         _ => 0.,
     }
 }

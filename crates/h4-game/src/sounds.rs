@@ -104,6 +104,8 @@ impl WindowSound {
             Window::Hire(Offer { object, .. }) | Window::Notice { object, .. } => hiring(object),
             // the game's numbers of these melodies are mixed up: a shipyard has got that of the shrine
             Window::Shipyard { object, .. } => town(object).or(Some(WindowSound::Melody("shrine"))),
+            // a bottle sounds like a sign, whose melody is mixed up with that of a shipyard (`6d730`)
+            Window::SeaFind { is_letter } => Some(WindowSound::Melody(if is_letter { "shipyard" } else { "treasure" })),
             // only a trading post has a melody (`73ca0`)
             Window::Market(Counter { market: Market::TradingPost, .. }) => Some(WindowSound::Melody("marketplace")),
             Window::Market(Counter { town: id, .. }) => town(id?),
