@@ -100,11 +100,25 @@ struct Track {
     playing: bool,
 }
 
+/// How loud all effects or all music are to be, and how loud they were so far. A change is
+/// spread over the next samples: a sudden one would be heard as a click.
+#[derive(Debug, Clone, Copy)]
+struct Volume {
+    was: f32,
+    now: f32,
+}
+
+impl Volume {
+    fn at(volume: f32) -> Volume {
+        Volume { was: volume, now: volume }
+    }
+}
+
 pub struct Mixer {
     /// Samples per second going out, in each channel.
     rate: u32,
-    sound_volume: f32,
-    music_volume: f32,
+    sound_volume: Volume,
+    music_volume: Volume,
     voices: Vec<Voice>,
     tracks: Vec<Track>,
     /// The music that is to be heard now; others are fading out or silent.
@@ -118,13 +132,19 @@ impl Mixer {
     pub fn new(rate: u32, sound_volume: f32, music_volume: f32) -> Mixer {
         Mixer {
             rate: rate.max(1),
-            sound_volume,
-            music_volume,
+            sound_volume: Volume::at(sound_volume),
+            music_volume: Volume::at(music_volume),
             voices: Vec::new(),
             tracks: Vec::new(),
             current: None,
             since_step: 0,
         }
+    }
+
+    /// Louder or quieter from now on, also what is being heard already.
+    pub fn set_volumes(&mut self, sound: f32, music: f32) {
+        self.sound_volume.now = sound;
+        self.music_volume.now = music;
     }
 
     /// The device works at another speed from now on.
@@ -230,6 +250,8 @@ impl Mixer {
             for track in self.tracks.iter_mut().filter(|t| t.playing) {
                 track.mix(part, self.rate, self.music_volume, times);
             }
+            self.sound_volume.was = self.sound_volume.now;
+            self.music_volume.was = self.music_volume.now;
             self.voices.retain(|v| !v.is_over() && !v.fade.is_silent());
             self.since_step += frames as u32;
             if self.since_step >= quarter {
@@ -262,7 +284,7 @@ impl Voice {
 
     /// `times`: where in the current quarter of a second this part begins, and how much of
     /// it one sample takes.
-    fn mix(&mut self, out: &mut [f32], rate: u32, volume: f32, (begin, tick): (f32, f32)) {
+    fn mix(&mut self, out: &mut [f32], rate: u32, all: Volume, (begin, tick): (f32, f32)) {
         let frames = self.frames();
         let Samples { channels, data, .. } = &*self.samples;
         let step = f64::from(self.samples.rate) / f64::from(rate);
@@ -277,8 +299,8 @@ impl Voice {
             let (now, part) = (self.at as usize, self.at.fract() as f32);
             // After the last sample comes the first one again, or silence.
             let next = if now + 1 < frames { Some(now + 1) } else { self.id.map(|_| 0) };
-            let own = lerp(self.volume_was, self.volume, i as f32 / moments);
-            let volume = volume * own * lerp(self.fade.from, self.fade.to, begin + tick * i as f32);
+            let along = i as f32 / moments;
+            let volume = lerp(all.was, all.now, along) * lerp(self.volume_was, self.volume, along) * lerp(self.fade.from, self.fade.to, begin + tick * i as f32);
             add(out, *channels, volume, |channel| {
                 let value = |frame: usize| f32::from(data[frame * channels + channel]) / FULL_SCALE;
                 lerp(value(now), next.map_or(0., value), part)
@@ -290,7 +312,8 @@ impl Voice {
 }
 
 impl Track {
-    fn mix(&mut self, out: &mut [f32], rate: u32, volume: f32, (begin, tick): (f32, f32)) {
+    fn mix(&mut self, out: &mut [f32], rate: u32, all: Volume, (begin, tick): (f32, f32)) {
+        let moments = (out.len() / 2) as f32;
         let step = f64::from(self.rate) / f64::from(rate);
         let frames = self.waiting.len() / self.channels;
         let mut at = self.between;
@@ -299,7 +322,7 @@ impl Track {
             if now + 1 >= frames {
                 break; // nothing decoded in time
             }
-            let volume = volume * lerp(self.fade.from, self.fade.to, begin + tick * i as f32);
+            let volume = lerp(all.was, all.now, i as f32 / moments) * lerp(self.fade.from, self.fade.to, begin + tick * i as f32);
             add(out, self.channels, volume, |channel| {
                 let value = |frame: usize| f32::from(self.waiting[frame * self.channels + channel]) / FULL_SCALE;
                 lerp(value(now), value(now + 1), part)
@@ -347,6 +370,33 @@ mod tests {
         let mut mixer = Mixer::new(100, 0.5, 1.);
         mixer.play(constant(2, 100, vec![HALF, -HALF]));
         assert_eq!(listen(&mut mixer, 1), [(0.25, -0.25)]);
+    }
+
+    #[test]
+    fn volumes_change_while_something_plays() {
+        let mut mixer = Mixer::new(100, 1., 1.);
+        mixer.play_loop(1, constant(1, 100, vec![HALF; 10]));
+        assert_eq!(listen(&mut mixer, 5), [(0.5, 0.5); 5]);
+        mixer.set_volumes(0., 1.);
+        // it goes down evenly, and then stays there
+        let left: Vec<f32> = listen(&mut mixer, 5).iter().map(|s| s.0).collect();
+        assert!((1..5).all(|i| left[i] < left[i - 1]), "{left:?}");
+        assert_eq!(listen(&mut mixer, 5), [(0., 0.); 5]);
+        // the sound has gone on unheard
+        assert_eq!(mixer.voice_count(), 1);
+        mixer.set_volumes(1., 1.);
+        listen(&mut mixer, 5);
+        assert_eq!(listen(&mut mixer, 5), [(0.5, 0.5); 5]);
+
+        // music has a volume of its own
+        let track = mixer.add_track(1, 100);
+        mixer.feed(track, &[HALF; 2000]);
+        mixer.end_loop(1);
+        mixer.set_music(Some(track));
+        listen(&mut mixer, 600);
+        mixer.set_volumes(1., 0.5);
+        listen(&mut mixer, 5);
+        assert_eq!(listen(&mut mixer, 5), [(0.25, 0.25); 5]);
     }
 
     #[test]
