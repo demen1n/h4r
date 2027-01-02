@@ -88,6 +88,12 @@ const GOLD_FOR_MORE_HEROES: i32 = 15_000;
 const WORTH_TURNING_BACK: f64 = 0.25;
 /// An army attacks those who are this many times weaker.
 const SURE_TO_WIN: f64 = 1.5;
+/// That holds for the first weeks. Where two players have grown equally strong, each would wait
+/// behind his walls for ever: both grow alike, so waiting changes nothing. Therefore an army needs
+/// less to go against a rival the longer the game lasts: from this day on it is less by
+/// [`BOLDER_A_WEEK`] every week, down to an equal fight. The stronger of two equals then goes.
+const PATIENT_DAYS: u32 = 28;
+const BOLDER_A_WEEK: f64 = 0.1;
 /// The strength of a hero for each level. Measured: alone against random creatures, the
 /// heroes of "Beyond the lake" (levels 10 and 15, our combat AI on both sides) win half of the
 /// fights that can be won at all when the enemy is worth 30 to 70 a level.
@@ -182,6 +188,12 @@ fn worth(member: &Slot, tables: &Tables) -> f64 {
         Slot::Hero(h) if h.dead => 0.,
         Slot::Hero(h) => HERO_STRENGTH * f64::from(h.level.max(1)),
     }
+}
+
+/// How many times stronger than a rival's army one has to be to fight it on this day.
+fn enough_for_rival(day: u32) -> f64 {
+    let weeks = f64::from(day.saturating_sub(PATIENT_DAYS)) / 7.;
+    (SURE_TO_WIN - BOLDER_A_WEEK * weeks).max(1.)
 }
 
 fn creatures_worth(stack: &Stack, tables: &Tables) -> f64 {
@@ -412,7 +424,7 @@ impl MapAi {
         let field = || state.armies.iter().filter(|a| a.owner == Some(color) && a.garrison_of.is_none());
         if let Some(army) = field().find(|a| is_at_door(a, object)) {
             // if they can't beat the enemy together, behind the walls is the better place
-            if own + strength(&army.army, tables) < danger * SURE_TO_WIN {
+            if own + strength(&army.army, tables) < danger * enough_for_rival(state.day) {
                 return None;
             }
             return (0..SLOTS).find_map(|slot| {
@@ -425,7 +437,7 @@ impl MapAi {
             });
         }
         // somebody has to hold the place if a rival comes
-        if danger > 0. && own < danger * SURE_TO_WIN {
+        if danger > 0. && own < danger * enough_for_rival(state.day) {
             return None;
         }
         // creatures alone go only if no hero can come for them
@@ -478,7 +490,7 @@ impl MapAi {
         for object in at_door().filter(|o| matches!(o.content, Content::Town(_)) && self.is_open(state, o.id, tables)) {
             let danger = self.threat(state, object.id, tables);
             let together = strength(&army.army, tables) + garrison_strength(state, object.id, tables);
-            if together < danger * SURE_TO_WIN && together * HOLDS_AGAINST >= danger {
+            if together < danger * enough_for_rival(state.day) && together * HOLDS_AGAINST >= danger {
                 return self.allowed(Order::Enter { army: army.id, object: object.id });
             }
         }
@@ -503,8 +515,9 @@ impl MapAi {
             movement_left(army, &tables.creatures),
             f64::from(movement::max_movement(&army.army, &tables.creatures).max(1)),
         );
-        let score = |value: f64, guards: f64, distance: i32, at: Pos| {
-            if guards * SURE_TO_WIN > own {
+        let score = |value: f64, guards: f64, owner: Option<Color>, distance: i32, at: Pos| {
+            let enough = if owner.is_some() { enough_for_rival(state.day) } else { SURE_TO_WIN };
+            if guards * enough > own {
                 return None;
             }
             // the weaker the enemy, the less of us he takes with him
@@ -527,7 +540,7 @@ impl MapAi {
                 // if it is a match for the enemy in the field, it goes for him instead
                 let danger = self.threat(state, o.id, tables);
                 let together = own + garrison_strength(state, o.id, tables);
-                if (danger..danger * SURE_TO_WIN).contains(&together) {
+                if (danger..danger * enough_for_rival(state.day)).contains(&together) {
                     value += TOWN_VALUE;
                 }
             }
@@ -550,7 +563,7 @@ impl MapAi {
             // greatest garrisons would cost more than any town is worth
             let value = if town { value + guards * GOLD_PER_EXPERIENCE } else { value };
             let more = if town { 1. + REINFORCED * f64::from((distance - left).max(0)) / day } else { 1. };
-            score(value, guards * more, distance, o.doors[0].inside)
+            score(value, guards * more, o.owner, distance, o.doors[0].inside)
         });
         let places: Vec<(f64, Pos)> = places.collect();
         let enemies = state.armies.iter().filter(|a| {
@@ -564,7 +577,7 @@ impl MapAi {
             let threatens = self.threats.iter().flatten().any(|t| t.rival == a.id && self.is_open(state, t.town, tables));
             let value = if threatens { value + TOWN_VALUE } else { value };
             let value = value + behind.get(&a.id).copied().unwrap_or(0.);
-            score(value, guards, distances.to_army(state, a.at)?, a.at)
+            score(value, guards, a.owner, distances.to_army(state, a.at)?, a.at)
         });
         // a strong rival has to be beaten by one army, not by several one after another
         let main = main_army(state, color, tables).filter(|main| main.id != army.id).and_then(|main| {
@@ -573,7 +586,7 @@ impl MapAi {
                 return None;
             }
             let (distance, beside) = distances.beside(main.at).filter(|&(distance, _)| distance > 0)?;
-            score(gain * GOLD_PER_EXPERIENCE, 0., distance, beside)
+            score(gain * GOLD_PER_EXPERIENCE, 0., None, distance, beside)
         });
         // the first of equals: the same state always gives the same order
         let best = places.into_iter().chain(enemies).chain(main).reduce(|best, next| if next.0 > best.0 { next } else { best });
