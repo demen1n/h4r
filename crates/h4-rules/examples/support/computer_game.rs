@@ -190,7 +190,7 @@ impl Game<'_> {
                     Some(&MoveEvent::Entered { object }) => self.ai_visits(&mut ai, army, object),
                     _ => {}
                 },
-                Order::Join { .. } | Order::Enter { .. } | Order::MarchOut { .. } => {}
+                Order::Join { .. } | Order::Enter { .. } | Order::Reinforce { .. } | Order::MarchOut { .. } => {}
             }
             if sent.is_some_and(|army| self.is_attacked(army)) {
                 self.counts.ambushes += 1;
