@@ -452,14 +452,6 @@ impl Distances {
         beside.filter_map(|from| self.with_last_step(state, from, at)).min()
     }
 
-    /// The nearest free place beside an army, and the movement points to come there.
-    pub fn beside(&self, at: Pos) -> Option<(Pos, i32)> {
-        let beside = DIRECTIONS.iter().map(|&(dr, dc)| Pos { row: at.row + dr, col: at.col + dc, ..at });
-        let near = beside.filter(|&p| self.search.covers(p));
-        let near = near.filter_map(|p| Some((p, i32::try_from(self.search.best[self.search.index(p)]).ok()?)));
-        near.min_by_key(|&(_, far)| far)
-    }
-
     fn with_last_step(&self, state: &GameState, from: Pos, to: Pos) -> Option<i32> {
         if !self.search.covers(from) {
             return None;
