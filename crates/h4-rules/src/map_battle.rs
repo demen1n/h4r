@@ -16,7 +16,7 @@ use h4_state::army::{ArmyId, MapArmy, SLOTS};
 use h4_state::map::Content;
 use h4_state::GameState;
 
-use crate::battle::action::{next_turn, options, perform, Performed};
+use crate::battle::action::{next_turn, options, perform, ActionReport, Performed};
 use crate::battle::berserk;
 use crate::battle::ground::{BattleGround, BattlePlace};
 use crate::battle::ground_beyond::Beyond;
@@ -228,6 +228,22 @@ impl MapBattle {
         }
         let decision = decide_with(&self.battle, &options)?;
         perform(&mut self.battle, &options, decision.action).map(Some)
+    }
+
+    /// For a game that people play: [`MapBattle::play_turn`] failed because of a mistake in
+    /// our rules, so the unit whose turn it was defends instead. One broken turn must not
+    /// cost a person the whole battle. `play_turn` itself still fails, and so do the tests
+    /// and measurements that call it. Gives the error back if the battle really can't go on.
+    pub fn defend_after(&mut self, error: String) -> Result<Option<Performed>, String> {
+        let active = self.battle.turns().active.and_then(|id| self.battle.unit(id));
+        // Without the limit of rounds such a battle might never end.
+        let Some(unit) = active.filter(|u| u.alive() && self.battle.turns().round <= MAX_ROUNDS) else {
+            return Err(error);
+        };
+        log::error!("BUG in the battle rules, {} ({:?}) defends instead: {error}", unit.model_name()?, unit.id);
+        // A failed action has left the battle as it was before it.
+        self.battle.defend()?;
+        Ok(Some(Performed { report: ActionReport::Defended, reborn: Vec::new() }))
     }
 
     /// Write the result of the finished battle into the game ([`settle`]).

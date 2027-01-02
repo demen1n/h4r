@@ -1737,7 +1737,7 @@ impl Play {
         let Some(fight) = &mut self.battle else { return };
         let done = match &mut fight.screen {
             Some(screen) => screen.update(res, &mut fight.battle, dt),
-            None => fight.battle.play_turn().map(|_| fight.battle.is_over()),
+            None => fight.battle.play_turn().or_else(|e| fight.battle.defend_after(e)).map(|_| fight.battle.is_over()),
         };
         let aftermath = match done {
             Ok(false) => return,
