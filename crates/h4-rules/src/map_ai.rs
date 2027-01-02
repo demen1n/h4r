@@ -451,7 +451,7 @@ impl MapAi {
             let zones = Zones::around(state, &outside, &tables.creatures, |_| true);
             state.army(zones.holder(state, at)?)
         });
-        if waiting.is_some_and(|e| strength(&e.army, tables) * SURE_TO_WIN > own) {
+        if waiting.is_some_and(|e| strength(&e.army, tables) * enough_for_rival(state.day) > own) {
             return None;
         }
         self.allowed(Order::MarchOut { object: object.id })
@@ -515,8 +515,8 @@ impl MapAi {
             movement_left(army, &tables.creatures),
             f64::from(movement::max_movement(&army.army, &tables.creatures).max(1)),
         );
-        let score = |value: f64, guards: f64, owner: Option<Color>, distance: i32, at: Pos| {
-            let enough = if owner.is_some() { enough_for_rival(state.day) } else { SURE_TO_WIN };
+        let score = |value: f64, guards: f64, from_rival: bool, distance: i32, at: Pos| {
+            let enough = if from_rival { enough_for_rival(state.day) } else { SURE_TO_WIN };
             if guards * enough > own {
                 return None;
             }
@@ -534,6 +534,9 @@ impl MapAi {
         });
         // what lies behind an enemy makes it worth beating
         let mut behind: HashMap<ArmyId, f64> = HashMap::new();
+        // Guards grow as fast as we do. Those who stand between us and a rival's town are in the
+        // way of the victory, so they are treated as the rival himself.
+        let mut before_rival: HashSet<ArmyId> = HashSet::new();
         let places = objects.filter_map(|o| {
             let mut value = object_value(state, color, army, o, tables);
             if o.owner == Some(color) && matches!(o.content, Content::Town(_)) && self.is_open(state, o.id, tables) && !is_at_door(army, o) {
@@ -552,6 +555,9 @@ impl MapAi {
                     let value = value / (1. + 2. * f64::from((distance - left).max(0)) / day);
                     let best = behind.entry(guard).or_default();
                     *best = best.max(value);
+                    if o.owner.is_some_and(|owner| owner != color) && matches!(o.content, Content::Town(_)) {
+                        before_rival.insert(guard);
+                    }
                 }
                 return None;
             }
@@ -563,7 +569,7 @@ impl MapAi {
             // greatest garrisons would cost more than any town is worth
             let value = if town { value + guards * GOLD_PER_EXPERIENCE } else { value };
             let more = if town { 1. + REINFORCED * f64::from((distance - left).max(0)) / day } else { 1. };
-            score(value, guards * more, o.owner, distance, o.doors[0].inside)
+            score(value, guards * more, o.owner.is_some(), distance, o.doors[0].inside)
         });
         let places: Vec<(f64, Pos)> = places.collect();
         let enemies = state.armies.iter().filter(|a| {
@@ -577,7 +583,7 @@ impl MapAi {
             let threatens = self.threats.iter().flatten().any(|t| t.rival == a.id && self.is_open(state, t.town, tables));
             let value = if threatens { value + TOWN_VALUE } else { value };
             let value = value + behind.get(&a.id).copied().unwrap_or(0.);
-            score(value, guards, a.owner, distances.to_army(state, a.at)?, a.at)
+            score(value, guards, a.owner.is_some() || before_rival.contains(&a.id), distances.to_army(state, a.at)?, a.at)
         });
         // a strong rival has to be beaten by one army, not by several one after another
         let main = main_army(state, color, tables).filter(|main| main.id != army.id).and_then(|main| {
@@ -586,7 +592,7 @@ impl MapAi {
                 return None;
             }
             let (distance, beside) = distances.beside(main.at).filter(|&(distance, _)| distance > 0)?;
-            score(gain * GOLD_PER_EXPERIENCE, 0., None, distance, beside)
+            score(gain * GOLD_PER_EXPERIENCE, 0., false, distance, beside)
         });
         // the first of equals: the same state always gives the same order
         let best = places.into_iter().chain(enemies).chain(main).reduce(|best, next| if next.0 > best.0 { next } else { best });
@@ -790,6 +796,10 @@ fn object_value(state: &GameState, color: Color, army: &MapArmy, object: &MapObj
         Content::Bonus(source) => {
             let takers = bonuses::takers(&army.army, *source);
             let helped: f64 = takers.iter().filter_map(|&slot| army.army.slots[slot].as_ref()).map(|m| worth(m, tables)).sum();
+            // a few recruits who have joined since don't make the whole army come again
+            if helped < strength(&army.army, tables) / 2. {
+                return 0.;
+            }
             match bonuses::gives(*source) {
                 // The game's own computer reckons so: a point of luck is a fortieth of the army
                 // that gets it (`1192d0`), a point of morale 0.007 of it (`1193f0`).
