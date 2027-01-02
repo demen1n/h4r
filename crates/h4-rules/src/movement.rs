@@ -467,6 +467,29 @@ impl Distances {
     }
 }
 
+/// How far an army is from the doors of these objects, in movement points, if no zone stopped it.
+/// Those it can't come to are left out. Somebody who stands at the door doesn't make it farther:
+/// then the way up to them counts.
+pub fn past_zones<'a>(
+    state: &GameState,
+    id: ArmyId,
+    objects: impl Iterator<Item = &'a MapObject>,
+    creatures: &[CreatureStats],
+) -> Vec<(ObjectId, i32)> {
+    let Some(army) = state.army(id) else { return Vec::new() };
+    let ways = search(state, army, None, creatures, Knows::NoZones, true);
+    let far = |object: &MapObject| {
+        let outside = object.doors.iter().map(|d| d.outside);
+        let near = outside.flat_map(|at| match state.army_at(at) {
+            Some(_) => DIRECTIONS.iter().map(|&(dr, dc)| Pos { row: at.row + dr, col: at.col + dc, ..at }).collect(),
+            None => vec![at],
+        });
+        let far = near.filter(|&at| ways.covers(at)).map(|at| ways.best[ways.index(at)]).min()?;
+        Some((object.id, i32::try_from(far).ok()?))
+    };
+    objects.filter_map(far).collect()
+}
+
 /// What a search for ways has found, by tile.
 struct Search {
     size: i32,

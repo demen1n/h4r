@@ -27,6 +27,7 @@ use crate::skills;
 use crate::spells::SCHOOLS;
 use crate::tables::Tables;
 use crate::teachers;
+use crate::timed_events;
 use crate::towns;
 use crate::vision;
 use crate::water::is_water;
@@ -156,6 +157,8 @@ pub fn from_map(
     state.allowed_skills = body.allowed_skills.unwrap_or(u64::MAX);
     state.heroes_used = placements.heroes_used.clone();
     state.artifacts_used = placements.artifacts_used.clone();
+
+    state.timed_events = body.events.timed.iter().filter_map(timed_events::from_map).collect();
 
     let mut guilds = GuildDraw::new(&tables.spells, body.allowed_spells.as_ref());
     for (i, o) in body.objects.iter().enumerate() {

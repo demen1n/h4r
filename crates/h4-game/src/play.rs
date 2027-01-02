@@ -47,6 +47,7 @@ use h4_rules::tables::Tables;
 use h4_rules::turns::{self, TurnEvent};
 use h4_rules::tavern;
 use h4_rules::teachers;
+use h4_rules::timed_events;
 use h4_rules::towns::building::{ARENA, GROVE, TRAINING_GROUNDS};
 use h4_rules::towns::{self, TownError};
 use h4_rules::vision;
@@ -212,7 +213,8 @@ pub struct Play {
     /// The neutral armies under way after the last player's turn. It still counts as that
     /// player's until the new day begins.
     neutrals: Option<NeutralTurn>,
-    /// What the neutral armies and others' heroes did to each person, until it is their turn.
+    /// What the neutral armies and others' heroes did to each person, and what the map gave them,
+    /// until it is their turn.
     neutral_news: Vec<(h4_state::Color, String)>,
     /// What the computer players did that a person should know, since the last person's turn.
     news: Vec<String>,
@@ -262,7 +264,7 @@ impl Play {
         looks: &ArmyLooks,
     ) -> Play {
         // a loaded game is under way
-        let standing = if fresh { turns::begin_game(&mut state, &tables.creatures) } else { Vec::new() };
+        let begun = if fresh { turns::begin_game(&mut state, &tables.creatures) } else { Vec::new() };
         let eyes = Eyes::new(&state);
         let mut play = Play {
             eyes,
@@ -301,10 +303,7 @@ impl Play {
             sounds: GameSounds::default(),
         };
         play.rebuild_figures(actors, looks);
-        for event in standing {
-            play.tell_standing(event);
-            play.news.push(std::mem::take(&mut play.message));
-        }
+        play.tell_turn(begun);
         play.begin_turn();
         play.turn_began &= fresh; // a loaded turn began long ago
         play.ask_for_skill();
@@ -314,12 +313,9 @@ impl Play {
 
     /// Begin a game on a map that was just made, in place of this one.
     pub fn restart(&mut self, mut state: GameState, rng: GlobalRandom, level: u8, actors: &Actors, looks: &ArmyLooks) {
-        let standing = turns::begin_game(&mut state, &self.tables.creatures);
+        let begun = turns::begin_game(&mut state, &self.tables.creatures);
         self.load(state, rng, level, actors, looks);
-        for event in standing {
-            self.tell_standing(event);
-            self.news.push(std::mem::take(&mut self.message));
-        }
+        self.tell_turn(begun);
         // once more, with the news
         self.begin_turn();
     }
@@ -1819,19 +1815,8 @@ impl Play {
 
     fn finish_turn(&mut self) {
         self.message.clear();
-        for event in turns::end_turn(&mut self.state, &self.tables, &mut self.rng) {
-            match event {
-                TurnEvent::Standing(event) => {
-                    self.tell_standing(event);
-                    self.news.push(std::mem::take(&mut self.message));
-                }
-                TurnEvent::Revived { army, .. } if self.is_human_army(army) => {
-                    let owner = self.state.army(army).and_then(|a| a.owner);
-                    self.news.push(format!("a dead hero of {} is alive again", owner.map_or("nobody", color_name)));
-                }
-                _ => {}
-            }
-        }
+        let events = turns::end_turn(&mut self.state, &self.tables, &mut self.rng);
+        self.tell_turn(events);
         if self.is_over() {
             self.message = self.news.join("; ");
         }
@@ -1841,6 +1826,28 @@ impl Play {
         self.changing_seats = next_person && self.eyes.fog && eyes::people_are_rivals(&self.state);
         // neutral stacks have grown, armies of towns changed
         self.figures_stale = true;
+    }
+
+    /// Keep what the change of turns brought for the people it concerns.
+    fn tell_turn(&mut self, events: Vec<TurnEvent>) {
+        for event in events {
+            match event {
+                TurnEvent::Standing(event) => {
+                    self.tell_standing(event);
+                    self.news.push(std::mem::take(&mut self.message));
+                }
+                TurnEvent::Revived { army, .. } if self.is_human_army(army) => {
+                    let owner = self.state.army(army).and_then(|a| a.owner);
+                    self.news.push(format!("a dead hero of {} is alive again", owner.map_or("nobody", color_name)));
+                }
+                // only the one who gets it may know
+                TurnEvent::Given { player, gift } if self.state.players[player].human => {
+                    let color = self.state.players[player].color;
+                    self.neutral_news.push((color, gift_line(&gift)));
+                }
+                _ => {}
+            }
+        }
     }
 
     /// The current player begins to move, or goes on after loading.
@@ -1953,6 +1960,14 @@ impl Play {
         }
         line
     }
+}
+
+/// An event of the map in one line: what it says and what it gives.
+fn gift_line(gift: &timed_events::Gift) -> String {
+    let amounts = gift.resources.iter().zip(MATERIALS).filter(|(&amount, _)| amount != 0);
+    let amounts: Vec<String> = amounts.map(|(amount, material)| format!("{amount:+} {material}")).collect();
+    let message = gift.message.split_whitespace().collect::<Vec<_>>().join(" ");
+    [message, amounts.join(", ")].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(": ")
 }
 
 /// Words for [`h4_state::Resources`], in their order.

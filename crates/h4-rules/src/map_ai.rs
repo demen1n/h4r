@@ -29,6 +29,7 @@ use h4_state::{Color, GameState, Pos};
 use crate::armies::{self, Place};
 use crate::bonuses::{self, Gives};
 use crate::encounter::{self, Approach, Joined, Offer, Offers};
+use crate::exchange::{Exchange, Row};
 use crate::monster_zones::Zones;
 use crate::movement::{self, hostile, hostile_garrison, movement_left, Distances, MoveEvent};
 use crate::objects::{self, VisitEvent};
@@ -49,6 +50,8 @@ pub enum Order {
     HireHero { town: ObjectId, who: (usize, bool, usize) },
     /// One slot of a garrison joins the army at the door.
     Join { garrison: ArmyId, slot: usize, army: ArmyId },
+    /// The army at the door goes inside and becomes the garrison, or a part of it.
+    Enter { army: ArmyId, object: ObjectId },
     MarchOut { object: ObjectId },
     /// The way may be longer than the army can walk today. If it ends in a passage, the army
     /// wants to go on to `exit`.
@@ -103,6 +106,13 @@ const MORALE_POINT: f64 = 0.007;
 /// gold. Our guesses: enough to turn aside, not enough to cross the map for it.
 const HERO_SPELL: f64 = 0.1;
 const MOVEMENT_VALUE: f64 = 0.1;
+/// What a town is worth in gold: to take, or to keep.
+const TOWN_VALUE: f64 = 30_000.;
+/// A rival threatens a town that it can reach in so many days.
+const THREAT_DAYS: f64 = 2.;
+/// A town is given up, and the army goes its own way, if the enemy is more times stronger than
+/// all who could defend it. Behind walls one can stand against somewhat more.
+const HOLDS_AGAINST: f64 = 1. / 0.7;
 
 /// Which creatures of the enemy the computer takes, if any: those worth the most for their price.
 /// (Ours. The game weighs how much stronger the army would become and the gold, but also lets
@@ -143,6 +153,16 @@ pub struct MapAi {
     refused: HashSet<Order>,
     /// The exit that the army walking now wants, if its way leads through a passage.
     exit: Option<ObjectId>,
+    /// Who of the rivals can soon be at which own town. Found out once: they don't walk while it
+    /// is our turn.
+    threats: Option<Vec<Threat>>,
+}
+
+/// An army of a rival that can come to an own town within [`THREAT_DAYS`].
+#[derive(Debug)]
+struct Threat {
+    town: ObjectId,
+    rival: ArmyId,
 }
 
 /// How strong an army is: the experience its creatures are worth to the enemy. For a hero the
@@ -189,6 +209,9 @@ impl MapAi {
         }
         self.given += 1;
         let color = state.players.get(state.current_player)?.color;
+        if self.threats.is_none() {
+            self.threats = Some(threats(state, color, tables));
+        }
         let own = |o: &&MapObject| o.owner == Some(color);
         for object in state.objects.iter().filter(own) {
             let Content::Town(town) = &object.content else { continue };
@@ -236,6 +259,7 @@ impl MapAi {
             &Order::Join { garrison, slot, army } => {
                 armies::transfer(state, garrison, slot, None, Place::Army(army)).map_err(|e| e.to_string())
             }
+            &Order::Enter { army, object } => enter(state, army, object).map_err(|e| e.to_string()),
             &Order::MarchOut { object } => armies::march_out(state, object).map(|_| ()).map_err(|e| e.to_string()),
             Order::Walk { army, path, exit } => match movement::move_army(state, *army, path, &tables.creatures) {
                 Ok(events) => {
@@ -369,7 +393,8 @@ impl MapAi {
     fn garrison_order(&self, state: &GameState, color: Color, object: &MapObject, tables: &Tables) -> Option<Order> {
         let garrison = state.garrison(object.id).filter(|g| g.owner == Some(color))?;
         let own = strength(&garrison.army, tables);
-        let danger = danger_near(state, color, object.at, 2., tables);
+        let town = matches!(object.content, Content::Town(_));
+        let danger = if town { self.threat(state, object.id, tables) } else { danger_near(state, color, object.at, 2., tables) };
         if own <= 0. {
             return None;
         }
@@ -409,6 +434,18 @@ impl MapAi {
         self.allowed(Order::MarchOut { object: object.id })
     }
 
+    /// How strong the strongest rival is who can soon be at this town of ours.
+    fn threat(&self, state: &GameState, town: ObjectId, tables: &Tables) -> f64 {
+        let here = self.threats.iter().flatten().filter(|t| t.town == town);
+        let rivals = here.filter_map(|t| state.army(t.rival)).filter(|a| a.garrison_of.is_none());
+        rivals.map(|a| strength(&a.army, tables)).fold(0., f64::max)
+    }
+
+    /// Its garrison alone is weaker than who can come: the town needs help.
+    fn is_open(&self, state: &GameState, town: ObjectId, tables: &Tables) -> bool {
+        garrison_strength(state, town, tables) < self.threat(state, town, tables)
+    }
+
     fn army_order(&self, state: &GameState, color: Color, army: &MapArmy, tables: &Tables) -> Option<Order> {
         let funds = state.player(color)?.resources;
         let at_door = || state.objects.iter().filter(|o| o.owner == Some(color) && is_at_door(army, o));
@@ -425,6 +462,14 @@ impl MapAi {
         // a night here brings the dead hero back
         if army.army.heroes().any(|h| h.dead) && at_door().any(|o| matches!(o.content, Content::Town(_))) {
             return None;
+        }
+        // and a town in danger keeps who can hold it
+        for object in at_door().filter(|o| matches!(o.content, Content::Town(_)) && self.is_open(state, o.id, tables)) {
+            let danger = self.threat(state, object.id, tables);
+            let together = strength(&army.army, tables) + garrison_strength(state, object.id, tables);
+            if together < danger * SURE_TO_WIN && together * HOLDS_AGAINST >= danger {
+                return self.allowed(Order::Enter { army: army.id, object: object.id });
+            }
         }
         let to = self.best_target(state, color, army, tables)?;
         let movement::Way { path, exit } = movement::find_way(state, army.id, to, &tables.creatures)?;
@@ -458,7 +503,15 @@ impl MapAi {
         // what lies behind an enemy makes it worth beating
         let mut behind: HashMap<ArmyId, f64> = HashMap::new();
         let places = objects.filter_map(|o| {
-            let value = object_value(state, color, army, o, tables);
+            let mut value = object_value(state, color, army, o, tables);
+            if o.owner == Some(color) && matches!(o.content, Content::Town(_)) && self.is_open(state, o.id, tables) && !is_at_door(army, o) {
+                // if it is a match for the enemy in the field, it goes for him instead
+                let danger = self.threat(state, o.id, tables);
+                let together = own + garrison_strength(state, o.id, tables);
+                if (danger..danger * SURE_TO_WIN).contains(&together) {
+                    value += TOWN_VALUE;
+                }
+            }
             if value <= 0. {
                 return None;
             }
@@ -486,6 +539,8 @@ impl MapAi {
             // experience for our heroes, and a rival's army is worth its price
             let experience = if has_living_hero(&army.army) { guards } else { guards * 0.2 };
             let value = if a.owner.is_some() { 3000. + guards * GOLD_PER_EXPERIENCE } else { experience };
+            let threatens = self.threats.iter().flatten().any(|t| t.rival == a.id && self.is_open(state, t.town, tables));
+            let value = if threatens { value + TOWN_VALUE } else { value };
             let value = value + behind.get(&a.id).copied().unwrap_or(0.);
             score(value, guards, distances.to_army(state, a.at)?, a.at)
         });
@@ -493,6 +548,30 @@ impl MapAi {
         let best = places.into_iter().chain(enemies).reduce(|best, next| if next.0 > best.0 { next } else { best });
         best.map(|(_, at)| at)
     }
+}
+
+fn garrison_strength(state: &GameState, object: ObjectId, tables: &Tables) -> f64 {
+    state.garrison(object).map_or(0., |g| strength(&g.army, tables))
+}
+
+/// The army at the door goes into the object.
+fn enter(state: &mut GameState, army: ArmyId, object: ObjectId) -> Result<(), armies::TransferError> {
+    let at = state.army(army).ok_or(armies::TransferError::NoSuchMember)?.at;
+    Exchange::between(state, Row::Tile(at), Row::Garrison(object))?.move_all(state, 0)?;
+    Ok(())
+}
+
+/// Which armies of rivals can soon be at which towns of `color`.
+fn threats(state: &GameState, color: Color, tables: &Tables) -> Vec<Threat> {
+    let mut threats = Vec::new();
+    let rivals = state.armies.iter().filter(|a| a.owner.is_some() && a.garrison_of.is_none() && hostile(state, Some(color), a.owner));
+    for rival in rivals {
+        let reach = f64::from(movement::max_movement(&rival.army, &tables.creatures)) * THREAT_DAYS;
+        let towns = state.objects.iter().filter(|o| o.owner == Some(color) && matches!(o.content, Content::Town(_)));
+        let near = movement::past_zones(state, rival.id, towns, &tables.creatures);
+        threats.extend(near.into_iter().filter(|&(_, far)| f64::from(far) <= reach).map(|(town, _)| Threat { town, rival: rival.id }));
+    }
+    threats
 }
 
 /// How strong the strongest army of a rival is that can come here in so many days, as the
@@ -573,7 +652,7 @@ fn object_value(state: &GameState, color: Color, army: &MapArmy, object: &MapObj
             }
         }
         Content::Town(_) | Content::Dwelling { .. } | Content::Mine { .. } | Content::Weekly { .. } if own || friend => 0.,
-        Content::Town(_) => 30_000.,
+        Content::Town(_) => TOWN_VALUE,
         Content::Dwelling { .. } => 3000.,
         // a week of its work
         Content::Mine { material } => materials(*material, objects::MINE_PRODUCTION[*material] * 7),
@@ -803,6 +882,60 @@ mod tests {
         ai.carry_out(&order, &mut g, &tables, &mut GlobalRandom::new(1));
         assert_eq!(g.army(field).unwrap().army.stacks().next().unwrap().count, 40);
         assert_eq!(ai.next(&g, &tables), None);
+    }
+
+    fn town(g: &mut GameState, pos: Pos, owner: Color) -> ObjectId {
+        let town = Town {
+            name: String::new(),
+            town_type: 0,
+            built: Default::default(),
+            forbidden: Default::default(),
+            built_today: true,
+            days_to_hero: 0,
+            days_to_vortex: 0,
+            population: [0; DWELLINGS],
+            guild: Vec::new(),
+        };
+        put(g, pos, Some(owner), Content::Town(town))
+    }
+
+    /// Everybody of an army goes where it is told, until the computer has no more orders.
+    fn play_turn(g: &mut GameState) -> Vec<Order> {
+        let (tables, mut ai, mut rng) = (tables(), MapAi::new(), GlobalRandom::new(1));
+        let mut orders = Vec::new();
+        while let Some(order) = ai.next(g, &tables) {
+            ai.carry_out(&order, g, &tables, &mut rng);
+            orders.push(order);
+        }
+        orders
+    }
+
+    #[test]
+    fn a_town_in_danger_keeps_its_army() {
+        let mut g = game();
+        let home = town(&mut g, at(12, 4), 0);
+        let id = army(&mut g, Some(0), at(13, 4), 100);
+        put(&mut g, at(3, 3), None, Content::Pile { material: 0, amount: 500 });
+        assert_eq!(goal(&g), Some(at(3, 3)), "no danger: it goes for the gold");
+        // as strong as the army, and near enough to come tomorrow
+        let rival = army(&mut g, Some(1), at(13, 20), 100);
+        assert_eq!(play_turn(&mut g), [Order::Enter { army: id, object: home }]);
+        assert_eq!(strength(&g.garrison(home).unwrap().army, &tables()), 1000.);
+        assert_eq!(play_turn(&mut g), [], "and there it stays");
+        g.remove_army(rival);
+        assert_eq!(MapAi::new().next(&g, &tables()), Some(Order::MarchOut { object: home }));
+    }
+
+    #[test]
+    fn an_army_comes_home_in_time() {
+        let mut g = game();
+        let home = town(&mut g, at(12, 4), 0);
+        let id = army(&mut g, Some(0), at(4, 12), 100);
+        put(&mut g, at(3, 14), None, Content::Pile { material: 0, amount: 500 });
+        assert_eq!(goal(&g), Some(at(3, 14)));
+        army(&mut g, Some(1), at(20, 20), 100);
+        assert_eq!(goal(&g), Some(at(12, 4)));
+        assert_eq!(play_turn(&mut g).last(), Some(&Order::Enter { army: id, object: home }));
     }
 
     #[test]

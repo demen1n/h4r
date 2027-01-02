@@ -25,7 +25,7 @@ use std::collections::BTreeMap;
 
 /// Version of the state layout. Saved games will store it, so an old save can be told
 /// apart from a new one; raise it whenever a field changes meaning or is added.
-pub const VERSION: u32 = 18;
+pub const VERSION: u32 = 19;
 
 /// Player color as in the game and its maps: 0..=5. Objects with no owner have `None`
 /// in our state (the maps store 6 for "nobody").
@@ -125,6 +125,26 @@ pub struct GameState {
     pub artifacts_used: ArtifactsUsed,
     /// What each team has seen of the map. Filled by `h4_rules::vision`.
     pub sight: BTreeMap<u8, Sight>,
+    /// What the map gives to players or tells them on certain days, in the map's order.
+    pub timed_events: Vec<TimedEvent>,
+}
+
+/// Something the map maker has planned for a day: a message, and resources given or taken.
+/// Who gets it and when is for `h4_rules::timed_events` to say.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TimedEvent {
+    /// Empty: nothing is told.
+    pub message: String,
+    /// Negative amounts are taken away.
+    pub resources: Resources,
+    pub first_day: u32,
+    /// Again every so many days; 0: only once.
+    pub repeat: u32,
+    /// For which colors: bit i = color i.
+    pub colors: u8,
+    /// Whether it is for people, and whether for the computer.
+    pub for_people: bool,
+    pub for_computer: bool,
 }
 
 /// Which of the game's own heroes (`h4_rules::standard_heroes`) have come to the map, so that
@@ -171,6 +191,7 @@ impl GameState {
             heroes_used: HeroesUsed::default(),
             artifacts_used: ArtifactsUsed::default(),
             sight: BTreeMap::new(),
+            timed_events: Vec::new(),
         }
     }
 

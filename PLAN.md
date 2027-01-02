@@ -223,7 +223,7 @@ This is where port accuracy matters most: struct-by-struct annotation in Ghidra,
 
 Boundary: the AI receives the state and the list of available actions from the rules and returns the chosen action; the combat and map rules don't depend on the AI implementation. Behind this boundary there are two implementations:
 
-- **a simple basic AI**, for early playability, before stage 7. Done: `h4_rules::combat_ai` in battles (#125) and `h4_rules::map_ai` on the map (#126);
+- **a simple basic AI**, for early playability, before stage 7. Done: `h4_rules::combat_ai` in battles (#125) and `h4_rules::map_ai` on the map (#126); it defends its towns against rivals who can reach them (part of #327, measured with `examples/ai_games.rs`), and events of the map that give resources on certain days work, for it and for people (part of #133);
 - **an AI compatible with the original**, the goal of the stage.
 
 Both can output the list of available actions and their scores for diagnostics, so discrepancies with the original can be analyzed step by step.

@@ -2,15 +2,16 @@
 //! (`decomp/leaving.md`). The rules were read in the game's code; the numbers here are worked
 //! out by hand from it.
 
+use h4_rules::battle::outcome::{settle, BattleResult, Left};
 use h4_rules::battle::start::BattleFiles;
 use h4_rules::battle::Side;
 use h4_rules::creatures::CreatureStats;
 use h4_rules::hero_stats::skill::{CHARM, DIPLOMACY};
-use h4_rules::leaving::{persuades, Leaving, Refusal};
+use h4_rules::leaving::{persuades, Escape, Leaving, Refuge, Refusal};
 use h4_rules::map_battle::MapBattle;
 use h4_rules::random::GlobalRandom;
 use h4_rules::tables::Tables;
-use h4_state::army::{Army, ArmyId, Hero, Slot, Stack};
+use h4_state::army::{Army, ArmyId, Hero, Slot, Stack, SLOTS};
 use h4_state::map::{AdventureMap, Content, Door, MapObject, ObjectId};
 use h4_state::town::{BuildingSet, Town, DWELLINGS};
 use h4_state::{Color, GameState, Player, Pos};
@@ -328,4 +329,24 @@ fn the_computer_leaves_a_hopeless_battle() {
     assert_eq!(play(0, 5000), None);
     assert_eq!(play(2, 5000), Some(Leaving::Surrender));
     assert_eq!(play(2, 0), Some(Leaving::Retreat));
+}
+
+/// Its creatures have fallen and only summoned ones still fight for it: when it surrenders then,
+/// nobody comes to the town, and no empty army stands at its door.
+#[test]
+fn nobody_left_to_leave() {
+    let mut g = players();
+    let home = put(&mut g, Some(0), at(5, 5), town("Home"));
+    let (a, d) = against_player(&mut g, vec![soldiers(1, 3)]);
+    let left = |count| {
+        let mut left = [None; SLOTS];
+        left[0] = Some(Left { count, wounds: 0, spell_points: 0 });
+        left
+    };
+    let escape = Escape { how: Leaving::Surrender, refuge: Refuge { town: home, at: at(6, 5) }, price: 100 };
+    let result = BattleResult { winner: Some(Side::Defender), left: [left(0), left(30)], escape: Some(escape) };
+    let after = settle(&mut g, a, d, &result, &tables()).unwrap();
+    assert_eq!((after.removed, after.escaped), (vec![a], None));
+    assert!(g.army(a).is_none());
+    assert_eq!(g.players[0].resources, [5000; 7], "and nothing is paid for it");
 }

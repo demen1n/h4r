@@ -16,7 +16,7 @@ use h4_rules::placement::{place_random_objects, Placements, Setup};
 use h4_rules::random::GlobalRandom;
 use h4_rules::standing::StandingEvent;
 use h4_rules::tables::Tables;
-use h4_rules::turns;
+use h4_rules::turns::{self, TurnEvent};
 use h4_rules::towns::{building, building::GRAIL};
 use h4_state::army::Errand;
 use h4_state::map::Content;
@@ -166,10 +166,10 @@ fn states_of_all_maps() {
         let mut state = state;
         let standing = turns::begin_game(&mut state, stats);
         // where a team starts as the only one with towns, that is no victory
-        if standing.iter().any(|e| matches!(e, StandingEvent::AloneWithTowns { .. })) {
+        if standing.iter().any(|e| matches!(e, TurnEvent::Standing(StandingEvent::AloneWithTowns { .. }))) {
             failures.push(format!("{name}: the countdown runs from the start"));
         }
-        if !standing.is_empty() || (map.header.standard_victory && !state.standard_victory) {
+        if standing.iter().any(|e| matches!(e, TurnEvent::Standing(_))) || (map.header.standard_victory && !state.standard_victory) {
             println!("{name}: standard victory {} -> {}, {standing:?}", map.header.standard_victory, state.standard_victory);
         }
         standard += usize::from(state.standard_victory);
