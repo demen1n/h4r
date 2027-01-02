@@ -162,16 +162,29 @@ impl Game<'_> {
         battle.finish(&mut self.state, tables).unwrap().winner == Some(attacker)
     }
 
+    fn trace(&self) {
+        let p = &self.state.players[self.state.current_player];
+        println!("day {} color {} {:?}", self.state.day, p.color, p.resources);
+        for o in self.state.objects.iter().filter(|o| o.owner == Some(p.color)) {
+            if let Content::Town(t) = &o.content { let b: Vec<usize> = (0..60).filter(|&b| t.built.contains(b)).collect(); println!("   town {} type {} at {},{} built {:?} garrison {:.0}", o.id.0, t.town_type, o.at.row, o.at.col, b, self.state.garrison(o.id).map_or(0., |g| map_ai::strength(&g.army, &self.files.tables))); }
+        }
+        for a in self.state.armies.iter().filter(|a| a.owner.is_some() && a.garrison_of.is_none()) {
+            println!("   {}army {} at {},{} strength {:.0} heroes {} stacks {}", if a.owner == Some(p.color) { "" } else { "ENEMY " }, a.id.0, a.at.row, a.at.col, map_ai::strength(&a.army, &self.files.tables), a.army.heroes().filter(|h| !h.dead).count(), a.army.stacks().count());
+        }
+    }
+
     /// One player's turn, as the computer player wants it.
     fn play_turn(&mut self) {
         let tables = &self.files.tables;
         let mut ai = MapAi::new();
         let mut thought = Duration::ZERO;
+        if std::env::var("TRACE").is_ok() { self.trace(); }
         while !self.is_over() {
             let asked = Instant::now();
             let order = ai.next(&self.state, tables);
             thought += asked.elapsed();
             let Some(order) = order else { break };
+            if std::env::var("TRACE").is_ok() { match &order { Order::Walk { army, path, .. } => println!("     walk {} -> {:?}", army.0, path.last().map(|p| (p.row, p.col))), Order::Join{..} => {}, o => println!("     {o:?}") } }
             let before = owners(&self.state);
             let sent = order.sends(&self.state);
             let events = ai.carry_out(&order, &mut self.state, tables, &mut self.rng);
@@ -190,7 +203,7 @@ impl Game<'_> {
                     Some(&MoveEvent::Entered { object }) => self.ai_visits(&mut ai, army, object),
                     _ => {}
                 },
-                Order::Join { .. } | Order::MarchOut { .. } => {}
+                Order::Join { .. } | Order::Enter { .. } | Order::MarchOut { .. } => {}
             }
             if sent.is_some_and(|army| self.is_attacked(army)) {
                 self.counts.ambushes += 1;

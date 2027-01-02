@@ -29,6 +29,7 @@ use h4_state::{Color, GameState, Pos};
 use crate::armies::{self, Place};
 use crate::bonuses::{self, Gives};
 use crate::encounter::{self, Approach, Joined, Offer, Offers};
+use crate::exchange::{Exchange, Row};
 use crate::monster_zones::Zones;
 use crate::movement::{self, hostile, hostile_garrison, movement_left, Distances, MoveEvent};
 use crate::objects::{self, VisitEvent};
@@ -47,8 +48,11 @@ pub enum Order {
     HireOnMap { army: ArmyId, object: ObjectId, count: i32 },
     /// A hero from the tavern: class, whether male, number among the candidates.
     HireHero { town: ObjectId, who: (usize, bool, usize) },
-    /// One slot of a garrison joins the army at the door.
-    Join { garrison: ArmyId, slot: usize, army: ArmyId },
+    /// One slot of an army joins another one beside it, or that of a garrison the army at the
+    /// door.
+    Join { from: ArmyId, slot: usize, army: ArmyId },
+    /// The army at the door goes inside and becomes the garrison, or a part of it.
+    Enter { army: ArmyId, object: ObjectId },
     MarchOut { object: ObjectId },
     /// The way may be longer than the army can walk today. If it ends in a passage, the army
     /// wants to go on to `exit`.
@@ -104,6 +108,12 @@ const MORALE_POINT: f64 = 0.007;
 const HERO_SPELL: f64 = 0.1;
 const MOVEMENT_VALUE: f64 = 0.1;
 
+fn k(name: &str, default: f64) -> f64 {
+    static K: std::sync::OnceLock<HashMap<String, f64>> = std::sync::OnceLock::new();
+    let all = K.get_or_init(|| std::env::vars().filter_map(|(n, v)| Some((n.strip_prefix("K_")?.to_string(), v.parse().ok()?))).collect());
+    all.get(name).copied().unwrap_or(default)
+}
+
 /// Which creatures of the enemy the computer takes, if any: those worth the most for their price.
 /// (Ours. The game weighs how much stronger the army would become and the gold, but also lets
 /// charm win when both are worth the same, and never spends its last coin: `121760`.)
@@ -143,6 +153,18 @@ pub struct MapAi {
     refused: HashSet<Order>,
     /// The exit that the army walking now wants, if its way leads through a passage.
     exit: Option<ObjectId>,
+    /// Who of the rivals can soon be at which own town. Found out once: they don't walk while it
+    /// is our turn.
+    threats: Option<Vec<Threat>>,
+    /// Where an army is going today. Nobody else goes there.
+    claimed: Vec<(ArmyId, Pos)>,
+}
+
+/// An army of a rival that can come to an own town within [`THREAT_DAYS`].
+#[derive(Debug)]
+struct Threat {
+    town: ObjectId,
+    rival: ArmyId,
 }
 
 /// How strong an army is: the experience its creatures are worth to the enemy. For a hero the
@@ -189,6 +211,9 @@ impl MapAi {
         }
         self.given += 1;
         let color = state.players.get(state.current_player)?.color;
+        if self.threats.is_none() {
+            self.threats = Some(threats(state, color, tables));
+        }
         let own = |o: &&MapObject| o.owner == Some(color);
         for object in state.objects.iter().filter(own) {
             let Content::Town(town) = &object.content else { continue };
@@ -201,10 +226,15 @@ impl MapAi {
                 return Some(order);
             }
         }
-        for army in state.armies.iter().filter(|a| a.owner == Some(color) && a.garrison_of.is_none()) {
-            if self.tired.contains(&army.id) {
-                continue;
-            }
+        // the strongest first: the others go where it doesn't, or follow it
+        let mut field: Vec<(f64, &MapArmy)> = state
+            .armies
+            .iter()
+            .filter(|a| a.owner == Some(color) && a.garrison_of.is_none() && !self.tired.contains(&a.id))
+            .map(|a| (strength(&a.army, tables), a))
+            .collect();
+        field.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.id.0.cmp(&b.1.id.0)));
+        for (_, army) in field {
             if let Some(order) = self.army_order(state, color, army, tables) {
                 return Some(order);
             }
@@ -233,9 +263,10 @@ impl MapAi {
             &Order::HireHero { town, who } => {
                 tavern::hire(state, town, who, tables, rng).map(|_| ()).map_err(|e| e.to_string())
             }
-            &Order::Join { garrison, slot, army } => {
-                armies::transfer(state, garrison, slot, None, Place::Army(army)).map_err(|e| e.to_string())
+            &Order::Join { from, slot, army } => {
+                armies::transfer(state, from, slot, None, Place::Army(army)).map_err(|e| e.to_string())
             }
+            &Order::Enter { army, object } => enter(state, army, object).map_err(|e| e.to_string()),
             &Order::MarchOut { object } => armies::march_out(state, object).map(|_| ()).map_err(|e| e.to_string()),
             Order::Walk { army, path, exit } => match movement::move_army(state, *army, path, &tables.creatures) {
                 Ok(events) => {
@@ -369,7 +400,8 @@ impl MapAi {
     fn garrison_order(&self, state: &GameState, color: Color, object: &MapObject, tables: &Tables) -> Option<Order> {
         let garrison = state.garrison(object.id).filter(|g| g.owner == Some(color))?;
         let own = strength(&garrison.army, tables);
-        let danger = danger_near(state, color, object.at, 2., tables);
+        let town = matches!(object.content, Content::Town(_));
+        let danger = if town { self.threat(state, object.id, tables) } else { danger_near(state, color, object.at, 2., tables) };
         if own <= 0. {
             return None;
         }
@@ -385,7 +417,7 @@ impl MapAi {
                     // the hero has a way of its own to go
                     Slot::Hero(h) => h.dead && army.army.slots.iter().any(Option::is_none),
                 };
-                fits.then(|| self.allowed(Order::Join { garrison: garrison.id, slot, army: army.id }))?
+                fits.then(|| self.allowed(Order::Join { from: garrison.id, slot, army: army.id }))?
             });
         }
         // somebody has to hold the place if a rival comes
@@ -409,7 +441,19 @@ impl MapAi {
         self.allowed(Order::MarchOut { object: object.id })
     }
 
-    fn army_order(&self, state: &GameState, color: Color, army: &MapArmy, tables: &Tables) -> Option<Order> {
+    /// How strong the strongest rival is who can soon be at this town of ours.
+    fn threat(&self, state: &GameState, town: ObjectId, tables: &Tables) -> f64 {
+        let here = self.threats.iter().flatten().filter(|t| t.town == town);
+        let rivals = here.filter_map(|t| state.army(t.rival)).filter(|a| a.garrison_of.is_none());
+        rivals.map(|a| strength(&a.army, tables)).fold(0., f64::max)
+    }
+
+    /// The town would fall if nobody came to help.
+    fn is_open(&self, state: &GameState, town: ObjectId, tables: &Tables) -> bool {
+        garrison_strength(state, town, tables) < self.threat(state, town, tables) * k("HOLD", 1.)
+    }
+
+    fn army_order(&mut self, state: &GameState, color: Color, army: &MapArmy, tables: &Tables) -> Option<Order> {
         let funds = state.player(color)?.resources;
         let at_door = || state.objects.iter().filter(|o| o.owner == Some(color) && is_at_door(army, o));
         for object in at_door() {
@@ -426,13 +470,39 @@ impl MapAi {
         if army.army.heroes().any(|h| h.dead) && at_door().any(|o| matches!(o.content, Content::Town(_))) {
             return None;
         }
-        let to = self.best_target(state, color, army, tables)?;
+        // and a town in danger keeps who can hold it
+        for object in at_door().filter(|o| matches!(o.content, Content::Town(_)) && self.is_open(state, o.id, tables)) {
+            let danger = self.threat(state, object.id, tables);
+            let together = strength(&army.army, tables) + garrison_strength(state, object.id, tables);
+            if k("ENTER", 1.) > 0. && together < danger * SURE_TO_WIN && together >= danger * k("HOPE", 0.7) {
+                return self.allowed(Order::Enter { army: army.id, object: object.id });
+            }
+        }
+        let to = match self.best_target(state, color, army, tables)? {
+            Target::Place(to) => to,
+            Target::Friend(friend) => {
+                let friend = state.army(friend)?;
+                match beside(army.at, friend.at) {
+                    true => {
+                        return (0..SLOTS).find_map(|slot| {
+                            let fits = match army.army.slots[slot].as_ref()? {
+                                Slot::Creatures(s) => has_room(&friend.army, s.creature),
+                                Slot::Hero(_) => friend.army.slots.iter().any(Option::is_none),
+                            };
+                            fits.then(|| self.allowed(Order::Join { from: army.id, slot, army: friend.id }))?
+                        })
+                    }
+                    false => Distances::from_army(state, army.id, &tables.creatures)?.beside(friend.at)?.0,
+                }
+            }
+        };
+        self.claimed.push((army.id, to));
         let movement::Way { path, exit } = movement::find_way(state, army.id, to, &tables.creatures)?;
         self.allowed(Order::Walk { army: army.id, path, exit })
     }
 
     /// Where the army gets the most for its time.
-    fn best_target(&self, state: &GameState, color: Color, army: &MapArmy, tables: &Tables) -> Option<Pos> {
+    fn best_target(&self, state: &GameState, color: Color, army: &MapArmy, tables: &Tables) -> Option<Target> {
         let own = strength(&army.army, tables);
         let distances = Distances::from_army(state, army.id, &tables.creatures)?;
         let (left, day) = (
@@ -443,6 +513,9 @@ impl MapAi {
             if guards * SURE_TO_WIN > own {
                 return None;
             }
+            if k("CLAIM", 1.) > 0. && self.claimed.iter().any(|&(who, place)| who != army.id && place == at && state.army(who).is_some()) {
+                return None;
+            }
             // the weaker the enemy, the less of us he takes with him
             let losses = if own > 0. { guards * guards / own * GOLD_PER_EXPERIENCE * 0.3 } else { 0. };
             let days = f64::from((distance - left).max(0)) / day;
@@ -450,7 +523,7 @@ impl MapAi {
             if danger_near(state, color, at, 1., tables) > own * 1.3 {
                 score *= 0.1;
             }
-            (score > 0.).then_some((score, at))
+            (score > 0.).then_some((score, Target::Place(at)))
         };
         let objects = state.objects.iter().filter(|o| {
             !o.doors.is_empty() && !self.visited.contains(&(army.id, o.id))
@@ -458,7 +531,13 @@ impl MapAi {
         // what lies behind an enemy makes it worth beating
         let mut behind: HashMap<ArmyId, f64> = HashMap::new();
         let places = objects.filter_map(|o| {
-            let value = object_value(state, color, army, o, tables);
+            let mut value = object_value(state, color, army, o, tables);
+            if o.owner == Some(color) && matches!(o.content, Content::Town(_)) && self.is_open(state, o.id, tables) && !is_at_door(army, o) {
+                let together = own + garrison_strength(state, o.id, tables);
+                if together >= self.threat(state, o.id, tables) * k("HOLD", 1.) {
+                    value += k("SAVE", 30000.);
+                }
+            }
             if value <= 0. {
                 return None;
             }
@@ -477,7 +556,7 @@ impl MapAi {
             let more = if town { 1. + REINFORCED * f64::from((distance - left).max(0)) / day } else { 1. };
             score(value, guards * more, distance, o.doors[0].inside)
         });
-        let places: Vec<(f64, Pos)> = places.collect();
+        let places: Vec<(f64, Target)> = places.collect();
         let enemies = state.armies.iter().filter(|a| {
             a.garrison_of.is_none() && hostile(state, Some(color), a.owner)
         });
@@ -486,13 +565,74 @@ impl MapAi {
             // experience for our heroes, and a rival's army is worth its price
             let experience = if has_living_hero(&army.army) { guards } else { guards * 0.2 };
             let value = if a.owner.is_some() { 3000. + guards * GOLD_PER_EXPERIENCE } else { experience };
+            let threatens = self.threats.iter().flatten().any(|t| t.rival == a.id && self.is_open(state, t.town, tables));
+            let value = if threatens { value + k("SAVE", 30000.) } else { value };
             let value = value + behind.get(&a.id).copied().unwrap_or(0.);
             score(value, guards, distances.to_army(state, a.at)?, a.at)
         });
         // the first of equals: the same state always gives the same order
-        let best = places.into_iter().chain(enemies).reduce(|best, next| if next.0 > best.0 { next } else { best });
-        best.map(|(_, at)| at)
+        let friends = state.armies.iter().filter(|a| {
+            let theirs = strength(&a.army, tables);
+            a.owner == Some(color) && a.garrison_of.is_none() && a.id != army.id
+                && (theirs > own || theirs == own && a.id.0 < army.id.0)
+        });
+        let join = k("JOIN", 0.25);
+        let friends = friends.filter(|a| join > 0. && fits_in(&army.army, &a.army)).filter_map(|a| {
+            let (at, distance) = if beside(army.at, a.at) { (army.at, 0) } else { distances.beside(a.at)? };
+            let (score, _) = score(own * GOLD_PER_EXPERIENCE * join, 0., distance, at)?;
+            Some((score, Target::Friend(a.id)))
+        });
+        let all = places.into_iter().chain(enemies).chain(friends);
+        let best = all.reduce(|best, next| if next.0 > best.0 { next } else { best });
+        best.map(|(_, target)| target)
     }
+}
+
+/// Where an army wants to go.
+enum Target {
+    Place(Pos),
+    /// To an own army, to go on together.
+    Friend(ArmyId),
+}
+
+fn beside(a: Pos, b: Pos) -> bool {
+    a.level == b.level && (a.row - b.row).abs().max((a.col - b.col).abs()) == 1
+}
+
+/// Whether everybody of an army finds a place in another one.
+fn fits_in(army: &Army, other: &Army) -> bool {
+    let newcomers = army.slots.iter().flatten().filter(|member| match member {
+        Slot::Creatures(s) => !other.stacks().any(|o| o.creature == s.creature),
+        Slot::Hero(_) => true,
+    });
+    newcomers.count() <= other.slots.iter().filter(|s| s.is_none()).count()
+}
+
+fn garrison_strength(state: &GameState, object: ObjectId, tables: &Tables) -> f64 {
+    state.garrison(object).map_or(0., |g| strength(&g.army, tables))
+}
+
+/// The army at the door goes into the object.
+fn enter(state: &mut GameState, army: ArmyId, object: ObjectId) -> Result<(), armies::TransferError> {
+    let at = state.army(army).ok_or(armies::TransferError::NoSuchMember)?.at;
+    Exchange::between(state, Row::Tile(at), Row::Garrison(object))?.move_all(state, 0)?;
+    Ok(())
+}
+
+/// Which armies of rivals can soon be at which towns of `color`.
+fn threats(state: &GameState, color: Color, tables: &Tables) -> Vec<Threat> {
+    let mut threats = Vec::new();
+    let rivals = state.armies.iter().filter(|a| a.owner.is_some() && a.garrison_of.is_none() && hostile(state, Some(color), a.owner));
+    for rival in rivals {
+        let Some(distances) = Distances::from_army(state, rival.id, &tables.creatures) else { continue };
+        let reach = f64::from(movement::max_movement(&rival.army, &tables.creatures)) * k("DAYS", 2.);
+        for town in state.objects.iter().filter(|o| o.owner == Some(color) && matches!(o.content, Content::Town(_))) {
+            if distances.past_zones_to(town).is_some_and(|far| f64::from(far) <= reach) {
+                threats.push(Threat { town: town.id, rival: rival.id });
+            }
+        }
+    }
+    threats
 }
 
 /// How strong the strongest army of a rival is that can come here in so many days, as the
@@ -598,9 +738,9 @@ fn object_value(state: &GameState, color: Color, army: &MapArmy, object: &MapObj
                     let part = |&(boost, amount): &(Boost, i32)| {
                         f64::from(amount) * if boost == Boost::Luck { LUCK_POINT } else { MORALE_POINT }
                     };
-                    helped * GOLD_PER_EXPERIENCE * gifts.iter().map(part).sum::<f64>()
+                    k("BONUS", 1.) * helped * GOLD_PER_EXPERIENCE * gifts.iter().map(part).sum::<f64>()
                 }
-                Gives::LuckOrMorale => helped * GOLD_PER_EXPERIENCE * (LUCK_POINT + MORALE_POINT) / 2.,
+                Gives::LuckOrMorale => k("BONUS", 1.) * helped * GOLD_PER_EXPERIENCE * (LUCK_POINT + MORALE_POINT) / 2.,
                 // Ours. An army that still has it needn't come again, and one with nothing to
                 // do would stand at a watering hole every morning.
                 Gives::Movement { days, .. } if days < 7 || army.army.bonuses.iter().any(|b| b.has_from(*source)) => 0.,
@@ -610,7 +750,7 @@ fn object_value(state: &GameState, color: Color, army: &MapArmy, object: &MapObj
         Content::HeroFountain { spells } => {
             let drinkers = bonuses::drinkers(&army.army, spells);
             let helped = drinkers.iter().filter_map(|&slot| army.army.slots[slot].as_ref()).map(|m| worth(m, tables));
-            helped.sum::<f64>() * GOLD_PER_EXPERIENCE * HERO_SPELL
+            k("BONUS", 1.) * helped.sum::<f64>() * GOLD_PER_EXPERIENCE * HERO_SPELL
         }
         Content::Bank(bank) => {
             let treasure: f64 = (0..).zip(bank.materials).map(|(material, amount)| materials(material, amount)).sum();
@@ -799,7 +939,7 @@ mod tests {
         let field = army(&mut g, Some(0), at(13, 9), 10);
         let mut ai = MapAi::new();
         let order = ai.next(&g, &tables).unwrap();
-        assert_eq!(order, Order::Join { garrison, slot: 0, army: field });
+        assert_eq!(order, Order::Join { from: garrison, slot: 0, army: field });
         ai.carry_out(&order, &mut g, &tables, &mut GlobalRandom::new(1));
         assert_eq!(g.army(field).unwrap().army.stacks().next().unwrap().count, 40);
         assert_eq!(ai.next(&g, &tables), None);
