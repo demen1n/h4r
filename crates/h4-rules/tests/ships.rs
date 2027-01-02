@@ -487,7 +487,7 @@ fn some_swim() {
     // somebody whom a player has there comes out of the water
     let wet = g.add_army(Some(0), at(9, 3), Army::of(&[Stack { creature: 0, count: 1 }]));
     movement::refresh_movement(g.army_mut(wet).unwrap(), &tables.creatures);
-    assert_eq!(go(&mut g, wet, at(9, 2)), [MoveEvent::Landed { at: at(9, 2), cost: 100 }]);
+    assert!(matches!(go(&mut g, wet, at(9, 2))[..], [MoveEvent::Stepped { .. }]));
     assert_eq!(g.army(wet).unwrap().at, at(9, 2));
     assert!(g.ships.is_empty());
 }

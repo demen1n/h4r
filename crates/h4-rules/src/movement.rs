@@ -173,9 +173,10 @@ pub fn step_cost(costs: &[i32; TERRAIN_TYPES], from: &Tile, to: &Tile, diagonal:
 /// Cost of a straight step of a ship, over whatever water and ashore (`ffe39`).
 const SAILING_COST: i32 = 100;
 
-/// Whether an army is at sea: on a ship, or swimming there as mermaids and sea monsters do.
+/// Whether an army is at sea: on a ship, or swimming there as neutral mermaids and sea monsters
+/// do. An army of a player that stands in a river without a ship is on foot and can walk out.
 pub(crate) fn is_at_sea(state: &GameState, army: &MapArmy) -> bool {
-    army.ship.is_some() || state.map.tile(army.at).is_some_and(Tile::is_open_water)
+    army.ship.is_some() || army.owner.is_none() && state.map.tile(army.at).is_some_and(Tile::is_open_water)
 }
 
 /// What a step costs this army: [`step_cost`] on foot; at sea all tiles are alike.
@@ -1121,7 +1122,7 @@ mod tests {
         assert_eq!(across(&|t| t.terrain = 11), Some(4), "ice");
     }
 
-    /// Two monsters on the installed maps stand in a river: whoever is there can get out.
+    /// Whoever gets into a river without a ship can get out.
     #[test]
     fn an_army_in_the_river_can_leave_it() {
         let stats = vec![creature(27, 3)];

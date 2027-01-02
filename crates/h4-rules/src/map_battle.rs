@@ -70,12 +70,12 @@ pub struct MapBattle {
     led_by_computer: [bool; 2],
 }
 
-/// The tile whose surroundings the battle is fought on: the defender's. If somebody is at sea the
-/// game fights on their decks, which we don't have yet (#197); for now they meet on dry land, that of
-/// the army that stands there or else of the nearest shore.
-fn field_of(state: &GameState, attacker: &MapArmy, defender: &MapArmy) -> Pos {
-    if let Some(ashore) = [defender, attacker].into_iter().find(|army| !movement::is_at_sea(state, army)) {
-        return ashore.at;
+/// The tile whose surroundings the battle is fought on: the defender's. If the defender is at sea
+/// the game fights on the decks of ships, which we don't have yet (#197); for now they meet on
+/// the nearest shore.
+fn field_of(state: &GameState, defender: &MapArmy) -> Pos {
+    if !movement::is_at_sea(state, defender) {
+        return defender.at;
     }
     let sea = defender.at;
     let land = |at: &Pos| state.map.tile(*at).is_some_and(|t| t.inside && !t.is_water());
@@ -107,7 +107,7 @@ impl MapBattle {
         // reading. On a bridge the game fights on a deck over a river from a backdrop we don't use yet
         // (#222), so for now it's the ground of the banks.
         let castle = castle_of(state, d, files)?;
-        let place = BattlePlace { at: field_of(state, a, d), on_bridge: false, siege: castle.is_some() };
+        let place = BattlePlace { at: field_of(state, d), on_bridge: false, siege: castle.is_some() };
         let mut ground = BattleGround::from_map(&state.map, place, seed);
         let (mut battle, scenery) = start(a, d, &tables.creatures, &mut ground, castle.as_ref(), seed, files)?;
         battle.set_dampening([a, d].map(|army| special_buildings::dampening(state, army)));
