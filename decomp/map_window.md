@@ -27,7 +27,7 @@
 
 | место | кнопка `button.*` | подсказка | что делает | клавиша |
 |---|---|---|---|---|
-| `System_menu_button` | `system_menu` | `system_menu` | системное меню, `a5ca0` | |
+| `System_menu_button` | `system_menu` | `system_menu` | системное меню, `a5ca0` (`system_menu.md`) | |
 | `Game_menu_button` | `game_menu` | `game_menu` | меню игры, `ba490` | |
 | `surface_button`, `underground_button` | `surface`, `underground` | те же | другой уровень, `b4510` | U |
 | `spell_button` | `spell` | `cast_spell` | заклинания, `acad0` | C |

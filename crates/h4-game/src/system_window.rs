@@ -6,7 +6,7 @@
 use chrono::{DateTime, Local};
 use h4_formats::archive::Resources;
 use h4_formats::map::MapHeader;
-use h4_ui::{Align, Button, ButtonLook, Ink, Layers, Screen, Ui};
+use h4_ui::{Align, Button, ButtonLook, Ink, Layers, Screen, TextFont, Ui};
 use macroquad::prelude::*;
 
 use crate::leave_window::draw_frame;
@@ -59,11 +59,15 @@ pub struct SystemWindow {
 }
 
 /// The game's wide button for a text. It has no picture for the mouse being on it.
-struct LargeButton(Layers);
+struct LargeButton {
+    layers: Layers,
+    /// For texts that are too long for the usual one.
+    small: TextFont,
+}
 
 impl LargeButton {
     fn area(&self, corner: Vec2) -> Rect {
-        let size = self.0.place("released").map_or(Vec2::ZERO, |r| r.size());
+        let size = self.layers.place("released").map_or(Vec2::ZERO, |r| r.size());
         Rect::new(corner.x, corner.y, size.x, size.y)
     }
 
@@ -73,14 +77,16 @@ impl LargeButton {
             ButtonLook::Disabled => ("disabled", "disabled_text"),
             ButtonLook::Released | ButtonLook::Highlighted => ("released", "released_text"),
         };
-        self.0.draw(screen, picture, corner);
+        self.layers.draw(screen, picture, corner);
         let ink = match look {
             ButtonLook::Disabled => GRAY,
             ButtonLook::Highlighted | ButtonLook::Pressed => Ink::light(WHITE),
             ButtonLook::Released => Ink::PLAIN,
         };
-        if let Some(place) = self.0.place(place) {
-            scene.fonts.text.draw_centered(screen, text, place.offset(corner), ink);
+        if let Some(place) = self.layers.place(place) {
+            let usual = &scene.fonts.text;
+            let font = if usual.width(text) <= place.w { usual } else { &self.small };
+            font.draw_centered(screen, text, place.offset(corner), ink);
         }
     }
 }
@@ -101,7 +107,7 @@ impl SystemWindow {
             load: Layers::load(res, "dialog.load_game")?,
             scenario: Layers::load(res, "dialog.scenario_information")?,
             frame: Layers::load(res, "dialog.generic")?,
-            large: LargeButton(Layers::load(res, "button.large")?),
+            large: LargeButton { layers: Layers::load(res, "button.large")?, small: TextFont::load(res, "prose_antique.12")? },
             ok: Button::load(res, "ok")?,
             cancel: Button::load(res, "cancel")?,
             bar: Scrollbar::load(res)?,
@@ -249,7 +255,7 @@ impl SystemWindow {
             let chosen = files.chosen == Some(index);
             if chosen || look != ButtonLook::Released {
                 for cell in [names, times] {
-                    let strength = if chosen { 1.6 } else { 0.8 };
+                    let strength = if chosen { 1.4 } else { 0.7 };
                     screen.fill(Rect::new(cell.x, line.y, cell.w, line.h), Color { a: POINTED.a * strength, ..POINTED });
                 }
             }
@@ -298,6 +304,17 @@ impl SystemWindow {
         }
     }
 
+    /// What a saved game is called on screen: our own ones by the game's words.
+    fn name_shown<'a>(&'a self, name: &'a str) -> &'a str {
+        // there they end like the names of its files
+        match name {
+            THIS_TURN => self.texts.get("auto_save_this_turn.misc").trim_end_matches(".h4s"),
+            LAST_TURN => self.texts.get("auto_save_last_turn.misc").trim_end_matches(".h4s"),
+            QUICK => "Quick save (F5)",
+            name => name,
+        }
+    }
+
     /// The name of a saved game on the left, the map, the day and the player behind it, and the
     /// time on the right.
     fn draw_entry(&self, entry: &Entry, [left, right]: [Rect; 2], scene: &Scene, screen: &Screen, ink: Ink) {
@@ -311,13 +328,7 @@ impl SystemWindow {
             }
             Err(e) => e.clone(),
         };
-        // the game's texts about its own saves end like the names of its files
-        let name = match entry.name.as_str() {
-            THIS_TURN => self.texts.get("auto_save_this_turn.misc").trim_end_matches(".h4s"),
-            LAST_TURN => self.texts.get("auto_save_last_turn.misc").trim_end_matches(".h4s"),
-            QUICK => "Quick save (F5)",
-            name => name,
-        };
+        let name = self.name_shown(&entry.name);
         let top = left.y + (left.h - font.line_height()) / 2.;
         let gap = 14.;
         // neither may take all the room from the other
@@ -388,10 +399,12 @@ impl SystemWindow {
         }
         if let Some(header) = header {
             title.draw_centered(&screen, &header.name, place("map_name"), Ink::PLAIN);
-            let texts = [("map_description", Some(&header.description)), ("victory_condition", header.victory_text.as_ref()), ("loss_condition", header.loss_text.as_ref())];
-            for (name, words) in texts {
-                text.draw_in(&screen, words.map_or("", String::as_str), place(name), Align::Left, Ink::PLAIN);
-            }
+            // a map that says nothing about it is won and lost as usual
+            let victory = header.victory_text.as_deref().unwrap_or(self.texts.get("default_victory_condition"));
+            let loss = header.loss_text.as_deref().unwrap_or(self.texts.get("default_loss_condition"));
+            text.draw_in(&screen, &header.description, place("map_description"), Align::Left, Ink::PLAIN);
+            text.draw_in(&screen, victory, place("victory_condition"), Align::Left, Ink::PLAIN);
+            text.draw_in(&screen, loss, place("loss_condition"), Align::Left, Ink::PLAIN);
             self.draw_difficulty(usize::from(header.difficulty), place("map_difficulty"), &screen);
         }
         self.draw_difficulty(scene.state.difficulty, place("player_difficulty"), &screen);
@@ -470,9 +483,9 @@ impl SystemWindow {
     fn draw_question(&self, question: &Question, looks: Vec<ButtonLook>, scene: &Scene, screen: &Screen) {
         let text = match question {
             Question::Overwrite { name, .. } => self.texts.fill("overwrite.dialog", &[("file_name", name)]),
-            Question::Delete(name) => format!("Delete {name}?"),
+            Question::Delete(name) => format!("Delete \"{}\"?", self.name_shown(name)),
             // the game has no such question: it loads at once
-            Question::Load(name) => format!("Load {name}? The current game will be lost."),
+            Question::Load(name) => format!("Load \"{}\"? The current game will be lost.", self.name_shown(name)),
             Question::Restart => self.texts.get("restart_game.misc").to_string(),
             Question::Quit => self.texts.get("ask_quit").to_string(),
             Question::Notice(text) => text.clone(),
@@ -542,14 +555,14 @@ mod tests {
         let places = ["background", "map_name", "map_description", "map_description_title", "victory_condition", "victory_title", "loss_condition", "loss_title"];
         has(&window.scenario, &places);
         has(&window.scenario, &["teams", "flag_1", "flag_6", "difficulty", "map_difficulty", "map_difficulty_text", "player_difficulty", "player_difficulty_text", "back"]);
-        has(&window.large.0, &["released", "released_text", "pressed", "pressed_text", "disabled", "disabled_text"]);
+        has(&window.large.layers, &["released", "released_text", "pressed", "pressed_text", "disabled", "disabled_text"]);
         has(&window.flags, &COLORS);
         has(&window.difficulties, &DIFFICULTIES.map(|(picture, _)| picture));
         let known = |key: &str| assert_ne!(window.texts.get(key), key, "no text {key}");
         for menu in [Menu::System, Menu::Game] {
             menu.items().iter().for_each(|item| known(item.key));
         }
-        for key in ["save_game.dialog", "load_game.dialog", "save.dialog", "load.dialog", "cancel", "overwrite.dialog", "restart_game.misc", "ask_quit"] {
+        for key in ["save_game.dialog", "load_game.dialog", "save.dialog", "load.dialog", "cancel", "overwrite.dialog", "restart_game.misc", "ask_quit", "default_victory_condition", "default_loss_condition"] {
             known(key);
         }
         for key in ["auto_save_this_turn.misc", "auto_save_last_turn.misc", "auto_save_failed.misc", "day.text", "red.color", "teal.color"] {

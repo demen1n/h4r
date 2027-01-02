@@ -153,6 +153,7 @@ The prototype can add a test army if the current player has none. One person pla
 | `H` | The selected army: all about one member, a hero's numbers, skills and artifacts (click a thing to put it on or take it off, drag it to another hero), and below the rings to rearrange it. `S` or the book button: its spells; a click on a bright one of the last bookmark casts it on the map, and if it needs a target, click the army or the hero then (`Esc` takes it back); in a town, `S` or a click on the built mage guild: what it teaches; `V` or a click on the tavern: hire a hero; a click on a mana vortex: double a hero's spell points |
 | `T` | The next town; `B` opens its troops, then its buildings |
 | `F5` / `F9` | Save / load the quick save |
+| The two upper buttons of the frame | The menus: save under a name, load, begin again, quit; what the map is about. The beginning of each turn is saved by itself (the last two are kept) |
 
 In a town, click a building to use it: the hall builds (click one with a green bar there), the fort hires from all the dwellings (click a creature there, or the button with arrows for as many as possible), a dwelling or its icon only its own creatures (the bar sets how many), the guild shows its spells. A right click tells what a building is for. Troops move between the garrison and the army at the door by dragging; a double click on a ring opens the window of the troops. `O` lets the garrison march out as an army, `Esc` goes back to the town and then to the map.
 

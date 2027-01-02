@@ -12,7 +12,7 @@ use h4_rules::save::{Heading, SavedGame};
 use h4_state::GameState;
 
 pub const QUICK: &str = "quick";
-/// The beginning of this turn and of the one before, as in the game (`4b5220` moves the first
+/// The beginning of this turn and of the one before, as in the game (`b5220` moves the first
 /// to the second and writes the first anew).
 pub const THIS_TURN: &str = "autosave";
 pub const LAST_TURN: &str = "autosave-previous";

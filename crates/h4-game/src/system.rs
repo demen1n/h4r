@@ -42,7 +42,7 @@ const fn item(key: &'static str, letter: Option<KeyCode>, choice: Option<Choice>
     Item { key, letter, choice }
 }
 
-/// In the order of the exe (`4a5ca0`). There is one more, "retire", only among several people.
+/// In the order of the exe (`a5ca0`). There is one more, "retire", only among several people.
 const SYSTEM_ITEMS: [Item; 8] = [
     item("new_scenario", Some(KeyCode::N), None),
     item("new_campaign", Some(KeyCode::C), None),
@@ -54,7 +54,7 @@ const SYSTEM_ITEMS: [Item; 8] = [
     item("quit", Some(KeyCode::X), Some(Choice::Quit)),
 ];
 
-/// The same for the game menu (`4ba490`).
+/// The same for the game menu (`ba490`).
 const GAME_ITEMS: [Item; 11] = [
     item("scenario_information", Some(KeyCode::I), Some(Choice::Scenario)),
     item("kingdom_overview", Some(KeyCode::K), None),

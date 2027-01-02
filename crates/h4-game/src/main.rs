@@ -15,6 +15,7 @@
 //! keys: arrows/WASD — scroll, -/= — zoom, Space — centre on the army, Tab — next army, U — surface/underground,
 //! Enter — the army goes on to where it was told to go, E — end turn, T — next town, F5 — save, F9 — load,
 //! F1 — the keys on screen
+//! the two upper buttons of the frame open the menus: other saved games, beginning again, leaving
 //! in a town: click a building to use it (right click — what it is for), a creature to hire some;
 //! B — the troops, then the buildings, S — the guild, V — the tavern, O — the garrison marches
 //! out, T — next town, Esc — from a window of the town back to it, then close
@@ -1327,7 +1328,7 @@ async fn main() {
         frames += 1;
         if let Some(path) = &screenshot {
             // an open window keeps the rest waiting, and is what is to be seen
-            if frames >= 30 && orders.is_empty() && (!play.busy() || play.window.is_some()) {
+            if frames >= 30 && orders.is_empty() && clicked_in_system.is_empty() && (!play.busy() || play.window.is_some()) {
                 log::info!("{}", play.status());
                 get_screen_data().export_png(path);
                 break;
