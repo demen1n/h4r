@@ -207,7 +207,13 @@ pub fn settle(
     let paid = won.owner;
     let place = state.army_mut(winner).expect("copied from the state above");
     *place = won;
-    let Some(escape) = result.escape else {
+    // Whoever leaves when all its creatures have fallen, and only summoned ones still stand, has
+    // nobody to go to the town.
+    let escape = result.escape.clone().filter(|escape| {
+        get_away(&mut beaten, escape);
+        !beaten.army.is_empty()
+    });
+    let Some(escape) = escape else {
         out.removed.push(beaten.id);
         state.remove_army(beaten.id);
         raised_stand_beside(state, winner, human, &mut out, creatures);
@@ -219,7 +225,6 @@ pub fn settle(
         }
     }
     let id = beaten.id;
-    get_away(&mut beaten, &escape);
     let place = state.army_mut(id).expect("copied from the state above");
     *place = beaten;
     // It has come to the town like any other guest (`496360`).
