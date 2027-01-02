@@ -118,6 +118,8 @@ impl Window {
 /// What the player wants from the open window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WindowOrder {
+    /// From the end of the game to the main menu: nothing for the rules.
+    MainMenu,
     /// A building by its number in the game's enum.
     Build(usize),
     /// From a dwelling (always 0 on the map), so many or all that can be paid for.
@@ -624,6 +626,7 @@ fn show_end(winner: Option<u8>, scene: &Scene, ui: &mut Ui, corner: Vec2) -> Opt
     ui.screen.fill(area, PANEL);
     let winners: Vec<&str> = state.players.iter().filter(|p| Some(p.team) == winner).map(|p| color_name(p.color)).collect();
     let title = match winner {
+        None if !state.standing.is_over() => format!("You are defeated on day {}", state.day),
         Some(_) => format!("Victory of {} on day {}", winners.join(", "), state.day),
         None => format!("Nobody is left on day {}", state.day),
     };
@@ -643,8 +646,14 @@ fn show_end(winner: Option<u8>, scene: &Scene, ui: &mut Ui, corner: Vec2) -> Opt
         let ink = Ink::light(if Some(player.team) == winner { GREEN } else { LIGHTGRAY });
         scene.fonts.text.draw(&ui.screen, &line, vec2(area.x + 30., area.y + 80. + i as f32 * 28.), ink);
     }
-    let ok = Rect::new(area.x + 180., area.y + 325., 200., 34.);
-    text_button(ui, scene, "end_ok", ok, "Look at the map (Esc)").then_some(WindowOrder::Close)
+    let button = |x: f32| Rect::new(area.x + x, area.y + 325., 200., 34.);
+    let look = text_button(ui, scene, "end_ok", button(60.), "Look at the map (Esc)");
+    let leave = text_button(ui, scene, "end_menu", button(300.), "Main menu");
+    match (look, leave) {
+        (true, _) => Some(WindowOrder::Close),
+        (_, true) => Some(WindowOrder::MainMenu),
+        _ => None,
+    }
 }
 
 /// "Red wins in 2 days unless..." for the status line.

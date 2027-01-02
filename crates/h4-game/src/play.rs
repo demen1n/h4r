@@ -854,7 +854,13 @@ impl Play {
     }
 
     pub fn is_over(&self) -> bool {
-        self.state.standing.is_over()
+        self.state.standing.is_over() || self.people_are_out()
+    }
+
+    /// All people have lost. The computers could go on among themselves, but nobody would play.
+    fn people_are_out(&self) -> bool {
+        let mut people = self.state.players.iter().filter(|p| p.human).peekable();
+        people.peek().is_some() && people.all(|p| !p.alive)
     }
 
     /// A person is asked before attacking a creature bank, once: its guards don't show
@@ -1031,6 +1037,9 @@ impl Play {
     fn check_standing(&mut self) {
         for event in standing::update(&mut self.state) {
             self.tell_standing(event);
+        }
+        if self.people_are_out() && !self.state.standing.is_over() {
+            self.window = Some(Window::End { winner: None });
         }
     }
 

@@ -15,6 +15,8 @@ use crate::saves::{can_be_in_name, check_name, Entry, Saves, LONGEST_NAME};
 pub enum Menu {
     System,
     Game,
+    /// Under "new game" of the main menu.
+    New,
 }
 
 /// A line of a menu.
@@ -35,7 +37,11 @@ pub enum Choice {
     Save,
     Restart,
     Quit,
+    /// What the map is about.
     Scenario,
+    /// To the list of maps.
+    NewScenario,
+    MainMenu,
 }
 
 const fn item(key: &'static str, letter: Option<KeyCode>, choice: Option<Choice>) -> Item {
@@ -44,13 +50,13 @@ const fn item(key: &'static str, letter: Option<KeyCode>, choice: Option<Choice>
 
 /// In the order of the exe (`a5ca0`). There is one more, "retire", only among several people.
 const SYSTEM_ITEMS: [Item; 8] = [
-    item("new_scenario", Some(KeyCode::N), None),
+    item("new_scenario", Some(KeyCode::N), Some(Choice::NewScenario)),
     item("new_campaign", Some(KeyCode::C), None),
     item("load_game", Some(KeyCode::L), Some(Choice::Load)),
     item("save_game", Some(KeyCode::S), Some(Choice::Save)),
     item("restart_game", Some(KeyCode::R), Some(Choice::Restart)),
     item("options", Some(KeyCode::O), None),
-    item("main_menu", Some(KeyCode::M), None),
+    item("main_menu", Some(KeyCode::M), Some(Choice::MainMenu)),
     item("quit", Some(KeyCode::X), Some(Choice::Quit)),
 ];
 
@@ -69,11 +75,19 @@ const GAME_ITEMS: [Item; 11] = [
     item("replay_turn", Some(KeyCode::L), None),
 ];
 
+/// Of the main menu (`36e6d0`). There are two more, the campaigns of the expansions.
+const NEW_ITEMS: [Item; 3] = [
+    item("main_menu_scenario.misc", None, Some(Choice::NewScenario)),
+    item("main_menu_campaign.misc", None, None),
+    item("main_menu_tutorial.misc", None, None),
+];
+
 impl Menu {
     pub fn items(self) -> &'static [Item] {
         match self {
             Menu::System => &SYSTEM_ITEMS,
             Menu::Game => &GAME_ITEMS,
+            Menu::New => &NEW_ITEMS,
         }
     }
 }
@@ -114,6 +128,9 @@ pub enum Question {
     /// The game that is being played will be lost.
     Load(String),
     Restart,
+    /// The same, to begin another map or to go to the main menu.
+    NewScenario,
+    MainMenu,
     /// Besides yes and no one can save first.
     Quit,
     /// Nothing to answer: something has gone wrong.
@@ -170,23 +187,29 @@ pub enum Deed {
     Save { name: String, quit: bool },
     Load(PathBuf),
     Restart,
+    /// Away from this game, to the list of maps or to the main menu.
+    NewScenario,
+    MainMenu,
     Quit,
 }
 
-/// What is open over the map, if anything.
+/// What is open over the map or the main menu, if anything.
 pub struct System {
     pub saves: Saves,
+    /// A game is being played. Without one there is nothing to lose, and so nothing to ask.
+    pub in_game: bool,
     page: Option<Page>,
     question: Option<Question>,
 }
 
 impl System {
     pub fn new(saves: Saves) -> System {
-        System { saves, page: None, question: None }
+        System { saves, in_game: true, page: None, question: None }
     }
 
     pub fn is_open(&self) -> bool {
-        self.page.is_some()
+        // in the main menu a notice may lie over nothing
+        self.page.is_some() || self.question.is_some()
     }
 
     /// A name is being typed.
@@ -222,13 +245,16 @@ impl System {
         match order {
             SystemOrder::Open(menu) => self.page = Some(Page::Menu(menu)),
             SystemOrder::Close => self.close(),
-            SystemOrder::Item(key) => self.choose(&key),
+            SystemOrder::Item(key) => return self.choose(&key),
             order => {
                 if let Some(Page::Files(files)) = &mut self.page {
                     self.question = files.carry_out(order);
                     // nothing to ask: a new name
                     if let Some(Question::Overwrite { name, quit }) = self.question.take_if(|q| q.is_needless(&self.saves)) {
                         return Some(Deed::Save { name, quit });
+                    }
+                    if let Some(Question::Load(name)) = self.question.take_if(|q| !self.in_game && matches!(q, Question::Load(_))) {
+                        return Some(Deed::Load(self.saves.path(&name)));
                     }
                 }
             }
@@ -256,6 +282,8 @@ impl System {
             Question::Overwrite { name, quit } => Some(Deed::Save { name, quit }),
             Question::Load(name) => Some(Deed::Load(self.saves.path(&name))),
             Question::Restart => Some(Deed::Restart),
+            Question::NewScenario => Some(Deed::NewScenario),
+            Question::MainMenu => Some(Deed::MainMenu),
             Question::Quit => Some(Deed::Quit),
             Question::Delete(name) => {
                 let deleted = self.saves.delete(&name);
@@ -273,11 +301,11 @@ impl System {
     }
 
     /// A line of the open menu.
-    fn choose(&mut self, key: &str) {
-        let Some(Page::Menu(menu)) = self.page else { return };
+    fn choose(&mut self, key: &str) -> Option<Deed> {
+        let Some(Page::Menu(menu)) = self.page else { return None };
         let Some(choice) = menu.items().iter().find(|item| item.key == key).and_then(|item| item.choice) else {
             log::warn!("{key:?} is not in this menu or doesn't work yet");
-            return;
+            return None;
         };
         match choice {
             Choice::Load => self.open_files(Purpose::Load),
@@ -285,10 +313,14 @@ impl System {
             Choice::Restart => self.question = Some(Question::Restart),
             Choice::Quit => self.question = Some(Question::Quit),
             Choice::Scenario => self.page = Some(Page::Scenario),
+            Choice::NewScenario if !self.in_game => return Some(Deed::NewScenario),
+            Choice::NewScenario => self.question = Some(Question::NewScenario),
+            Choice::MainMenu => self.question = Some(Question::MainMenu),
         }
+        None
     }
 
-    fn open_files(&mut self, purpose: Purpose) {
+    pub fn open_files(&mut self, purpose: Purpose) {
         let entries = self.saves.list();
         self.page = Some(Page::Files(Files { purpose, entries, chosen: None, name: String::new() }));
     }
@@ -462,8 +494,30 @@ mod tests {
     }
 
     #[test]
+    fn going_to_the_main_menu_is_asked_about() {
+        let mut system = system("main-menu-question");
+        assert_eq!(orders(&mut system, "system;item new_scenario"), None);
+        assert_eq!(orders(&mut system, "no"), None);
+        assert_eq!(orders(&mut system, "item new_scenario;yes"), Some(Deed::NewScenario));
+        assert_eq!(orders(&mut system, "item main_menu"), None);
+        assert_eq!(orders(&mut system, "yes"), Some(Deed::MainMenu));
+    }
+
+    #[test]
+    fn without_a_game_nothing_is_lost() {
+        let mut system = system("no-game");
+        system.in_game = false;
+        system.carry_out(SystemOrder::Open(Menu::New));
+        assert_eq!(orders(&mut system, "item main_menu_campaign.misc"), None);
+        assert_eq!(orders(&mut system, "item main_menu_scenario.misc"), Some(Deed::NewScenario));
+        system.open_files(Purpose::Load);
+        let old = line(&system, "old");
+        assert_eq!(orders(&mut system, &format!("file {old};confirm")), Some(Deed::Load(system.saves.path("old"))));
+    }
+
+    #[test]
     fn letters_of_a_menu_are_different() {
-        for menu in [Menu::System, Menu::Game] {
+        for menu in [Menu::System, Menu::Game, Menu::New] {
             let letters: Vec<_> = menu.items().iter().filter_map(|item| item.letter).collect();
             assert!((1..letters.len()).all(|i| !letters[..i].contains(&letters[i])), "{menu:?}");
         }

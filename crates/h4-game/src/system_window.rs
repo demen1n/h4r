@@ -6,6 +6,7 @@
 use chrono::{DateTime, Local};
 use h4_formats::archive::Resources;
 use h4_formats::map::MapHeader;
+use h4_state::GameState;
 use h4_ui::{Align, Button, ButtonLook, Ink, Layers, Screen, TextFont, Ui};
 use macroquad::prelude::*;
 
@@ -15,12 +16,13 @@ use crate::saves::{Entry, LAST_TURN, QUICK, THIS_TURN};
 use crate::system::{Files, Item, Menu, Page, Purpose, Question, System, SystemOrder};
 use crate::texts::Texts;
 use crate::town_list::{ends_of_scrollbar, Scrollbar};
-use crate::windows::{color_name, Scene, COLORS};
+use crate::fonts::Fonts;
+use crate::windows::{color_name, COLORS};
 
 /// The line of a menu or a list under the mouse: half covered with blue (`438841`).
-const POINTED: Color = Color::new(0., 0., 200. / 255., 0.5);
+pub const POINTED: Color = Color::new(0., 0., 200. / 255., 0.5);
 const UNREADABLE: Color = Color::new(0.55, 0.1, 0.05, 1.);
-const GRAY: Ink = Ink { color: Color::new(0.5, 0.47, 0.4, 1.), shadow: None };
+pub const GRAY: Ink = Ink { color: Color::new(0.5, 0.47, 0.4, 1.), shadow: None };
 
 /// Lines in a list of saved games (`line 01` to `line 11`).
 const LINES: usize = 11;
@@ -31,7 +33,7 @@ const QUESTION: Vec2 = vec2(600., 230.);
 const PADDING: f32 = 30.;
 
 /// Difficulties in the order of the game: the picture and the key of the name.
-const DIFFICULTIES: [(&str, &str); 5] = [
+pub const DIFFICULTIES: [(&str, &str); 5] = [
     ("easy", "new_map_difficulty_balloon_help_easy.misc"),
     ("normal", "new_map_difficulty_balloon_help_normal.misc"),
     ("hard", "new_map_difficulty_balloon_help_hard.misc"),
@@ -59,19 +61,23 @@ pub struct SystemWindow {
 }
 
 /// The game's wide button for a text. It has no picture for the mouse being on it.
-struct LargeButton {
+pub struct LargeButton {
     layers: Layers,
     /// For texts that are too long for the usual one.
     small: TextFont,
 }
 
 impl LargeButton {
-    fn area(&self, corner: Vec2) -> Rect {
+    pub fn load(res: &Resources) -> Result<LargeButton, String> {
+        Ok(LargeButton { layers: Layers::load(res, "button.large")?, small: TextFont::load(res, "prose_antique.12")? })
+    }
+
+    pub fn area(&self, corner: Vec2) -> Rect {
         let size = self.layers.place("released").map_or(Vec2::ZERO, |r| r.size());
         Rect::new(corner.x, corner.y, size.x, size.y)
     }
 
-    fn draw(&self, screen: &Screen, scene: &Scene, corner: Vec2, text: &str, look: ButtonLook) {
+    pub fn draw(&self, screen: &Screen, fonts: &Fonts, corner: Vec2, text: &str, look: ButtonLook) {
         let (picture, place) = match look {
             ButtonLook::Pressed => ("pressed", "pressed_text"),
             ButtonLook::Disabled => ("disabled", "disabled_text"),
@@ -84,7 +90,7 @@ impl LargeButton {
             ButtonLook::Released => Ink::PLAIN,
         };
         if let Some(place) = self.layers.place(place) {
-            let usual = &scene.fonts.text;
+            let usual = &fonts.text;
             let font = if usual.width(text) <= place.w { usual } else { &self.small };
             font.draw_centered(screen, text, place.offset(corner), ink);
         }
@@ -92,7 +98,7 @@ impl LargeButton {
 }
 
 /// An element that reacts only if no question lies over it.
-fn press(ui: &mut Ui, id: impl Into<h4_ui::WidgetId>, area: Rect, enabled: bool, covered: bool) -> (ButtonLook, bool) {
+pub fn press(ui: &mut Ui, id: impl Into<h4_ui::WidgetId>, area: Rect, enabled: bool, covered: bool) -> (ButtonLook, bool) {
     if covered && enabled {
         return (ButtonLook::Released, false);
     }
@@ -107,7 +113,7 @@ impl SystemWindow {
             load: Layers::load(res, "dialog.load_game")?,
             scenario: Layers::load(res, "dialog.scenario_information")?,
             frame: Layers::load(res, "dialog.generic")?,
-            large: LargeButton { layers: Layers::load(res, "button.large")?, small: TextFont::load(res, "prose_antique.12")? },
+            large: LargeButton::load(res)?,
             ok: Button::load(res, "ok")?,
             cancel: Button::load(res, "cancel")?,
             bar: Scrollbar::load(res)?,
@@ -124,26 +130,33 @@ impl SystemWindow {
     }
 
     /// Name what can be clicked, draw what is open, and tell what was clicked and typed.
-    /// `buttons`: where the two buttons of the menus are. `header` is the one of the map.
-    pub fn show(&mut self, system: &System, scene: &Scene, header: Option<&MapHeader>, buttons: [Option<Rect>; 2], ui: &mut Ui) -> Vec<SystemOrder> {
+    /// `button`: where the button of a menu is. `game`: the one being played, and the header of
+    /// its map if it has one.
+    pub fn show(
+        &mut self,
+        system: &System,
+        fonts: &Fonts,
+        game: Option<(&GameState, Option<&MapHeader>)>,
+        button: impl Fn(Menu) -> Option<Rect>,
+        ui: &mut Ui,
+    ) -> Vec<SystemOrder> {
         let mut orders = Vec::new();
         // the question is above: its buttons are named first, but it is drawn last
         let looks = system.question().map(|question| self.ask(question, ui, &mut orders));
         let covered = looks.is_some();
         match system.page() {
             Some(Page::Menu(menu)) => {
-                let button = buttons[if *menu == Menu::System { 0 } else { 1 }];
-                self.show_menu(*menu, button, scene, covered, ui, &mut orders);
+                self.show_menu(*menu, button(*menu), fonts, covered, ui, &mut orders);
             }
-            Some(Page::Files(files)) => self.show_files(files, scene, covered, ui, &mut orders),
-            Some(Page::Scenario) => self.show_scenario(header, scene, covered, ui, &mut orders),
+            Some(Page::Files(files)) => self.show_files(files, fonts, covered, ui, &mut orders),
+            Some(Page::Scenario) => self.show_scenario(game, fonts, covered, ui, &mut orders),
             None => {}
         }
         if !matches!(system.page(), Some(Page::Files(_))) {
             (self.first, self.chosen) = (0, None); // the next list begins at its top
         }
         if let (Some(question), Some(looks)) = (system.question(), looks) {
-            self.draw_question(question, looks, scene, &ui.screen);
+            self.draw_question(question, looks, fonts, &ui.screen);
         }
         ui.cover(ui.screen.top_band(ui.screen.size.y));
         if is_key_pressed(KeyCode::Escape) {
@@ -153,10 +166,10 @@ impl SystemWindow {
     }
 
     /// The menu unrolls to the left of its button, its top at the top of the button (`439100`).
-    fn show_menu(&self, menu: Menu, button: Option<Rect>, scene: &Scene, covered: bool, ui: &mut Ui, orders: &mut Vec<SystemOrder>) {
+    fn show_menu(&self, menu: Menu, button: Option<Rect>, fonts: &Fonts, covered: bool, ui: &mut Ui, orders: &mut Vec<SystemOrder>) {
         let place = |name: &str| self.scroll.place(name).unwrap_or_default();
         let (text, top, roller) = (place("text_size"), place("top_bar"), place("frame 010"));
-        let font = &scene.fonts.title;
+        let font = &fonts.title;
         let heights: Vec<f32> = menu.items().iter().map(|item| {
             font.lines(self.texts.get(item.key), text.w) as f32 * font.line_height() + ITEM_SPACE
         }).collect();
@@ -210,7 +223,7 @@ impl SystemWindow {
         }
     }
 
-    fn show_files(&mut self, files: &Files, scene: &Scene, covered: bool, ui: &mut Ui, orders: &mut Vec<SystemOrder>) {
+    fn show_files(&mut self, files: &Files, fonts: &Fonts, covered: bool, ui: &mut Ui, orders: &mut Vec<SystemOrder>) {
         let (window, title, confirm) = match files.purpose {
             Purpose::Load => (&self.load, "load_game.dialog", ("load_location", "load.dialog")),
             Purpose::Save | Purpose::SaveAndQuit => (&self.save, "save_game.dialog", ("save_location", "save.dialog")),
@@ -220,7 +233,7 @@ impl SystemWindow {
         let corner = ((screen.size - size) / 2.).max(Vec2::ZERO).floor();
         let place = |name: &str| window.place(name).unwrap_or_default().offset(corner);
         window.draw(&screen, "background", corner);
-        scene.fonts.title.draw_centered(&screen, self.texts.get(title), place("title"), Ink::PLAIN);
+        fonts.title.draw_centered(&screen, self.texts.get(title), place("title"), Ink::PLAIN);
 
         // the list follows a line chosen by a script or a key
         if let Some(chosen) = files.chosen.filter(|_| files.chosen != self.chosen) {
@@ -261,15 +274,15 @@ impl SystemWindow {
             }
             let color = if entry.about.is_err() && !chosen { UNREADABLE } else if chosen { WHITE } else { BLACK };
             let cells = [Rect::new(names.x, line.y, names.w, line.h), Rect::new(times.x, line.y, times.w, line.h)];
-            self.draw_entry(entry, cells, scene, &screen, Ink { color, shadow: None });
+            self.draw_entry(entry, cells, fonts, &screen, Ink { color, shadow: None });
         }
 
         if files.saves() {
-            self.show_name(&files.name, place("edit_box"), scene, covered, &screen, orders);
+            self.show_name(&files.name, place("edit_box"), fonts, covered, &screen, orders);
         }
         let mut button = |at: Vec2, id: &'static str, text: &str, enabled: bool, order: SystemOrder| {
             let (look, clicked) = press(ui, id, self.large.area(at), enabled, covered);
-            self.large.draw(&screen, scene, at, text, look);
+            self.large.draw(&screen, fonts, at, text, look);
             if clicked {
                 orders.push(order);
             }
@@ -317,8 +330,8 @@ impl SystemWindow {
 
     /// The name of a saved game on the left, the map, the day and the player behind it, and the
     /// time on the right.
-    fn draw_entry(&self, entry: &Entry, [left, right]: [Rect; 2], scene: &Scene, screen: &Screen, ink: Ink) {
-        let font = &scene.fonts.text;
+    fn draw_entry(&self, entry: &Entry, [left, right]: [Rect; 2], fonts: &Fonts, screen: &Screen, ink: Ink) {
+        let font = &fonts.text;
         let about = match &entry.about {
             Ok(heading) => {
                 let player = heading.player.and_then(|color| COLORS.get(usize::from(color)));
@@ -345,8 +358,8 @@ impl SystemWindow {
     }
 
     /// The name being typed.
-    fn show_name(&self, name: &str, area: Rect, scene: &Scene, covered: bool, screen: &Screen, orders: &mut Vec<SystemOrder>) {
-        let font = &scene.fonts.title;
+    fn show_name(&self, name: &str, area: Rect, fonts: &Fonts, covered: bool, screen: &Screen, orders: &mut Vec<SystemOrder>) {
+        let font = &fonts.title;
         let at = vec2(area.x + 6., area.y + (area.h - font.line_height()) / 2.);
         // the end of a long name is what one types at
         let mut shown = name;
@@ -378,14 +391,14 @@ impl SystemWindow {
     }
 
     /// What the map is called, what it is about, and how it is won and lost.
-    fn show_scenario(&self, header: Option<&MapHeader>, scene: &Scene, covered: bool, ui: &mut Ui, orders: &mut Vec<SystemOrder>) {
+    fn show_scenario(&self, game: Option<(&GameState, Option<&MapHeader>)>, fonts: &Fonts, covered: bool, ui: &mut Ui, orders: &mut Vec<SystemOrder>) {
         let window = &self.scenario;
         let screen = ui.screen;
         let size = window.place("background").unwrap_or_default().size();
         let corner = ((screen.size - size) / 2.).max(Vec2::ZERO).floor();
         let place = |name: &str| window.place(name).unwrap_or_default().offset(corner);
         window.draw(&screen, "background", corner);
-        let (title, text) = (&scene.fonts.title, &scene.fonts.text);
+        let (title, text) = (&fonts.title, &fonts.text);
         for (name, key) in [
             ("map_description_title", "scene_info_description_title.misc"),
             ("victory_title", "scene_info_victory_title.misc"),
@@ -397,7 +410,7 @@ impl SystemWindow {
         ] {
             text.draw_centered(&screen, self.texts.get(key), place(name), Ink::PLAIN);
         }
-        if let Some(header) = header {
+        if let Some(header) = game.and_then(|(_, header)| header) {
             title.draw_centered(&screen, &header.name, place("map_name"), Ink::PLAIN);
             // a map that says nothing about it is won and lost as usual
             let victory = header.victory_text.as_deref().unwrap_or(self.texts.get("default_victory_condition"));
@@ -407,8 +420,10 @@ impl SystemWindow {
             text.draw_in(&screen, loss, place("loss_condition"), Align::Left, Ink::PLAIN);
             self.draw_difficulty(usize::from(header.difficulty), place("map_difficulty"), &screen);
         }
-        self.draw_difficulty(scene.state.difficulty, place("player_difficulty"), &screen);
-        for (i, player) in scene.state.players.iter().enumerate() {
+        if let Some((state, _)) = game {
+            self.draw_difficulty(state.difficulty, place("player_difficulty"), &screen);
+        }
+        for (i, player) in game.map_or(&[][..], |(state, _)| &state.players).iter().enumerate() {
             let flag = color_name(player.color);
             if let Some(picture) = self.flags.place(flag) {
                 let at = place(&format!("flag_{}", i + 1)).point();
@@ -417,7 +432,7 @@ impl SystemWindow {
         }
         let back = place("back").point();
         let (look, clicked) = press(ui, "back", self.large.area(back), true, covered);
-        self.large.draw(&screen, scene, back, self.texts.get("scene_info_back.misc"), look);
+        self.large.draw(&screen, fonts, back, self.texts.get("scene_info_back.misc"), look);
         if clicked || !covered && is_key_pressed(KeyCode::Enter) && ui.keys_are_free() {
             orders.push(SystemOrder::Close);
         }
@@ -480,13 +495,14 @@ impl SystemWindow {
         looks
     }
 
-    fn draw_question(&self, question: &Question, looks: Vec<ButtonLook>, scene: &Scene, screen: &Screen) {
+    fn draw_question(&self, question: &Question, looks: Vec<ButtonLook>, fonts: &Fonts, screen: &Screen) {
         let text = match question {
             Question::Overwrite { name, .. } => self.texts.fill("overwrite.dialog", &[("file_name", name)]),
             Question::Delete(name) => format!("Delete \"{}\"?", self.name_shown(name)),
             // the game has no such question: it loads at once
             Question::Load(name) => format!("Load \"{}\"? The current game will be lost.", self.name_shown(name)),
             Question::Restart => self.texts.get("restart_game.misc").to_string(),
+            Question::NewScenario | Question::MainMenu => self.texts.get("confirm_exit.adventure_frame").to_string(),
             Question::Quit => self.texts.get("ask_quit").to_string(),
             Question::Notice(text) => text.clone(),
         };
@@ -496,10 +512,10 @@ impl SystemWindow {
         let wide = answers.iter().any(|(text, _)| text.is_some());
         let size = if wide { self.large.area(Vec2::ZERO).size() } else { self.ok.area(Vec2::ZERO).size() };
         let inside = Rect::new(window.x + PADDING, window.y + PADDING, window.w - 2. * PADDING, window.h - 3. * PADDING - size.y);
-        scene.fonts.title.draw_centered(screen, &text, inside, Ink::RAISED);
+        fonts.title.draw_centered(screen, &text, inside, Ink::RAISED);
         for (((text, order), at), look) in answers.iter().zip(self.answer_corners(answers.len(), size, screen)).zip(looks) {
             match (text, order) {
-                (Some(text), _) => self.large.draw(screen, scene, at, text, look),
+                (Some(text), _) => self.large.draw(screen, fonts, at, text, look),
                 (None, SystemOrder::Answer(false)) => self.cancel.draw(screen, at, look),
                 (None, _) => self.ok.draw(screen, at, look),
             }
@@ -512,7 +528,7 @@ fn by_letter(item: &Item) -> bool {
 }
 
 /// A text with its end cut off so that it is not wider than `width`.
-fn shortened(text: &str, width: f32, measure: impl Fn(&str) -> f32) -> String {
+pub fn shortened(text: &str, width: f32, measure: impl Fn(&str) -> f32) -> String {
     if measure(text) <= width {
         return text.to_string();
     }
@@ -563,10 +579,10 @@ mod tests {
         has(&load("icons.flags.55"), &COLORS);
         has(&load("icons.difficulty_60"), &DIFFICULTIES.map(|(picture, _)| picture));
         let known = |key: &str| assert_ne!(texts.get(key), key, "no text {key}");
-        for menu in [Menu::System, Menu::Game] {
+        for menu in [Menu::System, Menu::Game, Menu::New] {
             menu.items().iter().for_each(|item| known(item.key));
         }
-        for key in ["save_game.dialog", "load_game.dialog", "save.dialog", "load.dialog", "cancel", "overwrite.dialog", "restart_game.misc", "ask_quit", "default_victory_condition", "default_loss_condition"] {
+        for key in ["save_game.dialog", "load_game.dialog", "save.dialog", "load.dialog", "cancel", "overwrite.dialog", "restart_game.misc", "confirm_exit.adventure_frame", "ask_quit", "default_victory_condition", "default_loss_condition"] {
             known(key);
         }
         for key in ["auto_save_this_turn.misc", "auto_save_last_turn.misc", "auto_save_failed.misc", "day.text", "red.color", "teal.color"] {
