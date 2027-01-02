@@ -62,7 +62,7 @@ pub enum Refusal {
     NobodyWounded,
     EverybodyHasIt,
     NobodyNear,
-    /// There are no ships here yet.
+    /// The spell that calls a ship isn't done yet (#412).
     NoShips,
     NoTown,
     /// Somebody stands at the doors of all towns.
@@ -83,7 +83,7 @@ impl std::fmt::Display for Refusal {
             Refusal::NobodyWounded => "no hero here is wounded",
             Refusal::EverybodyHasIt => "the spell works on everybody here already",
             Refusal::NobodyNear => "no enemy army near by can be led into the mire",
-            Refusal::NoShips => "there are no ships yet",
+            Refusal::NoShips => "ships can't be called yet",
             Refusal::NoTown => "no town to go to",
             Refusal::NoRoom => "there is no room at any town",
             Refusal::TooManyArmies => "there are too many armies already",

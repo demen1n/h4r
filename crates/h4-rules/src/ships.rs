@@ -48,13 +48,14 @@ pub fn board(state: &mut GameState, id: ArmyId, at: Pos) {
 }
 
 /// Army `id` leaves its ship for the land at `at` (`1214b0`). The ship stays where the army was,
-/// with the flag of its player.
+/// with the flag of its player. Somebody who was in the water without a ship (two maps of the game
+/// have monsters standing in a river) only steps out.
 pub fn land(state: &mut GameState, id: ArmyId, at: Pos) {
     let Some(army) = state.army_mut(id) else { return };
     let (owner, water) = (army.owner, army.at);
-    let Some(ship) = army.ship.take() else { return };
     army.at = at;
     army.goal = None;
+    let Some(ship) = army.ship.take() else { return };
     lose_the_day(army);
     state.ships.push(EmptyShip { at: water, owner, hull: ship.hull });
 }
