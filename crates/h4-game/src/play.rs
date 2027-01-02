@@ -313,12 +313,9 @@ impl Play {
 
     /// Begin a game on a map that was just made, in place of this one.
     pub fn restart(&mut self, mut state: GameState, rng: GlobalRandom, level: u8, actors: &Actors, looks: &ArmyLooks) {
-        let standing = turns::begin_game(&mut state, &self.tables.creatures);
+        let begun = turns::begin_game(&mut state, &self.tables.creatures);
         self.load(state, rng, level, actors, looks);
-        for event in standing {
-            self.tell_standing(event);
-            self.news.push(std::mem::take(&mut self.message));
-        }
+        self.tell_turn(begun);
         // once more, with the news
         self.begin_turn();
     }

@@ -378,6 +378,38 @@ mod tests {
         h4_rules::creatures::from_table(&h4_formats::table::Table::read(&data, "creatures").unwrap()).unwrap()
     }
 
+    /// What the map has planned for the first day comes also to a game begun from the menu, and
+    /// once more when the map is begun again. A loaded game has had it.
+    #[test]
+    fn every_new_game_brings_the_gifts_of_its_first_day() {
+        with_play(|mut play, _| {
+            let gift = h4_state::TimedEvent {
+                message: "A gift".into(),
+                resources: [500, 0, 0, 0, 0, 0, 0],
+                first_day: 1,
+                colors: 1,
+                for_people: true,
+                ..Default::default()
+            };
+            let mut fresh = play.state.clone();
+            fresh.timed_events.push(gift);
+            // with an enemy alive the game isn't over at once
+            fresh.standing = h4_state::Standing::Open;
+            fresh.players[1].alive = true;
+            fresh.add_army(Some(1), Pos { level: 0, row: 9, col: 9 }, Army::of(&[Stack { creature: 0, count: 10 }]));
+            let res = Resources::open(data_dir(None)).unwrap();
+            let (actors, looks) = (Actors::new(&res), ArmyLooks::new(&res));
+            for _ in 0..2 {
+                play.restart(fresh.clone(), GlobalRandom::new(1), 0, &actors, &looks);
+                assert_eq!(play.state.players[0].resources[0], 1500);
+                assert!(play.message.ends_with("A gift: +500 gold"), "{}", play.message);
+            }
+            let saved = play.state.clone();
+            play.load(saved, GlobalRandom::new(1), 0, &actors, &looks);
+            assert_eq!(play.state.players[0].resources[0], 1500);
+        });
+    }
+
     fn town_with(built: &[usize]) -> Town {
         Town {
             name: String::new(),
