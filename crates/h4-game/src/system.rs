@@ -9,6 +9,7 @@ use std::path::PathBuf;
 
 use macroquad::prelude::KeyCode;
 
+use crate::settings::{Key, Options, Settings};
 use crate::saves::{can_be_in_name, check_name, Entry, Saves, LONGEST_NAME};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -39,6 +40,7 @@ pub enum Choice {
     Quit,
     /// What the map is about.
     Scenario,
+    Options,
     /// To the list of maps.
     NewScenario,
     MainMenu,
@@ -55,7 +57,7 @@ const SYSTEM_ITEMS: [Item; 8] = [
     item("load_game", Some(KeyCode::L), Some(Choice::Load)),
     item("save_game", Some(KeyCode::S), Some(Choice::Save)),
     item("restart_game", Some(KeyCode::R), Some(Choice::Restart)),
-    item("options", Some(KeyCode::O), None),
+    item("options", Some(KeyCode::O), Some(Choice::Options)),
     item("main_menu", Some(KeyCode::M), Some(Choice::MainMenu)),
     item("quit", Some(KeyCode::X), Some(Choice::Quit)),
 ];
@@ -117,6 +119,8 @@ pub enum Page {
     Files(Files),
     /// What the map is about and how it is won.
     Scenario,
+    /// The settings, and what they were when the window was opened.
+    Options(Settings),
 }
 
 /// What has to be answered first. It lies over the page.
@@ -149,7 +153,9 @@ pub enum SystemOrder {
     /// A letter is added to the name, or the last one goes.
     Type(char),
     Erase,
-    /// Save or load what is chosen.
+    /// A setting of the open window.
+    Set(Key, u32),
+    /// Save or load what is chosen, or keep the settings.
     Confirm,
     /// Ask whether to delete the chosen file.
     Delete,
@@ -162,8 +168,9 @@ pub enum SystemOrder {
 
 impl SystemOrder {
     /// `system` and `gamemenu` (the two menus), `item KEY` (of the open one, such as
-    /// `item save_game`), `file N`, `name TEXT`, `confirm`, `delete`, `savequit`. `yes`, `no` and
-    /// `close` are the same words as elsewhere, see [`System::answer`].
+    /// `item save_game`), `file N`, `name TEXT`, `confirm`, `delete`, `savequit`; in the
+    /// window of settings `set NAME VALUE`, with the names and values of its file, such as
+    /// `set music_volume 40` or `set quick_combat on`, then `confirm`. `yes`, `no` and `close` are the same words as elsewhere, see [`System::answer`].
     pub fn parse(s: &str) -> Option<SystemOrder> {
         let (word, rest) = s.trim().split_once(' ').unwrap_or((s.trim(), ""));
         let rest = rest.trim();
@@ -173,6 +180,12 @@ impl SystemOrder {
             "item" => Some(SystemOrder::Item(rest.to_string())),
             "file" => rest.parse().ok().map(SystemOrder::File),
             "name" => Some(SystemOrder::Name(rest.to_string())),
+            "set" => {
+                let (name, value) = rest.split_once(' ')?;
+                let key = Key::from_name(name)?;
+                let value = key.parse(value.trim()).inspect_err(|e| log::warn!("{e}")).ok()?;
+                Some(SystemOrder::Set(key, value))
+            }
             "confirm" => Some(SystemOrder::Confirm),
             "delete" => Some(SystemOrder::Delete),
             "savequit" => Some(SystemOrder::SaveAndQuit),
@@ -196,6 +209,7 @@ pub enum Deed {
 /// What is open over the map or the main menu, if anything.
 pub struct System {
     pub saves: Saves,
+    pub options: Options,
     /// A game is being played. Without one there is nothing to lose, and so nothing to ask.
     pub in_game: bool,
     page: Option<Page>,
@@ -203,8 +217,8 @@ pub struct System {
 }
 
 impl System {
-    pub fn new(saves: Saves) -> System {
-        System { saves, in_game: true, page: None, question: None }
+    pub fn new(saves: Saves, options: Options) -> System {
+        System { saves, options, in_game: true, page: None, question: None }
     }
 
     pub fn is_open(&self) -> bool {
@@ -244,8 +258,25 @@ impl System {
         }
         match order {
             SystemOrder::Open(menu) => self.page = Some(Page::Menu(menu)),
-            SystemOrder::Close => self.close(),
+            SystemOrder::Close => {
+                // like the game's button "cancel"
+                if let Some(Page::Options(before)) = self.page {
+                    self.options.back_to(before);
+                }
+                self.close();
+            }
             SystemOrder::Item(key) => return self.choose(&key),
+            order if matches!(self.page, Some(Page::Options(_))) => match order {
+                SystemOrder::Set(key, value) => self.options.set(key, value),
+                SystemOrder::Confirm => {
+                    self.close();
+                    if let Err(e) = self.options.write() {
+                        // they hold all the same, until the program ends
+                        self.tell(format!("The settings are not saved: {e}."));
+                    }
+                }
+                _ => {}
+            },
             order => {
                 if let Some(Page::Files(files)) = &mut self.page {
                     self.question = files.carry_out(order);
@@ -313,11 +344,16 @@ impl System {
             Choice::Restart => self.question = Some(Question::Restart),
             Choice::Quit => self.question = Some(Question::Quit),
             Choice::Scenario => self.page = Some(Page::Scenario),
+            Choice::Options => self.open_options(),
             Choice::NewScenario if !self.in_game => return Some(Deed::NewScenario),
             Choice::NewScenario => self.question = Some(Question::NewScenario),
             Choice::MainMenu => self.question = Some(Question::MainMenu),
         }
         None
+    }
+
+    pub fn open_options(&mut self) {
+        self.page = Some(Page::Options(self.options.kept()));
     }
 
     pub fn open_files(&mut self, purpose: Purpose) {
@@ -401,7 +437,7 @@ mod tests {
         let saves = saves_for(test);
         write(&saves, "old", 7);
         std::fs::write(saves.path("broken"), "{").unwrap();
-        System::new(saves)
+        System::new(saves, Options::for_test())
     }
 
     /// Orders as a script writes them; what the last one does to the game.
@@ -489,8 +525,25 @@ mod tests {
         assert_eq!(orders(&mut system, "close;system;item restart_game"), None);
         assert_eq!(orders(&mut system, "yes"), Some(Deed::Restart));
         // what we don't have yet does nothing
-        assert_eq!(orders(&mut system, "item options"), None);
+        assert_eq!(orders(&mut system, "item new_campaign"), None);
         assert_eq!((system.page(), system.question()), (Some(&Page::Menu(Menu::System)), None));
+    }
+
+    #[test]
+    fn settings_hold_at_once_and_are_kept_or_not() {
+        let mut system = system("options");
+        let volume = |system: &System| system.options.now().get(Key::MusicVolume);
+        orders(&mut system, "system;item options;set music_volume 40;set quick_combat on");
+        assert_eq!(volume(&system), 40);
+        orders(&mut system, "close");
+        assert!(!system.is_open() && system.options.now() == Settings::default());
+        orders(&mut system, "system;item options;set music_volume 40;confirm");
+        assert!(!system.is_open());
+        assert_eq!(volume(&system), 40);
+        // elsewhere there is nothing to set
+        orders(&mut system, "system;set music_volume 70");
+        assert_eq!(volume(&system), 40);
+        assert_eq!(["set music_volume 400", "set weather 1", "set mute"].map(SystemOrder::parse), [None, None, None]);
     }
 
     #[test]

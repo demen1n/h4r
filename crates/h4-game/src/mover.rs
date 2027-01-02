@@ -22,10 +22,6 @@ use crate::actor_view::{direction, step_length, Actor, Animation};
 use crate::terrain_view::Iso;
 use crate::world::Pos;
 
-/// Walk speed of the player's armies in percent: the game's default (the options
-/// dialog changes it). `H4_WALK_SPEED` overrides it.
-pub const PLAYER_WALK_SPEED: u32 = 150;
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Phase {
     Wait,
@@ -72,15 +68,14 @@ pub struct Mover {
     frame: usize,
     /// How far each frame of the current walking phase moves the actor.
     per_frame: f32,
-    /// Walk speed in percent.
-    speed: u32,
+    /// Walk speed in percent, from the settings.
+    pub speed: u32,
     /// Seconds until the next fidget while standing.
     fidget_in: f32,
 }
 
 impl Mover {
     pub fn new(actor: Rc<Actor>, tile: Pos, facing: &'static str) -> Mover {
-        let speed = std::env::var("H4_WALK_SPEED").ok().and_then(|s| s.parse().ok()).unwrap_or(PLAYER_WALK_SPEED);
         Mover {
             actor,
             tile,
@@ -91,7 +86,7 @@ impl Mover {
             clock: rand::gen_range(0.0, 1.0),
             frame: 0,
             per_frame: 0.0,
-            speed: speed.max(1),
+            speed: 150,
             fidget_in: rand::gen_range(3.0, 10.0),
         }
     }
@@ -134,7 +129,7 @@ impl Mover {
     /// milliseconds, in integers like the game.
     fn frame_seconds(&self, phase: Phase) -> f32 {
         let fps = self.actor.model.action(phase.action()).map_or(10, |a| a.frames_per_second.max(1) as u32);
-        (100 * (1000 / fps)) as f32 / self.speed as f32 / 1000.0
+        (100 * (1000 / fps)) as f32 / self.speed.max(1) as f32 / 1000.0
     }
 
     /// Distance from here to the end of the path.

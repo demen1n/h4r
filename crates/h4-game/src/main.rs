@@ -28,6 +28,7 @@
 //! in a battle: left click — move there / attack from the side the mouse points at, with Shift —
 //! strike instead of shooting; W — wait, D — defend, A — let the computer
 //! play (and back), G — grid, L — longer log. `H4_AUTO_BATTLE=1`: the computer plays all battles unseen.
+//! These and other habits are also in the window of settings; `H4_SETTINGS=file` keeps them elsewhere
 //! `H4_FOG=0`: no fog of war. `H4_GUARDS_STAY=1`: neutral guards of a new game never leave their
 //! places to attack.
 
@@ -62,6 +63,8 @@ mod portraits;
 mod relief;
 mod rings;
 mod saves;
+mod settings;
+mod settings_window;
 mod skill_icons;
 mod skill_window;
 mod sounds;
@@ -83,7 +86,7 @@ use std::rc::Rc;
 
 use h4_battle_view::files::BattleData;
 use h4_battle_view::orders::Click;
-use h4_audio::{Audio, Settings};
+use h4_audio::Audio;
 use h4_formats::archive::{data_dir, Resources};
 use h4_formats::adv_object::ObjectModel;
 use h4_formats::map::{MapFile, MapHeader};
@@ -118,6 +121,7 @@ use path_arrows::PathArrows;
 use play::{view_pos, BattleSettings, Hover, Play};
 use relief::Relief;
 use saves::{Now, Saves};
+use settings::Options;
 use system::{Deed, System, SystemOrder};
 use system_window::SystemWindow;
 use terrain_view::{Iso, TerrainView};
@@ -641,6 +645,7 @@ async fn main_menu(menu: &mut MainMenu, art: &mut MainMenuWindow, common: Common
             None => {}
         }
 
+        audio.set_volumes(system.options.volumes());
         audio.set_music(Some("main_menu"));
         clicked = art.show(res, menu, fonts, system.is_open(), ui);
         if system.is_open() {
@@ -920,25 +925,24 @@ async fn main() {
     let guards_stay = std::env::var("H4_GUARDS_STAY").is_ok_and(|v| v == "1");
     let mut panel = MapPanel::load(&res).unwrap_or_else(give_up("the frame of the map"));
     let battle_data = BattleData::load(&res).unwrap_or_else(give_up("battle data"));
-    // H4_SOUND_VOLUME, H4_MUSIC_VOLUME=0..100, H4_MUTE=1; silent with H4_SCREENSHOT
-    let mut audio = Audio::start(&dir, Settings::from_env());
     let fonts = Fonts::load(&res).unwrap_or_else(give_up("fonts"));
     let mut window_art = WindowArt::load(&res).unwrap_or_else(give_up("windows"));
     let flags = Flags::load(&res);
     let path_arrows = PathArrows::load(&res);
     let mut fog = FogView::load(&res).unwrap_or_else(give_up("fog of war"));
     let mut ui = Ui::new(Screen::current());
-    let mut system = System::new(Saves::usual());
+    // H4_SCREENSHOT=file.png: save one frame after things have loaded, then quit (for testing)
+    let screenshot = std::env::var("H4_SCREENSHOT").ok();
+    let unattended = screenshot.is_some() || std::env::var("H4_ORDERS").is_ok();
+    // H4_SETTINGS=file: another place for the settings. Scripts use no file without it.
+    let mut system = System::new(Saves::usual(), Options::usual(unattended));
+    // the program that takes a picture by itself is silent
+    let mut audio = if screenshot.is_some() { Audio::silent() } else { Audio::start(&dir, system.options.volumes()) };
     let mut system_window = SystemWindow::load(&res).unwrap_or_else(give_up("menus"));
     let mut menu = MainMenu::new(maps_folder(&dir), guards_stay);
     let mut menu_art = MainMenuWindow::load(&res).unwrap_or_else(give_up("main menu"));
     let actors = Actors::new(&res);
     let looks = ArmyLooks::new(&res);
-    // H4_SCREENSHOT=file.png: save one frame after things have loaded, then quit (for testing)
-    let screenshot = std::env::var("H4_SCREENSHOT").ok();
-    // H4_AUTO_BATTLE=1: no battle screen, only the results
-    let auto = std::env::var("H4_AUTO_BATTLE").is_ok_and(|v| v != "0");
-    let unattended = screenshot.is_some() || std::env::var("H4_ORDERS").is_ok();
     // H4_ORDERS="col,row;end;tab;level;town;build 3;close": orders given one by one, each once the
     // last one has been shown (see `Order::parse`). A battle takes its own
     // orders: "x,y" (a cell), "w", "d", "melee", "auto", "book", "cast bless",
@@ -970,12 +974,9 @@ async fn main() {
     let mut play = Play::new(fresh, state, tables, rng, battle_data, view.level, &actors, &looks);
     // H4_RESULTS=1: scripted battles stop at the results window
     let show_results = std::env::var("H4_RESULTS").is_ok_and(|v| v != "0");
-    play.battle_settings = BattleSettings { auto, unattended, show_results };
+    play.battle_settings = BattleSettings { unattended, show_results, ..play.battle_settings };
     // a script must not push the automatic saves of a person away, unless it has its own folder
     let autosaves = !unattended || std::env::var_os("H4_SAVES").is_some_and(|v| !v.is_empty());
-    // H4_SHOW_PATH=0: one click sends an army and no arrows are drawn, like the game's option
-    // "show_move_path"
-    play.two_clicks = std::env::var("H4_SHOW_PATH").map_or(true, |v| v != "0");
     // H4_FOG=0: the whole map is shown, and paths may lead through unknown land
     play.eyes.fog = std::env::var("H4_FOG").map_or(true, |v| v != "0");
 
@@ -1034,6 +1035,10 @@ async fn main() {
         }
         ui.begin(screen, input);
         camera.view = map_view(&panel, &ui.screen);
+
+        system.options.keep_grid(play.battle_grid());
+        play.use_settings(&system.options.now());
+        audio.set_volumes(system.options.volumes());
 
         // an army of the player has gone to another level
         if let Some(level) = play.level_wanted {
