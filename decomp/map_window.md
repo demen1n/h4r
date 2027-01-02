@@ -32,7 +32,7 @@
 | `surface_button`, `underground_button` | `surface`, `underground` | те же | другой уровень, `b4510` | U |
 | `spell_button` | `spell` | `cast_spell` | заклинания, `acad0` | C |
 | `move_army_button` | `move_army` | `move_army` | вести армию к её цели; если она идёт — остановить, `a9eb0` | |
-| `Marketplace_button` | `marketplace` | `marketplace` | рынок, `c0110` | M |
+| `Marketplace_button` | `marketplace` | `marketplace` | рынок, `c0110` (`marketplace.md`) | M |
 | `overview_button` | `overview` | `kingdom_overview` | обзор королевства, `c03b0` | K |
 | `end_turn` | `end_turn` | `end_turn` | конец хода, `b2af0` | E |
 
