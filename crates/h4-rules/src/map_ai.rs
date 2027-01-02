@@ -16,6 +16,8 @@
 //!   gold is enough for;
 //! - the garrison gives its troops to an army at the door; with a hero of its own it marches
 //!   out. If a strong enemy is near it stays;
+//! - the others bring their best creatures to the strongest army if a rival is too strong for it;
+//! - the longer the game lasts, the worse the odds at which it fights a rival;
 //! - every army goes where it gets the most for the time and the losses it takes. All is
 //!   counted in gold, by rough prices.
 
@@ -1115,6 +1117,76 @@ mod tests {
             visit(&mut g, id, object, &tables, &mut GlobalRandom::new(1));
             assert_eq!(goal(&g), None, "nothing more there");
         }
+    }
+
+    /// Most of the army has drunk already: a few who joined later don't bring all of it back.
+    #[test]
+    fn recruits_do_not_send_an_army_back_to_a_fountain() {
+        let mut g = game();
+        let id = army(&mut g, Some(0), at(12, 12), 50);
+        let fountain = put(&mut g, at(12, 9), None, Content::Bonus(BonusSource::FountainOfFortune));
+        visit(&mut g, id, fountain, &tables(), &mut GlobalRandom::new(1));
+        g.army_mut(id).unwrap().army.slots[1] = Some(Slot::Creatures(Stack { creature: 1, count: 20 }));
+        assert_eq!(goal(&g), None);
+        g.army_mut(id).unwrap().army.slots[1] = Some(Slot::Creatures(Stack { creature: 1, count: 80 }));
+        assert_eq!(goal(&g), Some(at(12, 9)), "now most of them have something to gain");
+    }
+
+    #[test]
+    fn the_best_creatures_go_over() {
+        let mut tables = tables();
+        tables.creatures[1].experience = 100;
+        let stack = |creature, count| Slot::Creatures(Stack { creature, count });
+        let mut main = Army::default();
+        // six kinds of ten creatures each, and a hero: no room
+        for (slot, creature) in (2..8).enumerate() {
+            main.slots[slot] = Some(stack(creature, 10 + slot as i32));
+        }
+        main.slots[6] = Some(Slot::Hero(Hero::new(0, true)));
+        let mut helper = Army::default();
+        helper.slots[0] = Some(stack(9, 5));
+        helper.slots[1] = Some(stack(1, 20));
+        helper.slots[2] = Some(stack(7, 30));
+        let choice = choose_best(&helper, &main, &tables);
+        // the strong ones take the place of the weakest stack, the same kind joins, and five weak
+        // ones are of no use
+        assert_eq!(choice, Choice { moves: vec![(1, 0), (2, 5)], gain: 2000. - 100. + 300. });
+    }
+
+    #[test]
+    fn troops_come_together_against_a_strong_rival() {
+        let mut g = game();
+        let mut led = Army::of(&[Stack { creature: 0, count: 100 }]);
+        led.slots[1] = Some(Slot::Hero(Hero::new(0, true)));
+        let main = g.add_army(Some(0), at(4, 4), led);
+        movement::refresh_movement(g.army_mut(main).unwrap(), &tables().creatures);
+        let helper = army(&mut g, Some(0), at(4, 14), 60);
+        assert_eq!(play_turn(&mut g), [], "nobody to fight");
+        let far = town(&mut g, at(20, 22), 1);
+        let garrison = g.add_garrison(far, Army::of(&[Stack { creature: 0, count: 90 }])).unwrap();
+        g.army_mut(garrison).unwrap().owner = Some(1);
+        let orders = play_turn(&mut g);
+        assert!(matches!(&orders[..], [Order::Walk { army, .. }] if *army == helper), "{orders:?}");
+        movement::refresh_movement(g.army_mut(helper).unwrap(), &tables().creatures);
+        let orders = play_turn(&mut g);
+        assert!(orders.contains(&Order::Reinforce { from: helper, to: main }), "{orders:?}");
+        assert!(g.army(helper).is_none(), "all have gone over");
+        assert_eq!(g.army(main).unwrap().army.stacks().next().unwrap().count, 160);
+    }
+
+    #[test]
+    fn a_stalemate_ends() {
+        let mut g = game();
+        army(&mut g, Some(0), at(12, 12), 110);
+        let rival = army(&mut g, Some(1), at(12, 16), 100);
+        assert_eq!(goal(&g), None, "not sure to win");
+        g.day = 29;
+        assert_eq!(goal(&g), None, "four weeks are no stalemate yet");
+        g.day = 70;
+        assert_eq!(goal(&g), Some(at(12, 16)));
+        // nobody hurries against an army that belongs to nobody and bars no way to a rival
+        g.army_mut(rival).unwrap().owner = None;
+        assert_eq!(goal(&g), None);
     }
 
     #[test]

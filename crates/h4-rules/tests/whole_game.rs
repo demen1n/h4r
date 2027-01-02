@@ -17,11 +17,7 @@ use h4_state::{GameState, Standing};
 fn beyond_the_lake_from_the_first_day_to_the_victory() {
     let Some((files, map)) = Files::with_map("Beyond the lake") else { return };
     // battles take long in debug builds
-    //
-    // Not every game of the computer against itself has an end: in about one of eight (seed 1 is
-    // one) both sides sit behind their walls, equally strong. These seeds are some that have one;
-    // `examples/ai_games.rs` counts the others.
-    let seeds = if cfg!(debug_assertions) { 2..=2 } else { 2..=4 };
+    let seeds = if cfg!(debug_assertions) { 1..=1 } else { 1..=3 };
     for seed in seeds {
         let mut game = files.new_game(&map, seed);
         // before anybody has won: the computer can lose its last army early
