@@ -540,25 +540,29 @@ mod tests {
             println!("skipped: no game data");
             return;
         };
-        let window = SystemWindow::load(&res).unwrap();
+        // not the whole window: its fonts need a screen
+        let load = |name: &str| Layers::load(&res, name).unwrap();
+        let texts = Texts::load(&res).unwrap();
         let has = |layers: &Layers, names: &[&str]| names.iter().for_each(|name| assert!(layers.place(name).is_some(), "{name}"));
-        has(&window.scroll, &["text_size", "top_bar", "frame 010", "background", "left", "right", "bottom_border", "bottom_border_size"]);
+        has(&load("dialog.scroll_menu"), &["text_size", "top_bar", "frame 010", "background", "left", "right", "bottom_border", "bottom_border_size"]);
         let common = ["background", "title", "file_name", "file_time", "cancel_location", "scrollbar_location"];
-        has(&window.save, &common);
-        has(&window.load, &common);
-        has(&window.save, &["edit_box", "save_location"]);
-        has(&window.load, &["load_location"]);
+        let (save, open) = (load("dialog.save_game"), load("dialog.load_game"));
+        has(&save, &common);
+        has(&open, &common);
+        has(&save, &["edit_box", "save_location"]);
+        has(&open, &["load_location"]);
         for line in 1..=LINES {
-            has(&window.save, &[&format!("line {line:02}")]);
-            has(&window.load, &[&format!("line {line:02}")]);
+            has(&save, &[&format!("line {line:02}")]);
+            has(&open, &[&format!("line {line:02}")]);
         }
         let places = ["background", "map_name", "map_description", "map_description_title", "victory_condition", "victory_title", "loss_condition", "loss_title"];
-        has(&window.scenario, &places);
-        has(&window.scenario, &["teams", "flag_1", "flag_6", "difficulty", "map_difficulty", "map_difficulty_text", "player_difficulty", "player_difficulty_text", "back"]);
-        has(&window.large.layers, &["released", "released_text", "pressed", "pressed_text", "disabled", "disabled_text"]);
-        has(&window.flags, &COLORS);
-        has(&window.difficulties, &DIFFICULTIES.map(|(picture, _)| picture));
-        let known = |key: &str| assert_ne!(window.texts.get(key), key, "no text {key}");
+        let scenario = load("dialog.scenario_information");
+        has(&scenario, &places);
+        has(&scenario, &["teams", "flag_1", "flag_6", "difficulty", "map_difficulty", "map_difficulty_text", "player_difficulty", "player_difficulty_text", "back"]);
+        has(&load("button.large"), &["released", "released_text", "pressed", "pressed_text", "disabled", "disabled_text"]);
+        has(&load("icons.flags.55"), &COLORS);
+        has(&load("icons.difficulty_60"), &DIFFICULTIES.map(|(picture, _)| picture));
+        let known = |key: &str| assert_ne!(texts.get(key), key, "no text {key}");
         for menu in [Menu::System, Menu::Game] {
             menu.items().iter().for_each(|item| known(item.key));
         }
@@ -569,7 +573,7 @@ mod tests {
             known(key);
         }
         for key in ["quit_dialog_quit", "quit_dialog_save_and_quit", "quit_dialog_cancel"] {
-            assert!(window.texts.help("combat_options", key).is_some(), "{key}");
+            assert!(texts.help("combat_options", key).is_some(), "{key}");
         }
     }
 }
