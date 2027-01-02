@@ -26,7 +26,8 @@ use h4_formats::archive::Resources;
 use h4_rules::battle::{Aftermath, Side};
 use h4_rules::armies;
 use h4_rules::artifacts;
-use h4_rules::bonuses::{self, Gives};
+use h4_rules::academies::{self, LessonError};
+use h4_rules::bonuses::{self, Gives, Prayer};
 use h4_rules::creatures::KEYWORDS;
 use h4_rules::encounter::{self, Approach, Joined};
 use h4_rules::heroes::CLASSES;
@@ -36,6 +37,7 @@ use h4_rules::goals::{self, Click};
 use h4_rules::map_ai::{self, MapAi};
 use h4_rules::map_battle::MapBattle;
 use h4_rules::map_magic::Target;
+use h4_rules::mana;
 use h4_rules::marketplace::Market;
 use h4_rules::movement::{self, MoveEvent, Obstacle};
 use h4_rules::neutral_turn::NeutralTurn;
@@ -54,8 +56,8 @@ use h4_rules::towns::building::{ARENA, GROVE, TRAINING_GROUNDS};
 use h4_rules::towns::{self, TownError};
 use h4_rules::vision;
 use h4_rules::zone_attack::{self, Assault};
-use h4_state::army::{ArmyId, Boost, Hero, Slot, Stack, SLOTS};
-use h4_state::map::{Content, ObjectId};
+use h4_state::army::{ArmyId, BonusSource, Boost, Hero, Slot, Stack, SLOTS};
+use h4_state::map::{AcademyKind, Content, ObjectId};
 use h4_state::GameState;
 use h4_ui::Ui;
 use macroquad::prelude::show_mouse;
@@ -70,9 +72,11 @@ use crate::hire_window::{Offer, Told};
 use crate::leave_window::Places;
 use crate::mover::Mover;
 use crate::magic_window::BOOKMARKS;
+use crate::places_window;
 use crate::settings::{self, Key, Settings};
 use crate::sounds::{GameSounds, MapSound, Scene, Walker, WindowSound};
 use crate::tavern_window::Guest;
+use crate::town_list::GROUNDS;
 use crate::windows::{color_name, describe, gem_effect, passage_name, standing_line, town_name, Window, WindowOrder};
 use crate::world::Pos;
 
@@ -970,6 +974,7 @@ impl Play {
         }
         let events = objects::visit(&mut self.state, visitor, object, &self.tables, &mut self.rng);
         self.heard.extend(MapSound::of_visit(&events));
+        self.place_says(visitor, object, &events);
         self.tell_visit(visitor, events);
         self.check_standing();
     }
@@ -1009,6 +1014,19 @@ impl Play {
                     }
                 }
                 VisitEvent::SchoolChoice { object } => self.window = Some(Window::School { army, object }),
+                VisitEvent::AcademyChoice { object } => {
+                    let pupil = academies::pupils(&self.state, army, object).first().copied();
+                    self.window = pupil.map(|slot| Window::Academy { army, object, slot });
+                }
+                VisitEvent::TreeChoice { object } | VisitEvent::VortexChoice { object } => {
+                    self.window = Some(Window::Place { army, object });
+                }
+                VisitEvent::Recharged { .. } => said.push("the heroes have spell points again".into()),
+                VisitEvent::Prayed(prayer) => said.push(match prayer {
+                    Prayer::Heard => "the prayer gives courage until the next battle".into(),
+                    Prayer::Enough => "another prayer doesn't help".into(),
+                    Prayer::Strange => "nobody here prays in such a temple".into(),
+                }),
                 VisitEvent::SkillLearned { hero_slot, skill } => {
                     said.push(format!("{} learns: {}", self.hero_name(army, hero_slot), self.tables.skills.name(skill)));
                 }
@@ -1400,6 +1418,30 @@ impl Play {
                     self.tell_visit(army, vec![VisitEvent::SkillLearned { hero_slot, skill }]);
                 })
             }
+            (Window::Academy { army, object, .. }, WindowOrder::Choose(slot)) => {
+                // whoever is alive may look at the lessons
+                let alive = self.state.army(army).is_some_and(|a| matches!(a.army.slots.get(slot), Some(Some(Slot::Hero(h))) if !h.dead));
+                if alive {
+                    self.window = Some(Window::Academy { army, object, slot });
+                }
+                alive.then_some(()).ok_or_else(|| LessonError::NoHero.to_string())
+            }
+            (Window::Academy { army, object, slot }, WindowOrder::TakeLesson(lesson)) => {
+                let learned = academies::take_lesson(&mut self.state, army, object, slot, lesson, &mut self.rng);
+                learned.map_err(|e| e.to_string()).map(|skill| {
+                    let pupils = academies::pupils(&self.state, army, object);
+                    let free = matches!(self.state.object(object).map(|o| &o.content), Some(Content::Academy(a)) if a.kind == AcademyKind::Hut);
+                    // the same hero may have more to learn, or else another one
+                    let next = if pupils.contains(&slot) { Some(slot) } else { pupils.first().copied() };
+                    self.window = match next {
+                        Some(slot) => Some(Window::Academy { army, object, slot }),
+                        None if free => Some(Window::Notice { object, army: Some(army), told: Told::Place("accept") }),
+                        None => None,
+                    };
+                    self.tell_visit(army, vec![VisitEvent::SkillLearned { hero_slot: slot, skill }]);
+                })
+            }
+            (Window::Place { army, object }, WindowOrder::Choose(slot)) => self.choose_for_place(army, object, slot),
             (Window::Passage { army, object }, WindowOrder::Choose(index)) => {
                 match passages::exits(&self.state, object).get(index) {
                     Some(&exit) => {
@@ -1453,6 +1495,45 @@ impl Play {
         }
     }
 
+    /// The hero in this slot takes the level of a tree or the points of a vortex.
+    fn choose_for_place(&mut self, army: ArmyId, object: ObjectId, slot: usize) -> Result<(), String> {
+        if let Some(Content::ManaVortex { .. }) = self.state.object(object).map(|o| &o.content) {
+            if !mana::use_vortex(&mut self.state, army, object, slot) {
+                return Err(LessonError::NoHero.to_string());
+            }
+            self.message = format!("{}: twice the spell points", self.hero_name(army, slot));
+            self.window = Some(Window::Notice { object, army: Some(army), told: Told::Place("accepted") });
+            return Ok(());
+        }
+        let level = academies::use_tree(&mut self.state, army, object, slot).map_err(|e| e.to_string())?;
+        self.message = format!("{} reaches level {level}", self.hero_name(army, slot));
+        // The window for the new skill comes next; who else wants a level can enter again.
+        self.window = None;
+        Ok(())
+    }
+
+    /// Places that have words of the game for what happened tell it in a window.
+    fn place_says(&mut self, army: ArmyId, object: ObjectId, events: &[VisitEvent]) {
+        let Some(content) = self.state.object(object).map(|o| &o.content).filter(|c| places_window::can_speak(c)) else { return };
+        let temple = matches!(content, Content::Bonus(BonusSource::Temple { .. }));
+        let key = match (events, content) {
+            ([VisitEvent::Prayed(prayer)], _) => match prayer {
+                Prayer::Heard => "pray.positive",
+                Prayer::Enough => "pray.empty",
+                Prayer::Strange => "pray.negative",
+            },
+            ([VisitEvent::Recharged { .. } | VisitEvent::Bonus { .. }], _) if !temple => "initial",
+            ([VisitEvent::NothingMore], Content::ManaWell { .. }) => "full",
+            ([VisitEvent::NothingMore], _) => "empty",
+            ([VisitEvent::NeedsHero], Content::KnowledgeTree { .. } | Content::ManaWell { .. } | Content::ManaVortex { .. }) => "no_heroes",
+            ([VisitEvent::NeedsHero], Content::Academy(a)) if a.kind == AcademyKind::Hut => "no_heroes",
+            ([VisitEvent::NobodyLearns { .. }], Content::Academy(a)) if a.kind == AcademyKind::Hut => "cannot_learn",
+            ([VisitEvent::NobodyLearns { .. }], _) => "empty",
+            _ => return,
+        };
+        self.window = Some(Window::Notice { object, army: Some(army), told: Told::Place(key) });
+    }
+
     fn hero_name(&self, army: ArmyId, slot: usize) -> &str {
         match self.state.army(army).and_then(|a| a.army.slots[slot].as_ref()) {
             Some(Slot::Hero(hero)) => hero.name.as_str(),
@@ -1477,7 +1558,8 @@ impl Play {
                 let text = match bonuses::gives(*source) {
                     Gives::Movement { amount, days } => bonus_text(&[(Boost::Movement, amount)], Some(days)),
                     Gives::UntilBattle(gifts) => bonus_text(gifts, None),
-                    Gives::LuckOrMorale => "luck or morale".into(), // no town has that
+                    // no town has these
+                    Gives::LuckOrMorale | Gives::NativeLand { .. } | Gives::Faith { .. } => "something".into(),
                 };
                 return format!("everybody: {text}");
             }
@@ -2012,8 +2094,13 @@ fn bonus_text(gifts: &[(Boost, i32)], days: Option<u32>) -> String {
         Boost::Luck => "luck",
         Boost::Morale => "morale",
         Boost::Movement => "movement",
+        Boost::NativeLand(_) => "",
     };
-    let gifts: Vec<String> = gifts.iter().map(|&(boost, amount)| format!("+{amount} {}", word(boost))).collect();
+    let gift = |&(boost, amount): &(Boost, i32)| match boost {
+        Boost::NativeLand(terrain) => format!("easier ways over {}", GROUNDS.get(usize::from(terrain)).unwrap_or(&"?")),
+        _ => format!("+{amount} {}", word(boost)),
+    };
+    let gifts: Vec<String> = gifts.iter().map(gift).collect();
     let time = match days {
         None => "until the next battle".into(),
         Some(1) => "today".into(),
@@ -2029,7 +2116,12 @@ fn object_name(o: &h4_state::map::MapObject) -> String {
         Content::Plain => o.type_name.replace('_', " "),
         Content::Passage { .. } => passage_name(o),
         // the end of the model's name: `power ups.Fountain of Fortune`
-        Content::Bonus(_) | Content::HeroFountain { .. } => {
+        Content::Bonus(_)
+        | Content::HeroFountain { .. }
+        | Content::Academy(_)
+        | Content::KnowledgeTree { .. }
+        | Content::ManaWell { .. }
+        | Content::ManaVortex { .. } => {
             o.model.rsplit('.').next().unwrap_or("fountain").to_lowercase()
         }
         Content::Town(t) if t.name.is_empty() => "town".into(),

@@ -59,6 +59,7 @@ mod mover;
 mod number_bar;
 mod object_view;
 mod path_arrows;
+mod places_window;
 mod play;
 mod portraits;
 mod relief;
@@ -218,7 +219,7 @@ impl Order {
     /// `retreat` or `surrender`, then `yes` or `no`; in a window `build N`, `hire DWELLING [COUNT]`,
     /// `fort` (all dwellings), `most` (hire all there), `dwelling N` and then `amount N` and `agree`,
     /// `mouse X Y` (a real click there, in units of the interface), `give SLOT`, `take SLOT`, `out`, `page`, in a town also `buildings`, `troops` and
-    /// `describe BUILDING`, `gold`, `learn`, `hero SLOT` (whoever is there),
+    /// `describe BUILDING`, `gold`, `learn`, `hero SLOT` (whoever is there), `lesson N` (of a school, from 0),
     /// what rearranges armies (see [`army_rows::parse_order`]),
     /// `skill N` (of the offered ones, from 0), `wear N` (of the backpack), `strip PLACE` `spells` (the book of a hero or a town), `bookmark N`, `turn PAGE`,
     /// `tavern`, `class N`, `gender`, `recruit` (the hero shown in the tavern), `exit N` (of a passage, from 0),
@@ -245,6 +246,7 @@ impl Order {
             "gold" => Some(WindowOrder::TakeGold),
             "hero" | "skill" | "exit" => Some(WindowOrder::Choose(number(1)?)),
             "learn" => Some(WindowOrder::Learn),
+            "lesson" => Some(WindowOrder::TakeLesson(number(1)?)),
             "attack" => Some(WindowOrder::Attack),
             "charm" => Some(WindowOrder::Persuade(Approach::Charm)),
             "diplomacy" => Some(WindowOrder::Persuade(Approach::Diplomacy)),
@@ -1616,5 +1618,6 @@ mod tests {
         }
         assert_eq!(Order::parse("mainmenu"), Some(Order::Window(WindowOrder::MainMenu)));
         assert_eq!(Order::parse("sort colour"), None);
+        assert_eq!(Order::parse("lesson 2"), Some(Order::Window(WindowOrder::TakeLesson(2))));
     }
 }

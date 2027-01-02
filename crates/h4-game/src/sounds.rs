@@ -11,12 +11,12 @@ use h4_audio::{Audio, LoopId};
 use h4_rules::creatures::KEYWORDS;
 use h4_rules::marketplace::Market;
 use h4_rules::objects::VisitEvent;
-use h4_state::army::{Army, ArmyId};
+use h4_state::army::{Army, ArmyId, BonusSource};
 use h4_state::map::{Content, Passage};
 use h4_state::GameState;
 use macroquad::rand::gen_range;
 
-use crate::hire_window::Offer;
+use crate::hire_window::{Offer, Told};
 use crate::market_window::Counter;
 use crate::windows::Window;
 
@@ -97,6 +97,10 @@ impl WindowSound {
         match window {
             Window::Town { town: id, .. } | Window::Buildings { town: id } | Window::Guild { town: id, .. } | Window::Tavern { town: id, .. } => town(id),
             Window::Troops { town: id, .. } | Window::HireAll { town: id, .. } => town(id),
+            // the same melody as in the window before it, if there was one
+            Window::Notice { object, told: Told::Place(_), .. } | Window::Academy { object, .. } | Window::Place { object, .. } => {
+                place_melody(&state.object(object)?.content).map(WindowSound::Melody)
+            }
             Window::Hire(Offer { object, .. }) | Window::Notice { object, .. } => hiring(object),
             // only a trading post has a melody (`73ca0`)
             Window::Market(Counter { market: Market::TradingPost, .. }) => Some(WindowSound::Melody("marketplace")),
@@ -117,6 +121,18 @@ impl WindowSound {
             Window::Offers { .. } | Window::EnemyRuns { .. } => None,
         }
     }
+}
+
+/// The melody of a place of the map that tells something (the numbers at the calls of `102660`).
+fn place_melody(content: &Content) -> Option<&'static str> {
+    Some(match content {
+        Content::Academy(_) => "university",
+        Content::KnowledgeTree { .. } => "experience",
+        Content::ManaWell { .. } | Content::ManaVortex { .. } => "mana",
+        Content::Bonus(BonusSource::Temple { .. }) => "morale",
+        Content::Bonus(BonusSource::Pathfinders { .. }) => "power_up",
+        _ => return None,
+    })
 }
 
 /// What is going on now.
@@ -309,7 +325,7 @@ mod tests {
         }
         let res = Resources::open(dir).unwrap();
         let melodies =
-            ["recruit", "mana", "treasure_chest", "creature_bank", "power_up", "university", "military", "level_up", "portal", "shrine"];
+            ["experience", "morale", "recruit", "mana", "treasure_chest", "creature_bank", "power_up", "university", "military", "level_up", "portal", "shrine"];
         let mut names: Vec<String> = vec!["hero horse.walk".into(), "end_turn".into()];
         names.extend((1..=BATTLE_MUSIC).map(|n| format!("combat.music.{n}")));
         names.extend(GROUND_MUSIC.map(|name| format!("terrain.{name}")));

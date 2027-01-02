@@ -79,7 +79,12 @@ impl Texts {
 
     /// A text about an object of the map, such as `mine`, any variety (empty), `initial`.
     pub fn object<'a>(&'a self, kind: &str, variety: &str, key: &'a str) -> &'a str {
-        self.objects.get(&[kind.to_string(), variety.to_string(), key.to_lowercase()]).map_or(key, String::as_str)
+        self.find_object(kind, variety, key).unwrap_or(key)
+    }
+
+    /// The same, if the game has such a text.
+    pub fn find_object(&self, kind: &str, variety: &str, key: &str) -> Option<&str> {
+        self.objects.get(&[kind.to_string(), variety.to_string(), key.to_lowercase()]).map(String::as_str)
     }
 
     /// The name of a mine by its material.
@@ -110,6 +115,12 @@ impl Texts {
     pub fn spell(&self, id: u8) -> Option<&str> {
         self.spells.get(*KEYWORDS.get(usize::from(id))?).map(String::as_str)
     }
+}
+
+/// The word as it begins a sentence.
+pub fn with_capital(word: &str) -> String {
+    let mut letters = word.chars();
+    letters.next().map_or(String::new(), |first| first.to_uppercase().chain(letters).collect())
 }
 
 fn fill(text: &str, values: &[(&str, &str)]) -> String {
