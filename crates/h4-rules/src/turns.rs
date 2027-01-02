@@ -22,6 +22,7 @@ use crate::creatures::CreatureStats;
 use crate::random::GlobalRandom;
 use crate::standing::{self, StandingEvent};
 use crate::tables::Tables;
+use crate::timed_events::{self, Gift};
 use crate::{bonuses, magic, map_magic, movement, objects, towns, vision};
 
 /// What a call to [`end_turn`] did, in order.
@@ -29,6 +30,8 @@ use crate::{bonuses, magic, map_magic, movement, objects, towns, vision};
 pub enum TurnEvent {
     /// The player at this index in `GameState::players` moves now.
     TurnOf { player: usize },
+    /// An event of the map for the player who moves now.
+    Given { player: usize, gift: Gift },
     /// A new day started (day numbers start at 1).
     NewDay { day: u32 },
     /// A neutral stack grew by `by` creatures.
@@ -40,16 +43,25 @@ pub enum TurnEvent {
 }
 
 /// Get a game made by `new_game::from_map` ready for day 1: every army gets its
-/// movement. (In the game a fresh stack starts with its movement already set.)
+/// movement (in the game a fresh stack starts with its movement already set), and the first
+/// player what the map has planned for them.
 ///
 /// Also looks at once how the players stand, so that it doesn't depend on when the first
 /// battle or visit happens to make somebody look.
-pub fn begin_game(state: &mut GameState, creatures: &[CreatureStats]) -> Vec<StandingEvent> {
+pub fn begin_game(state: &mut GameState, creatures: &[CreatureStats]) -> Vec<TurnEvent> {
     for army in &mut state.armies {
         movement::refresh_movement(army, creatures);
     }
     vision::refresh(state, creatures);
-    standing::update(state)
+    let mut events: Vec<TurnEvent> = standing::update(state).into_iter().map(TurnEvent::Standing).collect();
+    events.extend(gifts(state));
+    events
+}
+
+/// What the map gives to the player whose turn begins.
+fn gifts(state: &mut GameState) -> impl Iterator<Item = TurnEvent> + use<> {
+    let player = state.current_player;
+    timed_events::begin_turn(state).into_iter().map(move |gift| TurnEvent::Given { player, gift })
 }
 
 /// The current player ends their turn. The next player still in the game moves next; if
@@ -79,6 +91,7 @@ pub fn end_turn(state: &mut GameState, tables: &Tables, rng: &mut GlobalRandom) 
         map_magic::wade(army, &tables.creatures);
     }
     events.push(TurnEvent::TurnOf { player });
+    events.extend(gifts(state));
     events
 }
 

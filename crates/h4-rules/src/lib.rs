@@ -75,6 +75,7 @@ pub mod standing;
 pub mod tables;
 pub mod tavern;
 pub mod teachers;
+pub mod timed_events;
 pub mod towns;
 pub mod turns;
 pub mod vision;
