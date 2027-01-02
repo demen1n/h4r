@@ -120,7 +120,9 @@ Run these commands from the repository root.
 cargo run --release -p h4-game -- "/path/to/Heroes IV/data"
 ```
 
-This opens the main menu: choose "New game", "Scenarios", then a map from the game's `maps` folder (beside `data`), who plays each color, and the difficulty. By default one person plays the first color that people may play, and the computer plays the others. Campaigns, the tutorial, network games and settings are gray: they don't exist yet.
+This opens the main menu: choose "New game", "Scenarios", then a map from the game's `maps` folder (beside `data`), who plays each color, and the difficulty. By default one person plays the first color that people may play, and the computer plays the others. Campaigns, the tutorial and network games are gray: they don't exist yet.
+
+"Options" here and in the system menu opens the settings: volumes, quick combat, the arrows of the way, the speed of armies and battles, the battle grid. They are kept in `settings.txt` beside the folder with the saved games (on macOS `~/Library/Application Support/h4r`). The variables below win over the file and never get into it.
 
 To begin on a map at once, without the menu, set `H4_MAP`; `H4_MAP=test` is a small generated map for trying things out.
 
@@ -185,6 +187,7 @@ Optional environment variables:
 | `H4_MENU=1` | Show the main menu in any case: to check it with `H4_ORDERS` and `H4_SCREENSHOT`, or to fix the seed of its games with `H4_SEED` |
 | `H4_LOAD=1` | Go on with the quick save, or with the file given instead of `1` |
 | `H4_SAVES` | Folder for saved games instead of the usual one of the system |
+| `H4_SETTINGS=file` | Another file for the settings. Runs with `H4_ORDERS` or `H4_SCREENSHOT` neither read nor write settings without it |
 | `H4_LEVEL=1` | Open the underground level, if present |
 | `H4_SEED=1` | Set the random seed; the default is `1`, and a new one every time for games begun from the main menu |
 | `H4_HUMANS=0,1` | Colors played by people, in turn at this computer; `all` for every color they may play. By default the first one |
@@ -193,15 +196,15 @@ Optional environment variables:
 | `H4_WINDOW=1024x768` | Size of the window, in points; the default is `1280x800` |
 | `H4_OVERVIEW=1` | Start with an overview of the map |
 | `H4_SCREENSHOT=out.png` | Capture a rendered frame and exit; requires a graphics environment |
-| `H4_ORDERS="10,30;end;tab;level"` | Execute scripted movement and turn commands; useful with screenshots. `10,30` sends the army there at once, `click 10 30` is one click of the mouse, `send` is `Enter`, `army N` and `townlist N` click in the lists (from 0), `look 10 30` on the minimap. `mouse X Y` clicks at a point of the window. Also `town`, `build N`, `hire DWELLING [COUNT]`, `fort`, `dwelling N`, `most`, `troops`, `give SLOT`, `take SLOT`, `exit N` (of a passage), `charm`, `diplomacy` or `close` (creatures want to change sides), `run`, `fight` or `quick` (an enemy wants to run), `out`, `page`, `gold`, `learn`, `hero SLOT`, `skill N`, `inspect`; with armies `move FROM TO [COUNT]`, `pick SLOT`, `split`, `divide FROM TO`, `amount N`, `agree`, `all up`, `all down`, `swap`, `dismiss SLOT`, `hand N TO`, `handworn PLACE TO` (slots from 0, the lower row from 7); `spells`, `cast SPELL` (its English keyword; then `hero SLOT` or `click COL ROW` if it needs a target), `bookmark N`, `turn PAGE`, `tavern`, `class N`, `gender`, `recruit`, `vortex`, `close`, `save`, `load`. In a battle: `x,y` (a cell), `w`, `d`, `auto`, `book`, `cast SPELL` (a click then aims it). In the main menu: `newgame` and `item main_menu_scenario.misc`, `loadgame`, `quitgame`; `map N` or `map NAME`, `sort COLUMN`, `next`, `back`; `human COLOR`, `difficulty N` (0 to 4), `guards`, `begin`. `mainmenu` leads there when the game is over |
+| `H4_ORDERS="10,30;end;tab;level"` | Execute scripted movement and turn commands; useful with screenshots. `10,30` sends the army there at once, `click 10 30` is one click of the mouse, `send` is `Enter`, `army N` and `townlist N` click in the lists (from 0), `look 10 30` on the minimap. `mouse X Y` clicks at a point of the window. Also `town`, `build N`, `hire DWELLING [COUNT]`, `fort`, `dwelling N`, `most`, `troops`, `give SLOT`, `take SLOT`, `exit N` (of a passage), `charm`, `diplomacy` or `close` (creatures want to change sides), `run`, `fight` or `quick` (an enemy wants to run), `out`, `page`, `gold`, `learn`, `hero SLOT`, `skill N`, `inspect`; with armies `move FROM TO [COUNT]`, `pick SLOT`, `split`, `divide FROM TO`, `amount N`, `agree`, `all up`, `all down`, `swap`, `dismiss SLOT`, `hand N TO`, `handworn PLACE TO` (slots from 0, the lower row from 7); `spells`, `cast SPELL` (its English keyword; then `hero SLOT` or `click COL ROW` if it needs a target), `bookmark N`, `turn PAGE`, `tavern`, `class N`, `gender`, `recruit`, `vortex`, `close`, `save`, `load`. In a battle: `x,y` (a cell), `w`, `d`, `auto`, `book`, `cast SPELL` (a click then aims it). In the main menu: `newgame` and `item main_menu_scenario.misc`, `loadgame`, `quitgame`; `map N` or `map NAME`, `sort COLUMN`, `next`, `back`; `human COLOR`, `difficulty N` (0 to 4), `guards`, `begin`. Settings: `options` in the main menu, `system;item options` in a game, then `set NAME VALUE` with the names of `settings.txt` (`set music_volume 40`, `set quick_combat on`), `confirm` or `close`. `mainmenu` leads there when the game is over |
 | `H4_SOUND_VOLUME=0..100` | Volume of sound effects in percent; the default is `100` |
 | `H4_MUSIC_VOLUME=0..100` | Volume of music in percent; the default is `100` |
 | `H4_MUTE=1` | No sound at all; `H4_SCREENSHOT` silences the program too |
 | `H4_SHOW_PATH=0` | One click sends an army, and its way is not shown (an option of the original) |
 | `H4_GUARDS_STAY=1` | Neutral armies that guard a place never leave it to attack, as with "monsters stay in place" in the original |
 | `H4_FOG=0` | No fog of war: the whole map is shown |
-| `H4_AUTO_BATTLE=1` | The computer plays all battles and only the result is shown |
-| `H4_WALK_SPEED=150` | How fast your armies walk on screen, in percent; the default is `150`, as in the original |
+| `H4_AUTO_BATTLE=1` | The computer plays all battles and only the result is shown; nobody asks whether a weak enemy may run |
+| `H4_WALK_SPEED=150` | How fast your armies walk on screen, in percent; the default is `150`, as in the original. The computer's then walk four times as fast |
 
 Applications and resource-check examples use `log` + `env_logger`. Diagnostics go to stderr with a level and module target; normal CLI reports remain on stdout. Set `RUST_LOG=debug` for all diagnostics or select modules (Rust targets use underscores, e.g. `h4_rules=warn`). `RUST_LOG=off` silences logs; CLI usage and returned errors are still displayed.
 

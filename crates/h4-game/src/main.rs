@@ -28,6 +28,7 @@
 //! in a battle: left click — move there / attack from the side the mouse points at, with Shift —
 //! strike instead of shooting; W — wait, D — defend, A — let the computer
 //! play (and back), G — grid, L — longer log. `H4_AUTO_BATTLE=1`: the computer plays all battles unseen.
+//! These and other habits are also in the window of settings; `H4_SETTINGS=file` keeps them elsewhere
 //! `H4_FOG=0`: no fog of war. `H4_GUARDS_STAY=1`: neutral guards of a new game never leave their
 //! places to attack.
 
